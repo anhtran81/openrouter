@@ -3,20 +3,20 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
 status: unknown
-stopped_at: Completed 03-01-PLAN.md
-last_updated: "2026-03-19T07:56:16.416Z"
+stopped_at: Completed 03-02-PLAN.md
+last_updated: "2026-03-19T08:02:00.214Z"
 progress:
   total_phases: 9
-  completed_phases: 2
+  completed_phases: 3
   total_plans: 10
-  completed_plans: 9
+  completed_plans: 10
 ---
 
 # Project State: OpenRouter
 
 ## Current Phase
 
-Phase 3: Policy Engine — **In Progress** (Plan 01 complete)
+Phase 3: Policy Engine — **Complete** (Plans 01-02 complete)
 
 ## Progress
 
@@ -36,6 +36,7 @@ Phase 3: Policy Engine — **In Progress** (Plan 01 complete)
 - [x] Phase 2 Plan 04 executed (RibManager Tokio actor + session.rs UPDATE pipeline wiring, 6 new tests, full RFC 7606 error handling)
 - [x] Phase 2 executed
 - [x] Phase 3 Plan 01 executed (Policy engine: prefix list ge/le matching, route map evaluation, RFC 8212 eBGP enforcement, 24 new tests)
+- [x] Phase 3 Plan 02 executed (RibManager wired to policy engine: apply_inbound/apply_outbound in pipeline, RFC 8212 live enforcement, FRR workaround removed, 7 new tests)
 
 ## Phase Status
 
@@ -43,7 +44,7 @@ Phase 3: Policy Engine — **In Progress** (Plan 01 complete)
 |-------|--------|---------|-----------|
 | 1 - BGP Types, Codec, and FSM | Complete | 2026-03-19 | 2026-03-19 |
 | 2 - UPDATE Parsing and RIB Pipeline | Complete | 2026-03-19 | 2026-03-19 |
-| 3 - Policy Engine | In Progress | 2026-03-19 | — |
+| 3 - Policy Engine | Complete | 2026-03-19 | 2026-03-19 |
 | 4 - FIB and Packet Forwarding | Not Started | — | — |
 | 5 - eBGP Peering | Not Started | — | — |
 | 6 - iBGP Peering | Not Started | — | — |
@@ -86,6 +87,9 @@ Phase 3: Policy Engine — **In Progress** (Plan 01 complete)
 | 2026-03-19 | Set actions mutate a clone, not the original route | apply_inbound/apply_outbound have no side effects on caller's Route |
 | 2026-03-19 | RFC 8212: eBGP with no route map → reject; iBGP with no policy → pass-through | Enforced in apply_inbound and apply_outbound at the policy engine boundary |
 | 2026-03-19 | Named route map not found in PolicyDb → implicit deny | Misconfiguration treated as reject to avoid silent policy bypass |
+| 2026-03-19 | populate_adj_rib_out does full Loc-RIB rebuild per call | Acceptable at lab scale; simpler correctness reasoning than incremental updates |
+| 2026-03-19 | Unknown peer in peer_policy_config defaults to eBGP=true | Conservative RFC 8212 enforcement — unknown peers get full policy requirement |
+| 2026-03-19 | handle_peer_down removes from peer_senders before populate_adj_rib_out | Ensures downed peer gets no adj_rib_out entry in the same call |
 
 ## Notes
 
@@ -96,8 +100,8 @@ Phase 3: Policy Engine — **In Progress** (Plan 01 complete)
 
 ## Last Session
 
-- **Stopped at:** Completed 03-01-PLAN.md
-- **Timestamp:** 2026-03-19T07:29:55Z
+- **Stopped at:** Completed 03-02-PLAN.md
+- **Timestamp:** 2026-03-19T08:02:00Z
 
 ---
 *Last updated: 2026-03-19*
