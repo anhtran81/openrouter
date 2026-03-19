@@ -4,19 +4,19 @@ milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
 status: unknown
 stopped_at: Completed 02-01-PLAN.md
-last_updated: "2026-03-19T07:13:30.293Z"
+last_updated: "2026-03-19T07:17:38.830Z"
 progress:
   total_phases: 9
   completed_phases: 1
   total_plans: 8
-  completed_plans: 5
+  completed_plans: 6
 ---
 
 # Project State: OpenRouter
 
 ## Current Phase
 
-Phase 2: UPDATE Parsing and RIB Pipeline — **In Progress** (Plan 01 complete)
+Phase 2: UPDATE Parsing and RIB Pipeline — **In Progress** (Plans 01-02 complete)
 
 ## Progress
 
@@ -31,6 +31,7 @@ Phase 2: UPDATE Parsing and RIB Pipeline — **In Progress** (Plan 01 complete)
 - [x] Phase 1 Plan 04 executed (Lab topology plan + Containerlab FRR smoke test files)
 - [x] Phase 1 executed
 - [x] Phase 2 Plan 01 executed (UPDATE wire parser + PathAttribute types, RFC 7606 error handling, 19 new tests)
+- [x] Phase 2 Plan 02 executed (RIB tables: AdjRibIn, LocRib, AdjRibOut with 28 unit tests)
 
 ## Phase Status
 
@@ -69,6 +70,8 @@ Phase 2: UPDATE Parsing and RIB Pipeline — **In Progress** (Plan 01 complete)
 | 2026-03-19 | RFC 7606 three-way error handling in UPDATE parser | SessionReset for ORIGIN/AS_PATH, TreatAsWithdraw for NEXT_HOP/LOCAL_PREF, AttributeDiscard for MED/COMMUNITY/AGGREGATOR — per RFC 7606 §2 table |
 | 2026-03-19 | AS_SET counts as 1 in as_path_length() | RFC 4271 §9.1.2.2 spec; plan acceptance criterion of 3 for mixed path appears to be a typo (correct is 2) |
 | 2026-03-19 | 4-byte ASN format assumed for all AS_PATH parsing | peer_has_4byte_asn=true always; 2-byte AS_PATH not supported in Phase 2 |
+| 2026-03-19 | HashMap<(Ipv4Addr, u8), Route> for AdjRibIn inner table | Avoids iptrie API uncertainty from research; correct at lab scale |
+| 2026-03-19 | HashMap<Ipv4Network, Route> for LocRib | Ipv4Network is Hash+Eq in ipnetwork 0.20; direct use as key avoids reconstruction |
 
 ## Notes
 
@@ -79,8 +82,8 @@ Phase 2: UPDATE Parsing and RIB Pipeline — **In Progress** (Plan 01 complete)
 
 ## Last Session
 
-- **Stopped at:** Completed 02-01-PLAN.md
-- **Timestamp:** 2026-03-19T07:11:46Z
+- **Stopped at:** Completed 02-02-PLAN.md
+- **Timestamp:** 2026-03-19T07:16:45Z
 
 ---
 *Last updated: 2026-03-19*

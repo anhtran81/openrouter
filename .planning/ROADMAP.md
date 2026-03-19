@@ -40,7 +40,7 @@ Plans:
 **Goal:** Receive UPDATE messages from FRR, parse all path attributes correctly, store routes in the three-table RIB, and select the best path via the full 9-step decision process.
 **Requirements:** RTE-01, RTE-02, RTE-03, RTE-04, RTE-05, RTE-06, RTE-07, RTE-08, RTE-09, TST-02, TST-03
 **Depends on:** Phase 1
-**Plans:** 1/4 plans executed
+**Plans:** 2/4 plans executed
 
 Plans:
 - [ ] 02-01-PLAN.md — Path attribute types, UPDATE wire parser, RFC 7606 error handling
@@ -201,7 +201,7 @@ Each phase has an independently verifiable output. Phases 1-4 can be tested with
 |-------------------|-------|-------|
 | SES-01..11 | 11 | Phase 1 |
 | TST-01 | 1 | Phase 1 |
-| TST-02..03 | 2 | 1/4 | In Progress|  | 5 | Phase 3 |
+| TST-02..03 | 2 | 2/4 | In Progress|  | 5 | Phase 3 |
 | FWD-01..05 | 5 | Phase 4 |
 | EBG-01..04 | 4 | Phase 5 |
 | IBG-01..04 | 4 | Phase 6 |

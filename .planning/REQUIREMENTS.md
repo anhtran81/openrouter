@@ -25,7 +25,7 @@
 - [x] **RTE-02**: Router handles well-known discretionary attributes (LOCAL_PREF, ATOMIC_AGGREGATE)
 - [x] **RTE-03**: Router handles optional attributes (MED, COMMUNITY, AGGREGATOR)
 - [x] **RTE-04**: Router implements RFC 7606 error handling (treat-as-withdraw, not session reset)
-- [ ] **RTE-05**: Router maintains three-table RIB (Adj-RIB-In, Loc-RIB, Adj-RIB-Out)
+- [x] **RTE-05**: Router maintains three-table RIB (Adj-RIB-In, Loc-RIB, Adj-RIB-Out)
 - [ ] **RTE-06**: Router implements full 9-step BGP path selection algorithm (RFC 4271 §9.1)
 - [ ] **RTE-07**: Router correctly compares MED only within same neighboring AS
 - [ ] **RTE-08**: Router generates UPDATE messages with proper NLRI packing
