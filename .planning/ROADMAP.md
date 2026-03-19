@@ -108,7 +108,11 @@ Plans:
 **Goal:** Exchange routes with external AS peers correctly — AS_PATH prepended, NEXT_HOP set to local interface, multiple simultaneous eBGP sessions operating independently.
 **Requirements:** EBG-01, EBG-02, EBG-03, EBG-04
 **Depends on:** Phase 4
-**Plans:** ~2 plans
+**Plans:** 2 plans
+
+Plans:
+- [ ] 05-01-PLAN.md — eBGP attribute transformation (AS_PATH prepend, NEXT_HOP rewrite) + outbound UPDATE pipeline wiring
+- [ ] 05-02-PLAN.md — Containerlab two-peer eBGP validation (frr-1 AS 65001 + frr-2 AS 65002)
 **Key deliverables:**
 - eBGP peer configuration: `remote-as` in different AS, TTL=1 on outbound TCP (interface IP peering in Containerlab — no loopback/multihop complexity in v1)
 - AS_PATH prepend: own AS prepended to AS_SEQUENCE on every eBGP advertisement (EBG-02)
