@@ -2,6 +2,7 @@ mod bgp;
 mod config;
 mod decision;
 mod fib;
+mod management;
 mod policy;
 mod rib;
 mod session;
