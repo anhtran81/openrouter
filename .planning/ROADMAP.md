@@ -126,7 +126,7 @@ Plans:
 **Goal:** Exchange routes with internal AS peers correctly — no AS path modification, LOCAL_PREF propagated within the AS, next-hop-self applied so iBGP-learned routes reach the FIB.
 **Requirements:** IBG-01, IBG-02, IBG-03, IBG-04
 **Depends on:** Phase 5
-**Plans:** 1/2 plans executed
+**Plans:** 2/2 plans complete
 
 Plans:
 - [ ] 06-01-PLAN.md — iBGP attribute processing: normalize_local_pref, apply_ibgp_outbound_attrs, split horizon, LOCAL_PREF eBGP strip (13 new unit tests)
@@ -220,7 +220,7 @@ Each phase has an independently verifiable output. Phases 1-4 can be tested with
 | TST-01 | 1 | Phase 1 |
 | TST-02..03 | 2 | 4/4 | Complete   | 2026-03-19 | 5 | 2/2 | Complete   | 2026-03-19 | 5 | Phase 4 |
 | EBG-01..04 | 4 | 3/3 | Complete   | 2026-03-19 | 4 | Phase 6 |
-| RR-01..06 | 6 | 1/2 | In Progress|  | 4 | Phase 8 |
+| RR-01..06 | 6 | 2/2 | Complete   | 2026-03-19 | 4 | Phase 8 |
 | TST-04..07 | 4 | Phase 9 |
 | **Total** | **55** | — |
 

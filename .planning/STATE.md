@@ -3,20 +3,20 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
 status: unknown
-stopped_at: Completed 06-01-PLAN.md
-last_updated: "2026-03-19T10:31:00Z"
+stopped_at: Completed 06-02-PLAN.md
+last_updated: "2026-03-19T09:38:15.128Z"
 progress:
   total_phases: 9
-  completed_phases: 5
+  completed_phases: 6
   total_plans: 17
-  completed_plans: 16
+  completed_plans: 17
 ---
 
 # Project State: OpenRouter
 
 ## Current Phase
 
-Phase 6: iBGP Peering — **In Progress** (Plan 01 complete)
+Phase 6: iBGP Peering — **Complete** (Plans 01 + 02 complete)
 
 ## Progress
 
@@ -43,6 +43,8 @@ Phase 6: iBGP Peering — **In Progress** (Plan 01 complete)
 - [x] Phase 5 Plan 01 executed (eBGP outbound UPDATE pipeline: AS_PATH prepend + NEXT_HOP rewrite via apply_ebgp_outbound_attrs, send_outbound_updates dispatching to real peer session tasks, real cmd_tx wired through PeerManager, 188 total tests)
 - [x] Phase 5 Plan 02 executed (Two-peer Containerlab topology: frr-1 AS 65001 + frr-2 AS 65002, openrouter.toml with local_address + PERMIT-ALL route map, RFC 8212-compliant FRR configs, EBG-01 + EBG-04 satisfied)
 - [x] Phase 6 Plan 01 executed (iBGP route processing: normalize_local_pref IBG-04, apply_ibgp_outbound_attrs IBG-02+IBG-03, split horizon IBG-01, LOCAL_PREF strip eBGP outbound, 12 new tests, 200 total)
+- [x] Phase 6 Plan 02 executed (Containerlab topology extended: frr-3 iBGP peer AS 65000 on 10.0.0.8/30, openrouter.toml iBGP peer + connected_prefixes, IBG-01 + IBG-03 satisfied)
+- [x] Phase 6 executed
 
 ## Phase Status
 
@@ -53,7 +55,7 @@ Phase 6: iBGP Peering — **In Progress** (Plan 01 complete)
 | 3 - Policy Engine | Complete | 2026-03-19 | 2026-03-19 |
 | 4 - FIB and Packet Forwarding | Complete | 2026-03-19 | 2026-03-19 |
 | 5 - eBGP Peering | Complete | 2026-03-19 | 2026-03-19 |
-| 6 - iBGP Peering | In Progress | 2026-03-19 | — |
+| 6 - iBGP Peering | Complete | 2026-03-19 | 2026-03-19 |
 | 7 - Route Reflector | Not Started | — | — |
 | 8 - NETCONF/YANG Management Interface | Not Started | — | — |
 | 9 - Integration Lab Validation | Not Started | — | — |
@@ -115,6 +117,8 @@ Phase 6: iBGP Peering — **In Progress** (Plan 01 complete)
 | 2026-03-19 | iBGP split horizon check before apply_outbound in populate_adj_rib_out | skips iBGP-learned routes for iBGP peers (RFC 4271 §9.1.3), allows for eBGP peers — IBG-01 |
 | 2026-03-19 | apply_ibgp_outbound_attrs rewrites NEXT_HOP to local interface address without touching AS_PATH | IBG-02 + IBG-03; free function for direct unit testability |
 | 2026-03-19 | LOCAL_PREF strip added to apply_ebgp_outbound_attrs before return | MUST NOT be sent to eBGP peers per RFC 4271 §5.1.5 — IBG-04 completeness |
+| 2026-03-19 | iBGP peer in openrouter.toml has no route map | RFC 8212 does not apply to iBGP sessions; iBGP is pass-through by design |
+| 2026-03-19 | topology renamed from openrouter-phase5 to openrouter-phase6 | reflects expanded three-peer scope with frr-3 iBGP peer |
 
 ## Notes
 
@@ -125,8 +129,8 @@ Phase 6: iBGP Peering — **In Progress** (Plan 01 complete)
 
 ## Last Session
 
-- **Stopped at:** Completed 06-01-PLAN.md
-- **Timestamp:** 2026-03-19T10:31:00Z
+- **Stopped at:** Completed 06-02-PLAN.md
+- **Timestamp:** 2026-03-19T09:37:00Z
 
 ---
 *Last updated: 2026-03-19*
