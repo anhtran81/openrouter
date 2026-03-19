@@ -108,7 +108,7 @@ Plans:
 **Goal:** Exchange routes with external AS peers correctly — AS_PATH prepended, NEXT_HOP set to local interface, multiple simultaneous eBGP sessions operating independently.
 **Requirements:** EBG-01, EBG-02, EBG-03, EBG-04
 **Depends on:** Phase 4
-**Plans:** 2 plans
+**Plans:** 1/2 plans executed
 
 Plans:
 - [ ] 05-01-PLAN.md — eBGP attribute transformation (AS_PATH prepend, NEXT_HOP rewrite) + outbound UPDATE pipeline wiring
@@ -214,8 +214,7 @@ Each phase has an independently verifiable output. Phases 1-4 can be tested with
 |-------------------|-------|-------|
 | SES-01..11 | 11 | Phase 1 |
 | TST-01 | 1 | Phase 1 |
-| TST-02..03 | 2 | 4/4 | Complete   | 2026-03-19 | 5 | Phase 3 |
-| FWD-01..05 | 5 | Phase 4 |
+| TST-02..03 | 2 | 4/4 | Complete   | 2026-03-19 | 5 | 1/2 | In Progress|  | 5 | Phase 4 |
 | EBG-01..04 | 4 | 3/3 | Complete   | 2026-03-19 | 4 | Phase 6 |
 | RR-01..06 | 6 | Phase 7 |
 | MGT-01..04 | 4 | Phase 8 |

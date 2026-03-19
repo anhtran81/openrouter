@@ -49,10 +49,10 @@
 
 ### eBGP (EBG)
 
-- [ ] **EBG-01**: Router peers with external AS neighbors
-- [ ] **EBG-02**: Router prepends own AS to AS_PATH on eBGP advertisements
-- [ ] **EBG-03**: Router sets NEXT_HOP to own interface address for eBGP peers
-- [ ] **EBG-04**: Router exchanges routes with multiple eBGP peers simultaneously
+- [x] **EBG-01**: Router peers with external AS neighbors
+- [x] **EBG-02**: Router prepends own AS to AS_PATH on eBGP advertisements
+- [x] **EBG-03**: Router sets NEXT_HOP to own interface address for eBGP peers
+- [x] **EBG-04**: Router exchanges routes with multiple eBGP peers simultaneously
 
 ### iBGP (IBG)
 
