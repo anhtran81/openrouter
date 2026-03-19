@@ -3,20 +3,20 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
 status: unknown
-stopped_at: Completed 05-02-PLAN.md
-last_updated: "2026-03-19T09:15:18.256Z"
+stopped_at: Completed 06-01-PLAN.md
+last_updated: "2026-03-19T10:31:00Z"
 progress:
   total_phases: 9
   completed_phases: 5
-  total_plans: 15
-  completed_plans: 15
+  total_plans: 17
+  completed_plans: 16
 ---
 
 # Project State: OpenRouter
 
 ## Current Phase
 
-Phase 5: eBGP Peering — **Complete** (Plans 01-02 complete)
+Phase 6: iBGP Peering — **In Progress** (Plan 01 complete)
 
 ## Progress
 
@@ -42,6 +42,7 @@ Phase 5: eBGP Peering — **Complete** (Plans 01-02 complete)
 - [x] Phase 4 Plan 03 executed (Router::run() wired FibSyncTask + NetlinkFib + RibManager, PeerManager carries rib_tx to peer_session_task, complete BGP-to-kernel-FIB pipeline)
 - [x] Phase 5 Plan 01 executed (eBGP outbound UPDATE pipeline: AS_PATH prepend + NEXT_HOP rewrite via apply_ebgp_outbound_attrs, send_outbound_updates dispatching to real peer session tasks, real cmd_tx wired through PeerManager, 188 total tests)
 - [x] Phase 5 Plan 02 executed (Two-peer Containerlab topology: frr-1 AS 65001 + frr-2 AS 65002, openrouter.toml with local_address + PERMIT-ALL route map, RFC 8212-compliant FRR configs, EBG-01 + EBG-04 satisfied)
+- [x] Phase 6 Plan 01 executed (iBGP route processing: normalize_local_pref IBG-04, apply_ibgp_outbound_attrs IBG-02+IBG-03, split horizon IBG-01, LOCAL_PREF strip eBGP outbound, 12 new tests, 200 total)
 
 ## Phase Status
 
@@ -52,7 +53,7 @@ Phase 5: eBGP Peering — **Complete** (Plans 01-02 complete)
 | 3 - Policy Engine | Complete | 2026-03-19 | 2026-03-19 |
 | 4 - FIB and Packet Forwarding | Complete | 2026-03-19 | 2026-03-19 |
 | 5 - eBGP Peering | Complete | 2026-03-19 | 2026-03-19 |
-| 6 - iBGP Peering | Not Started | — | — |
+| 6 - iBGP Peering | In Progress | 2026-03-19 | — |
 | 7 - Route Reflector | Not Started | — | — |
 | 8 - NETCONF/YANG Management Interface | Not Started | — | — |
 | 9 - Integration Lab Validation | Not Started | — | — |
@@ -110,6 +111,10 @@ Phase 5: eBGP Peering — **Complete** (Plans 01-02 complete)
 | 2026-03-19 | send_outbound_updates uses try_send | non-blocking; full channel means next Loc-RIB change retries; no backpressure needed at lab scale |
 | 2026-03-19 | router_id updated to 192.168.0.1 in openrouter.toml | Per topology-plan.md pinned scheme; old single-peer config had 10.0.0.2 which was incorrect |
 | 2026-03-19 | frr-1 and frr-2 use EXPORT-CUSTOMER outbound map (prefix-list match) | More operationally correct than PERMIT-ALL out; only advertises owned customer prefix |
+| 2026-03-19 | normalize_local_pref as free function in manager.rs | adds LOCAL_PREF=100 for eBGP inbound, passes iBGP unchanged — IBG-04 |
+| 2026-03-19 | iBGP split horizon check before apply_outbound in populate_adj_rib_out | skips iBGP-learned routes for iBGP peers (RFC 4271 §9.1.3), allows for eBGP peers — IBG-01 |
+| 2026-03-19 | apply_ibgp_outbound_attrs rewrites NEXT_HOP to local interface address without touching AS_PATH | IBG-02 + IBG-03; free function for direct unit testability |
+| 2026-03-19 | LOCAL_PREF strip added to apply_ebgp_outbound_attrs before return | MUST NOT be sent to eBGP peers per RFC 4271 §5.1.5 — IBG-04 completeness |
 
 ## Notes
 
@@ -120,8 +125,8 @@ Phase 5: eBGP Peering — **Complete** (Plans 01-02 complete)
 
 ## Last Session
 
-- **Stopped at:** Completed 05-02-PLAN.md
-- **Timestamp:** 2026-03-19T10:26:48Z
+- **Stopped at:** Completed 06-01-PLAN.md
+- **Timestamp:** 2026-03-19T10:31:00Z
 
 ---
 *Last updated: 2026-03-19*

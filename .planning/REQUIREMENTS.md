@@ -56,10 +56,10 @@
 
 ### iBGP (IBG)
 
-- [ ] **IBG-01**: Router peers with internal AS neighbors
-- [ ] **IBG-02**: Router does not prepend AS_PATH for iBGP advertisements
-- [ ] **IBG-03**: Router implements next-hop-self for iBGP peers
-- [ ] **IBG-04**: Router propagates LOCAL_PREF within the AS
+- [x] **IBG-01**: Router peers with internal AS neighbors
+- [x] **IBG-02**: Router does not prepend AS_PATH for iBGP advertisements
+- [x] **IBG-03**: Router implements next-hop-self for iBGP peers
+- [x] **IBG-04**: Router propagates LOCAL_PREF within the AS
 
 ### Route Reflector (RR)
 
