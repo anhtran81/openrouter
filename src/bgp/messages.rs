@@ -129,7 +129,7 @@ impl OpenMessage {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationMessage {
     pub error_code: u8,
     pub error_subcode: u8,

@@ -17,6 +17,8 @@ tokio-util = { version = "0.7", features = ["codec"] }
 futures = "0.3"
 bytes = "1"
 nom = "7"
+iptrie = "0.11"
+ipnetwork = "0.20"
 bitflags = "2"
 thiserror = "2"
 anyhow = "1"

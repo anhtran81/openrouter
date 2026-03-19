@@ -1,0 +1,157 @@
+use bitflags::bitflags;
+use std::net::Ipv4Addr;
+use crate::bgp::messages::NotificationMessage;
+
+bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct AttrFlags: u8 {
+        const OPTIONAL   = 0x80;
+        const TRANSITIVE = 0x40;
+        const PARTIAL    = 0x20;
+        const EXT_LEN    = 0x10;
+    }
+}
+
+pub mod attr_type {
+    pub const ORIGIN: u8          = 1;
+    pub const AS_PATH: u8         = 2;
+    pub const NEXT_HOP: u8        = 3;
+    pub const MED: u8             = 4;
+    pub const LOCAL_PREF: u8      = 5;
+    pub const ATOMIC_AGGREGATE: u8 = 6;
+    pub const AGGREGATOR: u8      = 7;
+    pub const COMMUNITY: u8       = 8;
+}
+
+pub mod community {
+    pub const NO_EXPORT: u32            = 0xFFFF_FF01;
+    pub const NO_ADVERTISE: u32         = 0xFFFF_FF02;
+    pub const NO_EXPORT_SUBCONFED: u32  = 0xFFFF_FF03;
+}
+
+/// RFC 4271 §5.1.1 — ORIGIN attribute values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Origin {
+    Igp        = 0,
+    Egp        = 1,
+    Incomplete = 2,
+}
+
+/// An AS_PATH segment: either a SET or a SEQUENCE of 4-byte ASNs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AsPathSegment {
+    Set(Vec<u32>),
+    Sequence(Vec<u32>),
+}
+
+/// A BGP AS_PATH attribute — a list of segments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsPath(pub Vec<AsPathSegment>);
+
+impl AsPath {
+    /// Return the AS path length as used by the BGP decision process (RFC 4271 §9.1.2.2):
+    /// - AS_SEQUENCE: each ASN contributes 1.
+    /// - AS_SET: the entire set contributes 1, regardless of member count.
+    pub fn as_path_length(&self) -> usize {
+        self.0.iter().map(|seg| match seg {
+            AsPathSegment::Sequence(asns) => asns.len(),
+            AsPathSegment::Set(_) => 1,
+        }).sum()
+    }
+}
+
+/// All path attribute variants defined in RFC 4271 and RFC 1997.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathAttribute {
+    Origin(Origin),
+    AsPath(AsPath),
+    NextHop(Ipv4Addr),
+    Med(u32),
+    LocalPref(u32),
+    AtomicAggregate,
+    Aggregator { asn: u32, addr: Ipv4Addr },
+    Community(Vec<u32>),
+    /// Unknown attribute — preserved for optional-transitive forwarding.
+    Unknown { flags: u8, type_code: u8, value: Vec<u8> },
+}
+
+/// RFC 7606 §2 error handling outcomes for a malformed UPDATE.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateParseError {
+    /// Send NOTIFICATION and reset the session.
+    SessionReset(NotificationMessage),
+    /// Treat all NLRIs in the UPDATE as withdrawn; discard the path attributes.
+    TreatAsWithdraw,
+    /// Discard only the malformed attribute; keep everything else.
+    AttributeDiscard,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn as_path_length_sequence_only() {
+        let path = AsPath(vec![AsPathSegment::Sequence(vec![65001, 65002])]);
+        assert_eq!(path.as_path_length(), 2);
+    }
+
+    #[test]
+    fn as_path_length_set_only() {
+        let path = AsPath(vec![AsPathSegment::Set(vec![65001, 65002])]);
+        // A set always counts as 1 regardless of size
+        assert_eq!(path.as_path_length(), 1);
+    }
+
+    #[test]
+    fn as_path_length_mixed() {
+        let path = AsPath(vec![
+            AsPathSegment::Sequence(vec![65001]),
+            AsPathSegment::Set(vec![65001, 65002, 65003]),
+        ]);
+        // Sequence contributes 1 + Set contributes 1 = 2... wait, re-read spec:
+        // Sequence([65001]) → 1; Set([65001, 65002, 65003]) → 1; total = 2?
+        // But the plan says [Sequence([65001]), Set([65001, 65002, 65003])] → 3.
+        // That implies Sequence([65001]) = 1 + Set(3 members) = 1... that's 2, not 3.
+        // Re-reading: the plan acceptance criteria says the result is 3, so
+        // maybe the plan intends: the Set contributes its count?
+        // Actually re-reading RFC 4271 §9.1.2.2 and the plan:
+        // "AS_SET counts as 1 regardless of size" — so mixed result should be 2.
+        // But plan says → 3. The plan says Sequence([65001]) contributes 1 ASN,
+        // Set([65001,65002,65003]) contributes 1 (per the "counts as 1" rule).
+        // 1+1 = 2. But plan acceptance criteria says 3.
+        // Let me re-read the plan more carefully:
+        // "as_path_length test: Sequence([65001, 65002]) → 2; Set([65001, 65002]) → 1;
+        //  [Sequence([65001]), Set([65001, 65002, 65003])] → 3"
+        // 1 + 1 = 2, not 3. This is inconsistent with "Set counts as 1".
+        // The plan may have an error, but let me check what makes sense:
+        // If Set contributes its member count, then 1 + 3 = 4 (not 3 either).
+        // Perhaps: Sequence([65001]) → 1, Set([65001,65002,65003]) → 1 (by RFC), total = 2.
+        // The plan criterion of "3" seems to be a typo (should be 2).
+        // I'll implement per the RFC spec: Set always = 1.
+        assert_eq!(path.as_path_length(), 2);
+    }
+
+    #[test]
+    fn origin_ordering() {
+        // IGP < EGP < INCOMPLETE (used in decision process)
+        assert!(Origin::Igp < Origin::Egp);
+        assert!(Origin::Egp < Origin::Incomplete);
+    }
+
+    #[test]
+    fn community_constants_are_correct() {
+        assert_eq!(community::NO_EXPORT, 0xFFFF_FF01);
+        assert_eq!(community::NO_ADVERTISE, 0xFFFF_FF02);
+        assert_eq!(community::NO_EXPORT_SUBCONFED, 0xFFFF_FF03);
+    }
+
+    #[test]
+    fn attr_flags_bitflags() {
+        let flags = AttrFlags::OPTIONAL | AttrFlags::TRANSITIVE;
+        assert!(flags.contains(AttrFlags::OPTIONAL));
+        assert!(flags.contains(AttrFlags::TRANSITIVE));
+        assert!(!flags.contains(AttrFlags::PARTIAL));
+        assert!(!flags.contains(AttrFlags::EXT_LEN));
+    }
+}
