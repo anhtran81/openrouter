@@ -153,6 +153,7 @@ impl PeerManager {
                 is_outgoing,
                 peer_tx,
                 cmd_rx,
+                None, // rib_tx: Phase 3 will wire via Router
             ));
         } else {
             // Outgoing connection — connect with retry loop
@@ -168,6 +169,7 @@ impl PeerManager {
                                 true,
                                 peer_tx.clone(),
                                 cmd_rx,
+                                None, // rib_tx: Phase 3 will wire via Router
                             )
                             .await;
                             // Session ended — wait and retry
@@ -215,7 +217,7 @@ impl PeerManager {
                 tracing::info!(?peer_addr, ?reason, "BGP session down");
             }
             PeerEvent::UpdateReceived { .. } => {
-                // Phase 2 will forward to RIB Manager
+                // Router coordinator handles UpdateReceived and forwards to RibManager
             }
         }
     }

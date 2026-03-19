@@ -27,8 +27,9 @@ impl Router {
                 PeerEvent::SessionDown { peer_addr, reason } => {
                     tracing::info!(?peer_addr, ?reason, "session down (Router coordinator)");
                 }
-                PeerEvent::UpdateReceived { .. } => {
-                    // Phase 2: forward to RIB Manager
+                PeerEvent::UpdateReceived { peer_addr, update } => {
+                    // TODO Phase 3: forward parsed update to RibManager
+                    tracing::debug!(?peer_addr, nlri_count = update.nlri.len(), "UPDATE received");
                 }
             }
         }

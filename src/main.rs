@@ -1,5 +1,7 @@
 mod bgp;
 mod config;
+mod decision;
+mod rib;
 mod session;
 mod peer_manager;
 mod router;

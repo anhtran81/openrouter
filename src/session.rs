@@ -4,10 +4,14 @@ use futures::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
 use tokio_util::codec::Framed;
 
+use crate::bgp::attributes::UpdateParseError;
 use crate::bgp::codec::BgpCodec;
 use crate::bgp::fsm::{Action, Event, Fsm, State};
 use crate::bgp::messages::{BgpMessage, NotificationMessage, OpenMessage};
+use crate::bgp::update::{parse_update, ParsedUpdate};
 use crate::config::types::{PeerConfig, RouterConfig};
+use crate::rib::manager::RibCommand;
+use crate::rib::types::{PeerInfo, RouteSource};
 
 // ============================================================================
 // Channel message types
@@ -16,8 +20,8 @@ use crate::config::types::{PeerConfig, RouterConfig};
 #[derive(Debug)]
 pub enum PeerCommand {
     Shutdown,
-    /// Placeholder for Phase 2 UPDATE sending
-    SendUpdate(OpenMessage),
+    /// Send a BGP message (UPDATE or other) to the peer.
+    SendUpdate(BgpMessage),
 }
 
 #[derive(Debug)]
@@ -31,22 +35,23 @@ pub enum PeerEvent {
         peer_addr: SocketAddr,
         reason: crate::bgp::fsm::SessionDownReason,
     },
-    /// Opaque in Phase 1 — Phase 2 will parse UPDATE path attributes
+    /// Carries the parsed UPDATE (announcements and/or withdrawals).
     UpdateReceived {
         peer_addr: SocketAddr,
-        payload: Vec<u8>,
+        update: ParsedUpdate,
     },
 }
 
 // ============================================================================
 // Helper: map incoming BGP message to FSM event
+// (Note: BgpMessage::Update is handled separately before calling this)
 // ============================================================================
 
 fn msg_to_event(msg: BgpMessage) -> Event {
     match msg {
         BgpMessage::Open(open) => Event::BgpOpen(open),
         BgpMessage::Keepalive => Event::KeepaliveMsg,
-        BgpMessage::Update(_payload) => Event::UpdateMsg,
+        BgpMessage::Update(_payload) => Event::UpdateMsg, // fallback — normally handled before this
         BgpMessage::Notification(notif) => Event::NotifyMsg(notif),
     }
 }
@@ -68,6 +73,7 @@ async fn execute_actions(
     peer_tx: &tokio::sync::mpsc::Sender<PeerEvent>,
     peer_addr: &Ipv4Addr,
     negotiated_hold_time: Duration,
+    session_state: &mut SessionState,
 ) -> Result<(), ()> {
     let mut should_close = false;
 
@@ -133,6 +139,17 @@ async fn execute_actions(
                 negotiated_hold_time: hold,
                 peer_open,
             } => {
+                // Record session state for UPDATE processing
+                let remote_as = peer_open.my_as as u32;
+                let local_as = session_state.local_as;
+                session_state.peer_is_ibgp = remote_as == local_as;
+                session_state.peer_info = Some(PeerInfo {
+                    peer_addr: SocketAddr::new((*peer_addr).into(), 179),
+                    bgp_id: peer_open.bgp_id,
+                    remote_as,
+                });
+                session_state.remote_as = remote_as;
+
                 let sock_addr = SocketAddr::new((*peer_addr).into(), 179);
                 peer_tx
                     .send(PeerEvent::SessionEstablished {
@@ -166,6 +183,36 @@ async fn execute_actions(
 }
 
 // ============================================================================
+// Session state tracked across the FSM loop
+// ============================================================================
+
+struct SessionState {
+    local_as: u32,
+    peer_is_ibgp: bool,
+    peer_info: Option<PeerInfo>,
+    remote_as: u32,
+}
+
+impl SessionState {
+    fn new(local_as: u32) -> Self {
+        Self {
+            local_as,
+            peer_is_ibgp: false,
+            peer_info: None,
+            remote_as: 0,
+        }
+    }
+
+    fn route_source(&self) -> RouteSource {
+        if self.peer_is_ibgp {
+            RouteSource::Ibgp { remote_as: self.remote_as }
+        } else {
+            RouteSource::Ebgp { remote_as: self.remote_as }
+        }
+    }
+}
+
+// ============================================================================
 // Peer session task — Framed select! loop driving FSM
 // ============================================================================
 
@@ -174,6 +221,8 @@ async fn execute_actions(
 /// All TCP I/O goes through `Framed<TcpStream, BgpCodec>` — no direct
 /// TcpStream::read calls are made, making the select! loop cancel-safe because
 /// Framed owns its internal BytesMut buffer.
+///
+/// `rib_tx` is the RibManager channel; pass `None` in tests that don't need RIB.
 pub async fn peer_session_task(
     config: PeerConfig,
     router_config: RouterConfig,
@@ -181,6 +230,7 @@ pub async fn peer_session_task(
     is_outgoing: bool,
     peer_tx: tokio::sync::mpsc::Sender<PeerEvent>,
     mut cmd_rx: tokio::sync::mpsc::Receiver<PeerCommand>,
+    rib_tx: Option<tokio::sync::mpsc::Sender<RibCommand>>,
 ) {
     let peer_socket = SocketAddr::new(config.address.into(), 179);
     let mut framed = Framed::new(stream, BgpCodec);
@@ -190,6 +240,8 @@ pub async fn peer_session_task(
         Duration::from_secs(router_config.hold_time),
         peer_socket,
     );
+
+    let mut session_state = SessionState::new(router_config.local_as as u32);
 
     // Timer slots — None means "not running"
     let mut connect_retry_timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
@@ -215,6 +267,7 @@ pub async fn peer_session_task(
         &peer_tx,
         &config.address,
         negotiated,
+        &mut session_state,
     )
     .await
     .is_err()
@@ -235,16 +288,94 @@ pub async fn peer_session_task(
             result = framed.next() => {
                 match result {
                     Some(Ok(msg)) => {
-                        let event = msg_to_event(msg);
-                        let actions = fsm.handle(event);
-                        let neg = fsm.negotiated_hold_time;
-                        if execute_actions(actions, &mut framed, &mut hold_timer,
-                            &mut keepalive_timer, &mut send_hold_timer,
-                            &mut connect_retry_timer, &peer_tx, &config.address, neg)
-                            .await
-                            .is_err()
-                        {
-                            break;
+                        // Special handling for UPDATE — parse and route to RIB manager
+                        if let BgpMessage::Update(ref payload) = msg {
+                            let payload = payload.clone();
+                            match parse_update(&payload, session_state.peer_is_ibgp) {
+                                Ok(parsed) => {
+                                    // Send to RIB manager if channel available
+                                    if let Some(ref rib_tx) = rib_tx {
+                                        if let Some(ref peer_info) = session_state.peer_info {
+                                            let _ = rib_tx.try_send(RibCommand::UpdateReceived {
+                                                peer: peer_info.peer_addr,
+                                                update: parsed.clone(),
+                                                peer_info: peer_info.clone(),
+                                                route_source: session_state.route_source(),
+                                            });
+                                        }
+                                    }
+                                    // Send UpdateReceived PeerEvent for observers
+                                    let sock_addr = SocketAddr::new(config.address.into(), 179);
+                                    let _ = peer_tx.try_send(PeerEvent::UpdateReceived {
+                                        peer_addr: sock_addr,
+                                        update: parsed,
+                                    });
+                                    // Fire FSM UpdateMsg event (resets hold timer)
+                                    let actions = fsm.handle(Event::UpdateMsg);
+                                    let neg = fsm.negotiated_hold_time;
+                                    if execute_actions(actions, &mut framed, &mut hold_timer,
+                                        &mut keepalive_timer, &mut send_hold_timer,
+                                        &mut connect_retry_timer, &peer_tx, &config.address, neg,
+                                        &mut session_state)
+                                        .await
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                                Err(UpdateParseError::SessionReset(notif)) => {
+                                    // Malformed UPDATE requiring session reset — send NOTIFICATION
+                                    let actions = fsm.handle(Event::UpdateMsgError(notif));
+                                    execute_actions(actions, &mut framed, &mut hold_timer,
+                                        &mut keepalive_timer, &mut send_hold_timer,
+                                        &mut connect_retry_timer, &peer_tx, &config.address, neg_hold,
+                                        &mut session_state)
+                                        .await
+                                        .ok();
+                                    break;
+                                }
+                                Err(UpdateParseError::TreatAsWithdraw) => {
+                                    // Drop the NLRI but keep session — still fire UpdateMsg for hold timer reset
+                                    let actions = fsm.handle(Event::UpdateMsg);
+                                    let neg = fsm.negotiated_hold_time;
+                                    if execute_actions(actions, &mut framed, &mut hold_timer,
+                                        &mut keepalive_timer, &mut send_hold_timer,
+                                        &mut connect_retry_timer, &peer_tx, &config.address, neg,
+                                        &mut session_state)
+                                        .await
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                                Err(UpdateParseError::AttributeDiscard) => {
+                                    // Drop the attribute, keep route and session
+                                    let actions = fsm.handle(Event::UpdateMsg);
+                                    let neg = fsm.negotiated_hold_time;
+                                    if execute_actions(actions, &mut framed, &mut hold_timer,
+                                        &mut keepalive_timer, &mut send_hold_timer,
+                                        &mut connect_retry_timer, &peer_tx, &config.address, neg,
+                                        &mut session_state)
+                                        .await
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                            }
+                        } else {
+                            let event = msg_to_event(msg);
+                            let actions = fsm.handle(event);
+                            let neg = fsm.negotiated_hold_time;
+                            if execute_actions(actions, &mut framed, &mut hold_timer,
+                                &mut keepalive_timer, &mut send_hold_timer,
+                                &mut connect_retry_timer, &peer_tx, &config.address, neg,
+                                &mut session_state)
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
                         }
                     }
                     Some(Err(_e)) => {
@@ -252,7 +383,8 @@ pub async fn peer_session_task(
                         let actions = fsm.handle(Event::BgpHeaderError(notif));
                         execute_actions(actions, &mut framed, &mut hold_timer,
                             &mut keepalive_timer, &mut send_hold_timer,
-                            &mut connect_retry_timer, &peer_tx, &config.address, neg_hold)
+                            &mut connect_retry_timer, &peer_tx, &config.address, neg_hold,
+                            &mut session_state)
                             .await
                             .ok();
                         break;
@@ -272,7 +404,8 @@ pub async fn peer_session_task(
                 let actions = fsm.handle(Event::HoldTimerExpired);
                 execute_actions(actions, &mut framed, &mut hold_timer,
                     &mut keepalive_timer, &mut send_hold_timer,
-                    &mut connect_retry_timer, &peer_tx, &config.address, neg_hold)
+                    &mut connect_retry_timer, &peer_tx, &config.address, neg_hold,
+                    &mut session_state)
                     .await
                     .ok();
                 if matches!(fsm.state, State::Idle) { break; }
@@ -290,7 +423,8 @@ pub async fn peer_session_task(
                 let actions = fsm.handle(Event::KeepaliveTimerExpired);
                 execute_actions(actions, &mut framed, &mut hold_timer,
                     &mut keepalive_timer, &mut send_hold_timer,
-                    &mut connect_retry_timer, &peer_tx, &config.address, neg_hold)
+                    &mut connect_retry_timer, &peer_tx, &config.address, neg_hold,
+                    &mut session_state)
                     .await
                     .ok();
             }
@@ -306,7 +440,8 @@ pub async fn peer_session_task(
                 let actions = fsm.handle(Event::SendHoldTimerExpired);
                 execute_actions(actions, &mut framed, &mut hold_timer,
                     &mut keepalive_timer, &mut send_hold_timer,
-                    &mut connect_retry_timer, &peer_tx, &config.address, neg_hold)
+                    &mut connect_retry_timer, &peer_tx, &config.address, neg_hold,
+                    &mut session_state)
                     .await
                     .ok();
                 break;
@@ -323,7 +458,8 @@ pub async fn peer_session_task(
                 let actions = fsm.handle(Event::ConnectRetryTimerExpired);
                 execute_actions(actions, &mut framed, &mut hold_timer,
                     &mut keepalive_timer, &mut send_hold_timer,
-                    &mut connect_retry_timer, &peer_tx, &config.address, neg_hold)
+                    &mut connect_retry_timer, &peer_tx, &config.address, neg_hold,
+                    &mut session_state)
                     .await
                     .ok();
             }
@@ -337,13 +473,14 @@ pub async fn peer_session_task(
                         let actions = fsm.handle(Event::ManualStop);
                         execute_actions(actions, &mut framed, &mut hold_timer,
                             &mut keepalive_timer, &mut send_hold_timer,
-                            &mut connect_retry_timer, &peer_tx, &config.address, neg_hold)
+                            &mut connect_retry_timer, &peer_tx, &config.address, neg_hold,
+                            &mut session_state)
                             .await
                             .ok();
                         break;
                     }
-                    Some(PeerCommand::SendUpdate(_update)) => {
-                        // Phase 2: send UPDATE message; Phase 1: no-op
+                    Some(PeerCommand::SendUpdate(msg)) => {
+                        framed.send(msg).await.ok();
                     }
                 }
             }
