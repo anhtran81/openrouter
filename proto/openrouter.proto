@@ -1,0 +1,71 @@
+syntax = "proto3";
+package openrouter.v1;
+
+service ManagementService {
+  rpc GetConfig (GetConfigRequest) returns (GetConfigResponse);
+  rpc EditConfig (EditConfigRequest) returns (EditConfigResponse);
+  rpc Get (GetRequest) returns (GetResponse);
+}
+
+// ── Config messages ──────────────────────────────────────────────────────────
+
+message GetConfigRequest {}
+
+message GetConfigResponse {
+  RouterConfigProto config = 1;
+}
+
+message EditConfigRequest {
+  RouterConfigProto config = 1;
+}
+
+message EditConfigResponse {
+  bool success = 1;
+  string error = 2;
+}
+
+// ── Operational state messages ───────────────────────────────────────────────
+
+message GetRequest {}
+
+message GetResponse {
+  OperationalState state = 1;
+}
+
+// ── Data model ───────────────────────────────────────────────────────────────
+
+message RouterConfigProto {
+  string router_id = 1;
+  uint32 local_as = 2;
+  uint64 hold_time = 3;
+  repeated PeerConfigProto peers = 4;
+  string cluster_id = 5;  // empty string means not set
+}
+
+message PeerConfigProto {
+  string address = 1;
+  uint32 remote_as = 2;
+  uint64 hold_time = 3;
+  string inbound_route_map = 4;   // empty string means not set
+  string outbound_route_map = 5;  // empty string means not set
+  string local_address = 6;       // empty string means not set
+  bool rr_client = 7;
+}
+
+message BgpNeighborSummary {
+  string peer_address = 1;
+  string state = 2;
+  uint64 prefixes_received = 3;
+}
+
+message RibEntry {
+  string prefix = 1;
+  string next_hop = 2;
+  string as_path = 3;
+  uint32 local_pref = 4;
+}
+
+message OperationalState {
+  repeated BgpNeighborSummary neighbors = 1;
+  repeated RibEntry loc_rib = 2;
+}
