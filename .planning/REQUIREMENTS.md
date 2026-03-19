@@ -124,22 +124,25 @@
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| SES-01..11 | Phase 1 | Pending |
-| RTE-01..09 | Phase 2 | Pending |
-| POL-01..05 | Phase 2 | Pending |
-| FWD-01..05 | Phase 3 | Pending |
-| EBG-01..04 | Phase 3 | Pending |
-| IBG-01..04 | Phase 4 | Pending |
-| RR-01..06 | Phase 4 | Pending |
-| MGT-01..04 | Phase 5 | Pending |
-| TST-01..03 | Phase 1-2 | Pending |
-| TST-04..07 | Phase 6 | Pending |
+| SES-01..11 | Phase 1: BGP Types, Codec, and FSM | Pending |
+| TST-01 | Phase 1: BGP Types, Codec, and FSM | Pending |
+| RTE-01..09 | Phase 2: UPDATE Parsing and RIB Pipeline | Pending |
+| TST-02..03 | Phase 2: UPDATE Parsing and RIB Pipeline | Pending |
+| POL-01..05 | Phase 3: Policy Engine | Pending |
+| FWD-01..05 | Phase 4: FIB and Packet Forwarding | Pending |
+| EBG-01..04 | Phase 5: eBGP Peering | Pending |
+| IBG-01..04 | Phase 6: iBGP Peering | Pending |
+| RR-01..06 | Phase 7: Route Reflector | Pending |
+| MGT-01..04 | Phase 8: NETCONF/YANG Management Interface | Pending |
+| TST-04..07 | Phase 9: Integration Lab Validation | Pending |
 
 **Coverage:**
-- v1 requirements: 50 total
-- Mapped to phases: 50
+- v1 requirements: 55 total (SES:11 + RTE:9 + POL:5 + FWD:5 + EBG:4 + IBG:4 + RR:6 + MGT:4 + TST:7)
+- Mapped to phases: 55
 - Unmapped: 0
+
+Note: prior count of 50 undercounted TST (7 items, not 5).
 
 ---
 *Requirements defined: 2026-03-19*
-*Last updated: 2026-03-19 after initial definition*
+*Last updated: 2026-03-19 — traceability updated to 9-phase fine-granularity roadmap*
