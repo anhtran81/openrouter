@@ -2,21 +2,21 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
-status: in-progress
-stopped_at: Completed 05-01-PLAN.md
-last_updated: "2026-03-19T10:26:48Z"
+status: unknown
+stopped_at: Completed 05-02-PLAN.md
+last_updated: "2026-03-19T09:10:55.977Z"
 progress:
   total_phases: 9
-  completed_phases: 4
+  completed_phases: 5
   total_plans: 15
-  completed_plans: 14
+  completed_plans: 15
 ---
 
 # Project State: OpenRouter
 
 ## Current Phase
 
-Phase 5: eBGP Peering — **In Progress** (Plan 01 complete)
+Phase 5: eBGP Peering — **Complete** (Plans 01-02 complete)
 
 ## Progress
 
@@ -41,6 +41,7 @@ Phase 5: eBGP Peering — **In Progress** (Plan 01 complete)
 - [x] Phase 4 Plan 02 executed (NetlinkFib via rtnetlink 0.20 RouteMessageBuilder, RibManager FIB wiring with connected_prefixes reachability filter, 6 new tests, 176 total)
 - [x] Phase 4 Plan 03 executed (Router::run() wired FibSyncTask + NetlinkFib + RibManager, PeerManager carries rib_tx to peer_session_task, complete BGP-to-kernel-FIB pipeline)
 - [x] Phase 5 Plan 01 executed (eBGP outbound UPDATE pipeline: AS_PATH prepend + NEXT_HOP rewrite via apply_ebgp_outbound_attrs, send_outbound_updates dispatching to real peer session tasks, real cmd_tx wired through PeerManager, 188 total tests)
+- [x] Phase 5 Plan 02 executed (Two-peer Containerlab topology: frr-1 AS 65001 + frr-2 AS 65002, openrouter.toml with local_address + PERMIT-ALL route map, RFC 8212-compliant FRR configs, EBG-01 + EBG-04 satisfied)
 
 ## Phase Status
 
@@ -50,7 +51,7 @@ Phase 5: eBGP Peering — **In Progress** (Plan 01 complete)
 | 2 - UPDATE Parsing and RIB Pipeline | Complete | 2026-03-19 | 2026-03-19 |
 | 3 - Policy Engine | Complete | 2026-03-19 | 2026-03-19 |
 | 4 - FIB and Packet Forwarding | Complete | 2026-03-19 | 2026-03-19 |
-| 5 - eBGP Peering | In Progress | 2026-03-19 | — |
+| 5 - eBGP Peering | Complete | 2026-03-19 | 2026-03-19 |
 | 6 - iBGP Peering | Not Started | — | — |
 | 7 - Route Reflector | Not Started | — | — |
 | 8 - NETCONF/YANG Management Interface | Not Started | — | — |
@@ -107,6 +108,8 @@ Phase 5: eBGP Peering — **In Progress** (Plan 01 complete)
 | 2026-03-19 | PeerManager uses own pm_event_tx channel (created in run()) | session tasks send to PeerManager first; PeerManager extracts cmd_tx from SessionEstablished and sends real RibCommand::PeerUp to RibManager |
 | 2026-03-19 | Dummy PeerCommand sender in router.rs removed | PeerManager.handle_peer_event now sends RibCommand::PeerUp with real cmd_tx; Router coordinator is observer only |
 | 2026-03-19 | send_outbound_updates uses try_send | non-blocking; full channel means next Loc-RIB change retries; no backpressure needed at lab scale |
+| 2026-03-19 | router_id updated to 192.168.0.1 in openrouter.toml | Per topology-plan.md pinned scheme; old single-peer config had 10.0.0.2 which was incorrect |
+| 2026-03-19 | frr-1 and frr-2 use EXPORT-CUSTOMER outbound map (prefix-list match) | More operationally correct than PERMIT-ALL out; only advertises owned customer prefix |
 
 ## Notes
 
@@ -117,7 +120,7 @@ Phase 5: eBGP Peering — **In Progress** (Plan 01 complete)
 
 ## Last Session
 
-- **Stopped at:** Completed 05-01-PLAN.md
+- **Stopped at:** Completed 05-02-PLAN.md
 - **Timestamp:** 2026-03-19T10:26:48Z
 
 ---
