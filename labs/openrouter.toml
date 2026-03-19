@@ -1,8 +1,9 @@
 router_id = "192.168.0.1"
 local_as = 65000
+cluster_id = "10.0.0.1"
 hold_time = 90
 
-connected_prefixes = ["10.0.0.0/30", "10.0.0.4/30", "10.0.0.8/30"]
+connected_prefixes = ["10.0.0.0/30", "10.0.0.4/30", "10.0.0.8/30", "10.0.0.12/30"]
 
 [[peers]]
 address = "10.0.0.1"
@@ -25,7 +26,16 @@ address = "10.0.0.9"
 remote_as = 65000
 hold_time = 90
 local_address = "10.0.0.10"
+rr_client = true
 # No inbound_route_map or outbound_route_map — iBGP pass-through (not subject to RFC 8212)
+
+[[peers]]
+address = "10.0.0.13"
+remote_as = 65000
+hold_time = 90
+local_address = "10.0.0.14"
+rr_client = true
+# No inbound/outbound route map — iBGP RR client (not subject to RFC 8212)
 
 [[route_maps]]
 name = "PERMIT-ALL"
