@@ -1,4 +1,5 @@
 router_id = "192.168.0.1"
+management_addr = "[::]:50051"
 local_as = 65000
 cluster_id = "10.0.0.1"
 hold_time = 90
