@@ -66,7 +66,11 @@ Plans:
 **Goal:** Filter and transform routes through prefix lists and route maps so FRR's RFC 8212 enforcement is satisfied and real ISP policy can be expressed.
 **Requirements:** POL-01, POL-02, POL-03, POL-04, POL-05
 **Depends on:** Phase 2
-**Plans:** ~2 plans
+**Plans:** 2 plans
+
+Plans:
+- [ ] 03-01-PLAN.md — Policy module (prefix_list, route_map, mod) with full TDD + config type extensions
+- [ ] 03-02-PLAN.md — RibManager integration (apply_inbound/apply_outbound wiring) + FRR lab config update
 **Key deliverables:**
 - `policy/` module: pure functions `apply_inbound(route, config) -> Option<Route>` and `apply_outbound` — no state, independently unit-testable
 - Prefix list matching: inbound and outbound, with ge/le prefix-length range operators
