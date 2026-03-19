@@ -3,20 +3,20 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
 status: unknown
-stopped_at: Completed 03-02-PLAN.md
-last_updated: "2026-03-19T08:06:02.417Z"
+stopped_at: Completed 04-01-PLAN.md
+last_updated: "2026-03-19T08:26:56.906Z"
 progress:
   total_phases: 9
   completed_phases: 3
-  total_plans: 10
-  completed_plans: 10
+  total_plans: 13
+  completed_plans: 11
 ---
 
 # Project State: OpenRouter
 
 ## Current Phase
 
-Phase 3: Policy Engine — **Complete** (Plans 01-02 complete)
+Phase 4: FIB and Packet Forwarding — **In Progress** (Plan 01 complete)
 
 ## Progress
 
@@ -37,6 +37,7 @@ Phase 3: Policy Engine — **Complete** (Plans 01-02 complete)
 - [x] Phase 2 executed
 - [x] Phase 3 Plan 01 executed (Policy engine: prefix list ge/le matching, route map evaluation, RFC 8212 eBGP enforcement, 24 new tests)
 - [x] Phase 3 Plan 02 executed (RibManager wired to policy engine: apply_inbound/apply_outbound in pipeline, RFC 8212 live enforcement, FRR workaround removed, 7 new tests)
+- [x] Phase 4 Plan 01 executed (FibSink trait + FibSyncTask reconcile actor, MockFibSink, 7 unit tests, rtnetlink = 0.20 added)
 
 ## Phase Status
 
@@ -45,7 +46,7 @@ Phase 3: Policy Engine — **Complete** (Plans 01-02 complete)
 | 1 - BGP Types, Codec, and FSM | Complete | 2026-03-19 | 2026-03-19 |
 | 2 - UPDATE Parsing and RIB Pipeline | Complete | 2026-03-19 | 2026-03-19 |
 | 3 - Policy Engine | Complete | 2026-03-19 | 2026-03-19 |
-| 4 - FIB and Packet Forwarding | Not Started | — | — |
+| 4 - FIB and Packet Forwarding | In Progress | 2026-03-19 | — |
 | 5 - eBGP Peering | Not Started | — | — |
 | 6 - iBGP Peering | Not Started | — | — |
 | 7 - Route Reflector | Not Started | — | — |
@@ -90,6 +91,9 @@ Phase 3: Policy Engine — **Complete** (Plans 01-02 complete)
 | 2026-03-19 | populate_adj_rib_out does full Loc-RIB rebuild per call | Acceptable at lab scale; simpler correctness reasoning than incremental updates |
 | 2026-03-19 | Unknown peer in peer_policy_config defaults to eBGP=true | Conservative RFC 8212 enforcement — unknown peers get full policy requirement |
 | 2026-03-19 | handle_peer_down removes from peer_senders before populate_adj_rib_out | Ensures downed peer gets no adj_rib_out entry in the same call |
+| 2026-03-19 | async-trait used for FibSink instead of RPITIT | mockall 0.12 does not support return-position impl Trait in traits on stable Rust 2021 |
+| 2026-03-19 | MockFibSink .returning() returns Result directly (not Box::pin) | async_trait desugars trait so mock sees sync return type |
+| 2026-03-19 | No del_route on gateway change — add_route overwrites | del_route only for prefixes absent from new snapshot |
 
 ## Notes
 
@@ -100,7 +104,7 @@ Phase 3: Policy Engine — **Complete** (Plans 01-02 complete)
 
 ## Last Session
 
-- **Stopped at:** Completed 03-02-PLAN.md
+- **Stopped at:** Completed 04-01-PLAN.md
 - **Timestamp:** 2026-03-19T08:02:00Z
 
 ---
