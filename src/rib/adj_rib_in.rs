@@ -1,9 +1,12 @@
-// Stub — will be implemented in Task 2
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use ipnetwork::Ipv4Network;
 use crate::rib::types::Route;
 
+/// Stores per-peer received routes (Adj-RIB-In per RFC 4271 §3.2).
+///
+/// Outer key: peer SocketAddr (each peer has its own table).
+/// Inner key: (network_address, prefix_length) uniquely identifying a prefix.
 pub struct AdjRibIn {
     tables: HashMap<SocketAddr, HashMap<(Ipv4Addr, u8), Route>>,
 }
@@ -11,5 +14,173 @@ pub struct AdjRibIn {
 impl AdjRibIn {
     pub fn new() -> Self {
         Self { tables: HashMap::new() }
+    }
+
+    /// Insert or replace the route for (peer, prefix).
+    pub fn insert(&mut self, peer: SocketAddr, prefix: Ipv4Network, route: Route) {
+        let peer_table = self.tables.entry(peer).or_insert_with(HashMap::new);
+        peer_table.insert((prefix.network(), prefix.prefix()), route);
+    }
+
+    /// Remove the route for (peer, prefix). If the peer's table becomes empty it
+    /// remains in the outer map (harmless).
+    pub fn withdraw(&mut self, peer: SocketAddr, prefix: &Ipv4Network) {
+        if let Some(peer_table) = self.tables.get_mut(&peer) {
+            peer_table.remove(&(prefix.network(), prefix.prefix()));
+        }
+    }
+
+    /// Returns all (peer_addr, &Route) pairs that have a route for this prefix.
+    pub fn routes_for_prefix(&self, prefix: &Ipv4Network) -> Vec<(SocketAddr, &Route)> {
+        let key = (prefix.network(), prefix.prefix());
+        let mut result = Vec::new();
+        for (peer, table) in &self.tables {
+            if let Some(route) = table.get(&key) {
+                result.push((*peer, route));
+            }
+        }
+        result
+    }
+
+    /// Returns all (prefix, &Route) pairs stored for this peer.
+    pub fn peer_routes(&self, peer: SocketAddr) -> Vec<(Ipv4Network, &Route)> {
+        match self.tables.get(&peer) {
+            None => vec![],
+            Some(table) => table
+                .iter()
+                .map(|((addr, len), route)| {
+                    let prefix = Ipv4Network::new(*addr, *len)
+                        .expect("stored key is always a valid prefix");
+                    (prefix, route)
+                })
+                .collect(),
+        }
+    }
+
+    /// Remove all routes for a peer (called on session teardown).
+    pub fn remove_peer(&mut self, peer: SocketAddr) {
+        self.tables.remove(&peer);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rib::types::{Route, RouteSource, PeerInfo};
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::str::FromStr;
+    use std::time::Instant;
+    use ipnetwork::Ipv4Network;
+
+    fn peer_a() -> SocketAddr {
+        SocketAddr::from_str("10.0.0.1:179").unwrap()
+    }
+
+    fn peer_b() -> SocketAddr {
+        SocketAddr::from_str("10.0.0.2:179").unwrap()
+    }
+
+    fn prefix_10_24() -> Ipv4Network {
+        Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap()
+    }
+
+    fn prefix_192_24() -> Ipv4Network {
+        Ipv4Network::new(Ipv4Addr::new(192, 168, 0, 0), 24).unwrap()
+    }
+
+    fn make_route(peer: SocketAddr, prefix: Ipv4Network) -> Route {
+        Route {
+            prefix,
+            attributes: vec![],
+            source: RouteSource::Ebgp { remote_as: 65001 },
+            peer_info: PeerInfo {
+                peer_addr: peer,
+                bgp_id: Ipv4Addr::new(10, 0, 0, 1),
+                remote_as: 65001,
+            },
+            received_at: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn insert_single_route_shows_in_routes_for_prefix() {
+        let mut rib = AdjRibIn::new();
+        let prefix = prefix_10_24();
+        rib.insert(peer_a(), prefix, make_route(peer_a(), prefix));
+        let routes = rib.routes_for_prefix(&prefix);
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].0, peer_a());
+    }
+
+    #[test]
+    fn two_peers_same_prefix_returns_two_routes() {
+        let mut rib = AdjRibIn::new();
+        let prefix = prefix_10_24();
+        rib.insert(peer_a(), prefix, make_route(peer_a(), prefix));
+        rib.insert(peer_b(), prefix, make_route(peer_b(), prefix));
+        let routes = rib.routes_for_prefix(&prefix);
+        assert_eq!(routes.len(), 2);
+    }
+
+    #[test]
+    fn withdraw_peer_a_leaves_only_peer_b() {
+        let mut rib = AdjRibIn::new();
+        let prefix = prefix_10_24();
+        rib.insert(peer_a(), prefix, make_route(peer_a(), prefix));
+        rib.insert(peer_b(), prefix, make_route(peer_b(), prefix));
+        rib.withdraw(peer_a(), &prefix);
+        let routes = rib.routes_for_prefix(&prefix);
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].0, peer_b());
+    }
+
+    #[test]
+    fn withdraw_removes_complete_entry() {
+        // After withdrawal, routes_for_prefix for that peer returns empty
+        let mut rib = AdjRibIn::new();
+        let prefix = prefix_10_24();
+        rib.insert(peer_a(), prefix, make_route(peer_a(), prefix));
+        rib.withdraw(peer_a(), &prefix);
+        let routes = rib.routes_for_prefix(&prefix);
+        // No peer A route remains
+        assert!(routes.iter().all(|(peer, _)| *peer != peer_a()));
+    }
+
+    #[test]
+    fn peer_routes_returns_only_own_routes() {
+        let mut rib = AdjRibIn::new();
+        let prefix_a = prefix_10_24();
+        let prefix_b = prefix_192_24();
+        rib.insert(peer_a(), prefix_a, make_route(peer_a(), prefix_a));
+        rib.insert(peer_b(), prefix_b, make_route(peer_b(), prefix_b));
+        let routes_a = rib.peer_routes(peer_a());
+        assert_eq!(routes_a.len(), 1);
+        assert_eq!(routes_a[0].0, prefix_a);
+    }
+
+    #[test]
+    fn insert_or_replace_same_peer_prefix() {
+        let mut rib = AdjRibIn::new();
+        let prefix = prefix_10_24();
+        // Insert original
+        rib.insert(peer_a(), prefix, make_route(peer_a(), prefix));
+        // Replace with new route (would have different received_at in practice)
+        rib.insert(peer_a(), prefix, make_route(peer_a(), prefix));
+        // Still only one route for peer A
+        let routes = rib.routes_for_prefix(&prefix);
+        assert_eq!(routes.len(), 1);
+        // And peer_routes also shows exactly one
+        let peer_routes = rib.peer_routes(peer_a());
+        assert_eq!(peer_routes.len(), 1);
+    }
+
+    #[test]
+    fn remove_peer_clears_all_its_routes() {
+        let mut rib = AdjRibIn::new();
+        let prefix = prefix_10_24();
+        rib.insert(peer_a(), prefix, make_route(peer_a(), prefix));
+        rib.remove_peer(peer_a());
+        let routes = rib.peer_routes(peer_a());
+        assert!(routes.is_empty());
     }
 }
