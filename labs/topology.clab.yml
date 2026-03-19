@@ -1,4 +1,4 @@
-name: openrouter-phase5
+name: openrouter-phase6
 
 topology:
   nodes:
@@ -26,6 +26,14 @@ topology:
         - ./frr-2/frr.conf:/etc/frr/frr.conf:ro
         - ./frr-2/daemons:/etc/frr/daemons:ro
 
+    frr-3:
+      kind: linux
+      image: frrouting/frr:v9.1.0
+      binds:
+        - ./frr-3/frr.conf:/etc/frr/frr.conf:ro
+        - ./frr-3/daemons:/etc/frr/daemons:ro
+
   links:
     - endpoints: ["openrouter:eth1", "frr-1:eth1"]
     - endpoints: ["openrouter:eth2", "frr-2:eth1"]
+    - endpoints: ["openrouter:eth3", "frr-3:eth1"]
