@@ -1,9 +1,25 @@
+---
+gsd_state_version: 1.0
+milestone: v1.0
+milestone_name: — BGP Router in ISP Lab Topology
+status: unknown
+stopped_at: Completed Phase 1 Plan 04 (01-04-PLAN.md) — Phase 1 fully complete
+last_updated: "2026-03-19T06:33:46.149Z"
+progress:
+  total_phases: 9
+  completed_phases: 1
+  total_plans: 4
+  completed_plans: 4
+---
+
 # Project State: OpenRouter
 
 ## Current Phase
+
 Phase 2: UPDATE Parsing and RIB Pipeline — **Not Started** (Phase 1 complete)
 
 ## Progress
+
 - [x] PROJECT.md created
 - [x] Research completed (Stack, Features, Architecture, Pitfalls)
 - [x] REQUIREMENTS.md defined (55 v1 requirements)
@@ -12,6 +28,7 @@ Phase 2: UPDATE Parsing and RIB Pipeline — **Not Started** (Phase 1 complete)
 - [x] Phase 1 Plan 01 executed (BGP wire types, BgpCodec, capabilities)
 - [x] Phase 1 Plan 02 executed (BGP FSM — pure state machine with 21 tests)
 - [x] Phase 1 Plan 03 executed (Session task + Peer Manager + collision detection)
+- [x] Phase 1 Plan 04 executed (Lab topology plan + Containerlab FRR smoke test files)
 - [x] Phase 1 executed
 
 ## Phase Status
@@ -46,16 +63,20 @@ Phase 2: UPDATE Parsing and RIB Pipeline — **Not Started** (Phase 1 complete)
 | 2026-03-19 | futures = 0.3 added for StreamExt/SinkExt on Framed | tokio-util 0.7 Framed implements Stream via futures-core but .next() requires external StreamExt |
 | 2026-03-19 | CloseTcpConnection deferred to end of action batch | FSM already orders Notification before Close; deferred close guarantees async send completes first |
 | 2026-03-19 | InitiateTcpConnect no-op in session task | PeerManager retry loop owns reconnect; session task does not self-reconnect |
+| 2026-03-19 | IP/AS scheme pinned in labs/topology-plan.md | AS 65000 openrouter, AS 65001 frr-1, AS 65002 frr-2 — do not change in subsequent phases |
+| 2026-03-19 | no bgp ebgp-requires-policy in FRR is Phase 1-2 workaround | RFC 8212 satisfied by Phase 3 policy engine; must be removed from frr.conf when Phase 3 is complete |
 
 ## Notes
+
 - Phase 8 (NETCONF/YANG) flagged for deeper research — no off-the-shelf Rust NETCONF server
 - FRR enforces RFC 8212 by default — policy engine (Phase 3) must be complete before useful eBGP testing
 - Holo routing suite (holo-routing/holo) is the primary Rust reference implementation
 - Rust toolchain installed during Plan 01 execution (was not pre-installed)
 
 ## Last Session
-- **Stopped at:** Completed Phase 1 Plan 03 (01-03-PLAN.md) — Phase 1 complete
-- **Timestamp:** 2026-03-19T06:27:53Z
+
+- **Stopped at:** Completed Phase 1 Plan 04 (01-04-PLAN.md) — Phase 1 fully complete
+- **Timestamp:** 2026-03-19T06:33:00Z
 
 ---
 *Last updated: 2026-03-19*
