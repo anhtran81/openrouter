@@ -63,12 +63,12 @@
 
 ### Route Reflector (RR)
 
-- [ ] **RR-01**: Router operates as a route reflector (RFC 4456)
-- [ ] **RR-02**: Router adds ORIGINATOR_ID attribute when reflecting routes
-- [ ] **RR-03**: Router prepends own CLUSTER_ID to CLUSTER_LIST when reflecting
-- [ ] **RR-04**: Router drops routes where ORIGINATOR_ID matches own BGP ID (loop prevention)
-- [ ] **RR-05**: Router drops routes where own CLUSTER_ID is in CLUSTER_LIST (loop prevention)
-- [ ] **RR-06**: Router reflects routes between RR clients and non-clients correctly
+- [x] **RR-01**: Router operates as a route reflector (RFC 4456)
+- [x] **RR-02**: Router adds ORIGINATOR_ID attribute when reflecting routes
+- [x] **RR-03**: Router prepends own CLUSTER_ID to CLUSTER_LIST when reflecting
+- [x] **RR-04**: Router drops routes where ORIGINATOR_ID matches own BGP ID (loop prevention)
+- [x] **RR-05**: Router drops routes where own CLUSTER_ID is in CLUSTER_LIST (loop prevention)
+- [x] **RR-06**: Router reflects routes between RR clients and non-clients correctly
 
 ### Management (MGT)
 

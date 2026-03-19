@@ -2,14 +2,14 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
-status: unknown
-stopped_at: Completed 06-02-PLAN.md
-last_updated: "2026-03-19T09:41:57.952Z"
+status: in_progress
+stopped_at: Completed 07-01-PLAN.md
+last_updated: "2026-03-19T10:30:00.000Z"
 progress:
   total_phases: 9
   completed_phases: 6
-  total_plans: 17
-  completed_plans: 17
+  total_plans: 19
+  completed_plans: 18
 ---
 
 # Project State: OpenRouter
@@ -45,6 +45,7 @@ Phase 6: iBGP Peering — **Complete** (Plans 01 + 02 complete)
 - [x] Phase 6 Plan 01 executed (iBGP route processing: normalize_local_pref IBG-04, apply_ibgp_outbound_attrs IBG-02+IBG-03, split horizon IBG-01, LOCAL_PREF strip eBGP outbound, 12 new tests, 200 total)
 - [x] Phase 6 Plan 02 executed (Containerlab topology extended: frr-3 iBGP peer AS 65000 on 10.0.0.8/30, openrouter.toml iBGP peer + connected_prefixes, IBG-01 + IBG-03 satisfied)
 - [x] Phase 6 executed
+- [x] Phase 7 Plan 01 executed (RFC 4456 Route Reflector: OriginatorId/ClusterList attrs, loop prevention, should_reflect three-case matrix, apply_rr_outbound_attrs, eBGP strip, effective_bgp_id tiebreaker, 225 tests)
 
 ## Phase Status
 
@@ -56,7 +57,7 @@ Phase 6: iBGP Peering — **Complete** (Plans 01 + 02 complete)
 | 4 - FIB and Packet Forwarding | Complete | 2026-03-19 | 2026-03-19 |
 | 5 - eBGP Peering | Complete | 2026-03-19 | 2026-03-19 |
 | 6 - iBGP Peering | Complete | 2026-03-19 | 2026-03-19 |
-| 7 - Route Reflector | Not Started | — | — |
+| 7 - Route Reflector | In Progress | 2026-03-19 | — |
 | 8 - NETCONF/YANG Management Interface | Not Started | — | — |
 | 9 - Integration Lab Validation | Not Started | — | — |
 
@@ -119,6 +120,9 @@ Phase 6: iBGP Peering — **Complete** (Plans 01 + 02 complete)
 | 2026-03-19 | LOCAL_PREF strip added to apply_ebgp_outbound_attrs before return | MUST NOT be sent to eBGP peers per RFC 4271 §5.1.5 — IBG-04 completeness |
 | 2026-03-19 | iBGP peer in openrouter.toml has no route map | RFC 8212 does not apply to iBGP sessions; iBGP is pass-through by design |
 | 2026-03-19 | topology renamed from openrouter-phase5 to openrouter-phase6 | reflects expanded three-peer scope with frr-3 iBGP peer |
+| 2026-03-19 | RouteSource::Ibgp carries peer_addr for RFC 4456 reflection | enables source identification in should_reflect() without PeerConfig lookup at decision time |
+| 2026-03-19 | effective_cluster_id() falls back to router_id with warning | safe for single-RR deployments; operators must configure cluster_id for multi-RR setups |
+| 2026-03-19 | should_reflect() replaces iBGP split horizon entirely | RFC 4456 §8 three-case matrix handles both RR and non-RR configs correctly |
 
 ## Notes
 
@@ -129,8 +133,8 @@ Phase 6: iBGP Peering — **Complete** (Plans 01 + 02 complete)
 
 ## Last Session
 
-- **Stopped at:** Completed 06-02-PLAN.md
-- **Timestamp:** 2026-03-19T09:37:00Z
+- **Stopped at:** Completed 07-01-PLAN.md
+- **Timestamp:** 2026-03-19T10:30:00Z
 
 ---
 *Last updated: 2026-03-19*
