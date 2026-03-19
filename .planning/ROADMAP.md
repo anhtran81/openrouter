@@ -188,7 +188,7 @@ Plans:
 **Goal:** Validate OpenRouter in a complete ISP topology against FRR peers — all protocol behaviour verified end-to-end, test suite reproducible.
 **Requirements:** TST-04, TST-05, TST-06, TST-07
 **Depends on:** Phase 8
-**Plans:** ~3 plans
+**Plans:** 2 plans
 **Key deliverables:**
 - Containerlab topology YAML: multi-AS ISP scenario — two eBGP upstream FRR peers (different ASes), iBGP full mesh or RR topology, customer prefixes, using the addressing scheme from Phase 1
 - Automated test assertions on route tables: FRR's `show bgp summary` and OpenRouter's Loc-RIB compared programmatically (TST-04)
@@ -197,6 +197,10 @@ Plans:
 - ISP topology smoke test: all eBGP and iBGP sessions stable, routes from all sources in Loc-RIB, traffic forwarded correctly (TST-07)
 - Regression test suite for pitfall scenarios: malformed-attribute session resilience (RFC 7606), hold timer expiry peer isolation, CLUSTER_LIST loop prevention with two RRs
 - Topology design pinned in `labs/isp-topology/` with README covering IP/AS assignments
+
+Plans:
+- [ ] 09-01-PLAN.md — Finalize ISP topology (rename to openrouter-isp, management_addr, labs/README.md)
+- [ ] 09-02-PLAN.md — Integration test suite labs/run-tests.sh (eBGP, iBGP/RR, forwarding, smoke test)
 
 ---
 
