@@ -2,21 +2,21 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
-status: in_progress
-stopped_at: Completed 07-01-PLAN.md
-last_updated: "2026-03-19T10:30:00.000Z"
+status: unknown
+stopped_at: Completed 07-02-PLAN.md
+last_updated: "2026-03-19T10:07:53.198Z"
 progress:
   total_phases: 9
-  completed_phases: 6
+  completed_phases: 7
   total_plans: 19
-  completed_plans: 18
+  completed_plans: 19
 ---
 
 # Project State: OpenRouter
 
 ## Current Phase
 
-Phase 6: iBGP Peering — **Complete** (Plans 01 + 02 complete)
+Phase 7: Route Reflector — **Complete** (Plans 01 + 02 complete)
 
 ## Progress
 
@@ -46,6 +46,8 @@ Phase 6: iBGP Peering — **Complete** (Plans 01 + 02 complete)
 - [x] Phase 6 Plan 02 executed (Containerlab topology extended: frr-3 iBGP peer AS 65000 on 10.0.0.8/30, openrouter.toml iBGP peer + connected_prefixes, IBG-01 + IBG-03 satisfied)
 - [x] Phase 6 executed
 - [x] Phase 7 Plan 01 executed (RFC 4456 Route Reflector: OriginatorId/ClusterList attrs, loop prevention, should_reflect three-case matrix, apply_rr_outbound_attrs, eBGP strip, effective_bgp_id tiebreaker, 225 tests)
+- [x] Phase 7 Plan 02 executed (Containerlab topology extended: frr-rr RR client AS 65000 on 10.0.0.12/30, cluster_id=10.0.0.1, both iBGP peers marked rr_client=true, RR-01/RR-03/RR-05/RR-06 satisfied)
+- [x] Phase 7 executed
 
 ## Phase Status
 
@@ -57,7 +59,7 @@ Phase 6: iBGP Peering — **Complete** (Plans 01 + 02 complete)
 | 4 - FIB and Packet Forwarding | Complete | 2026-03-19 | 2026-03-19 |
 | 5 - eBGP Peering | Complete | 2026-03-19 | 2026-03-19 |
 | 6 - iBGP Peering | Complete | 2026-03-19 | 2026-03-19 |
-| 7 - Route Reflector | In Progress | 2026-03-19 | — |
+| 7 - Route Reflector | Complete | 2026-03-19 | 2026-03-19 |
 | 8 - NETCONF/YANG Management Interface | Not Started | — | — |
 | 9 - Integration Lab Validation | Not Started | — | — |
 
@@ -123,6 +125,9 @@ Phase 6: iBGP Peering — **Complete** (Plans 01 + 02 complete)
 | 2026-03-19 | RouteSource::Ibgp carries peer_addr for RFC 4456 reflection | enables source identification in should_reflect() without PeerConfig lookup at decision time |
 | 2026-03-19 | effective_cluster_id() falls back to router_id with warning | safe for single-RR deployments; operators must configure cluster_id for multi-RR setups |
 | 2026-03-19 | should_reflect() replaces iBGP split horizon entirely | RFC 4456 §8 three-case matrix handles both RR and non-RR configs correctly |
+| 2026-03-19 | frr-rr advertises 10.103.0.0/24 to provide testable prefix flowing through RR | Ensures routes flow frr-3 → openrouter RR → frr-rr and vice versa |
+| 2026-03-19 | cluster_id=10.0.0.1 set explicitly in openrouter.toml for multi-RR safety | Avoids two-RR pitfall where implicit cluster_id equals router_id |
+| 2026-03-19 | frr-3 also marked rr_client=true so all iBGP peers exercise RFC 4456 three-case matrix | Both clients trigger full RR reflection path in should_reflect() |
 
 ## Notes
 
@@ -133,7 +138,7 @@ Phase 6: iBGP Peering — **Complete** (Plans 01 + 02 complete)
 
 ## Last Session
 
-- **Stopped at:** Completed 07-01-PLAN.md
+- **Stopped at:** Completed 07-02-PLAN.md
 - **Timestamp:** 2026-03-19T10:30:00Z
 
 ---
