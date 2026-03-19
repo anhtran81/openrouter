@@ -3,20 +3,20 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
 status: unknown
-stopped_at: Completed 08-01-PLAN.md
-last_updated: "2026-03-19T10:37:35.875Z"
+stopped_at: Completed 08-02-PLAN.md
+last_updated: "2026-03-19T10:46:00.000Z"
 progress:
   total_phases: 9
   completed_phases: 7
   total_plans: 22
-  completed_plans: 20
+  completed_plans: 21
 ---
 
 # Project State: OpenRouter
 
 ## Current Phase
 
-Phase 8: NETCONF/YANG Management Interface — **In Progress** (Plan 01 complete, Plans 02 + 03 pending)
+Phase 8: NETCONF/YANG Management Interface — **In Progress** (Plans 01 + 02 complete, Plan 03 pending)
 
 ## Progress
 
@@ -131,6 +131,9 @@ Phase 8: NETCONF/YANG Management Interface — **In Progress** (Plan 01 complete
 | 2026-03-19 | tonic-prost-build and tonic-prost required separately for tonic 0.14 | tonic 0.14 split Prost codec integration into distinct crates; tonic-prost needed at runtime for ProstCodec |
 | 2026-03-19 | ManagementServer holds only management_tx (no RIB access) | All data flows through command channel to router actor; clean separation enforced by design |
 | 2026-03-19 | prefix_lists and route_maps omitted from proto v1 | These config fields stay TOML-only for v1; zeroed out in router_config_from_proto |
+| 2026-03-19 | handle_soft_reconfig rebuilds PolicyDb before replay | Prevents stale policy applying to replayed Adj-RIB-In routes (Pitfall 3); config swap + PolicyDb rebuild must be first action |
+| 2026-03-19 | Snapshot via all_routes_cloned() before LocRib::clear() | Avoids borrow conflict between adj_rib_in (read) and loc_rib (mutate) during soft-reconfig replay |
+| 2026-03-19 | select_and_install_best_for_prefix as private helper | Encapsulates per-prefix policy re-application + decision process; reuses existing pipeline without code duplication |
 
 ## Notes
 
@@ -141,8 +144,8 @@ Phase 8: NETCONF/YANG Management Interface — **In Progress** (Plan 01 complete
 
 ## Last Session
 
-- **Stopped at:** Completed 08-01-PLAN.md
-- **Timestamp:** 2026-03-19T10:30:00Z
+- **Stopped at:** Completed 08-02-PLAN.md
+- **Timestamp:** 2026-03-19T10:46:00Z
 
 ---
 *Last updated: 2026-03-19*
