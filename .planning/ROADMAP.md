@@ -12,7 +12,13 @@
 **Goal:** Establish a correct, complete BGP session with an FRR peer — all message types handled, FSM exhaustive, framing cancel-safe.
 **Requirements:** SES-01, SES-02, SES-03, SES-04, SES-05, SES-06, SES-07, SES-08, SES-09, SES-10, SES-11, TST-01
 **Depends on:** —
-**Plans:** ~4 plans
+**Plans:** 4 plans
+
+Plans:
+- [ ] 01-01-PLAN.md — Workspace scaffold, BGP message types, BgpCodec, capabilities
+- [ ] 01-02-PLAN.md — BGP FSM (exhaustive match, all 6 states, RFC 6608 subcodes)
+- [ ] 01-03-PLAN.md — Peer session task (Tokio actor) + Peer Manager (whitelist, collision)
+- [ ] 01-04-PLAN.md — Lab topology document + Containerlab FRR smoke test
 **Key deliverables:**
 - BGP wire types: `Prefix`, `PathAttributes`, `OpenMessage`, `UpdateMessage`, `KeepaliveMessage`, `NotificationMessage` structs
 - `BgpCodec` implementing `tokio_util::codec::Decoder/Encoder` — cancel-safe framing (addresses Pitfall 7)
