@@ -475,6 +475,7 @@ impl Fsm {
             self.configured_hold_time.as_secs() as u16,
             self.local_bgp_id,
             vec![
+                Capability::MultiprotocolExtensions { afi: 1, safi: 1 }, // IPv4 Unicast
                 Capability::FourOctetAsn(self.local_as),
                 Capability::RouteRefresh,
             ],

@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::net::Ipv4Addr;
+use crate::bgp::attributes::{AsPath, AsPathSegment, PathAttribute};
 use crate::config::types::RouterConfig;
 use crate::management::commands::{ManagementCommand, OperationalState};
 use crate::management::server::{ManagementServer, openrouter_v1::management_service_server::ManagementServiceServer};
@@ -66,6 +69,11 @@ impl Router {
         // The Router event loop is the sole writer so a plain clone suffices.
         let mut current_config = self.config.clone();
 
+        // Track peer session states for operational state queries.
+        let mut peer_states: HashMap<Ipv4Addr, String> = current_config.peers.iter()
+            .map(|p| (p.address, "Idle".to_string()))
+            .collect();
+
         // ── Router event loop ─────────────────────────────────────────────────
         loop {
             tokio::select! {
@@ -73,16 +81,23 @@ impl Router {
                     match event {
                         PeerEvent::SessionEstablished { peer_addr, .. } => {
                             tracing::info!(?peer_addr, "session established (Router coordinator)");
-                            // PeerUp with real cmd_tx is sent by PeerManager.handle_peer_event;
-                            // Router coordinator only observes the event here.
+                            if let std::net::IpAddr::V4(ip) = peer_addr.ip() {
+                                peer_states.insert(ip, "Established".to_string());
+                            }
                         }
                         PeerEvent::SessionDown { peer_addr, reason } => {
                             tracing::info!(?peer_addr, ?reason, "session down (Router coordinator)");
+                            if let std::net::IpAddr::V4(ip) = peer_addr.ip() {
+                                peer_states.insert(ip, "Idle".to_string());
+                            }
                             let _ = rib_tx.try_send(RibCommand::PeerDown { peer: peer_addr });
                         }
                         PeerEvent::UpdateReceived { peer_addr, update } => {
                             // UPDATE is already forwarded to RibManager directly by peer_session_task.
                             tracing::debug!(?peer_addr, nlri_count = update.nlri.len(), "UPDATE received (Router coordinator observer)");
+                        }
+                        PeerEvent::SessionCmdTxUpdated { .. } => {
+                            // Handled by PeerManager internally; Router coordinator does not need it.
                         }
                     }
                 }
@@ -112,16 +127,30 @@ impl Router {
                             let (loc_rib_tx, loc_rib_rx) = tokio::sync::oneshot::channel();
                             let _ = rib_tx_for_grpc.send(RibCommand::GetLocRib { reply_tx: loc_rib_tx }).await;
                             let loc_rib_entries = loc_rib_rx.await.unwrap_or_default();
+
+                            // Count prefixes per peer (by next-hop)
+                            let mut prefixes_per_peer: HashMap<Ipv4Addr, u64> = HashMap::new();
+                            for (_prefix, route) in &loc_rib_entries {
+                                if let Some(nh) = route.next_hop() {
+                                    *prefixes_per_peer.entry(nh).or_default() += 1;
+                                }
+                            }
+
                             let ops = OperationalState {
                                 neighbors: current_config.peers.iter().map(|p| {
-                                    (p.address.to_string(), "Unknown".to_string(), 0u64)
+                                    let state = peer_states.get(&p.address)
+                                        .cloned()
+                                        .unwrap_or_else(|| "Idle".to_string());
+                                    let prefixes = prefixes_per_peer.get(&p.address).copied().unwrap_or(0);
+                                    (p.address.to_string(), state, prefixes)
                                 }).collect(),
                                 loc_rib: loc_rib_entries.into_iter().map(|(prefix, route)| {
                                     let nh = route.next_hop()
                                         .map(|ip| ip.to_string())
                                         .unwrap_or_default();
-                                    let as_path = format!("{:?}", route.attributes);
-                                    (prefix.to_string(), nh, as_path)
+                                    let as_path = format_as_path(&route.attributes);
+                                    let local_pref = route.local_pref();
+                                    (prefix.to_string(), nh, as_path, local_pref)
                                 }).collect(),
                             };
                             let _ = reply_tx.send(ops);
@@ -132,4 +161,18 @@ impl Router {
             }
         }
     }
+}
+
+/// Format AS_PATH attributes as a clean string like "65001 65002".
+fn format_as_path(attributes: &[PathAttribute]) -> String {
+    for attr in attributes {
+        if let PathAttribute::AsPath(AsPath(segments)) = attr {
+            let asns: Vec<String> = segments.iter().flat_map(|seg| match seg {
+                AsPathSegment::Sequence(asns) => asns.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+                AsPathSegment::Set(asns) => vec![format!("{{{}}}", asns.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(","))],
+            }).collect();
+            return asns.join(" ");
+        }
+    }
+    String::new()
 }

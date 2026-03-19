@@ -68,7 +68,7 @@ mod tests {
     fn make_keepalive_frame() -> Vec<u8> {
         let mut frame = vec![0xFF; 16]; // marker
         frame.extend_from_slice(&19u16.to_be_bytes()); // length = 19
-        frame.push(3u8); // type = KEEPALIVE
+        frame.push(4u8); // type = KEEPALIVE (RFC 4271 §4.1)
         frame
     }
 
@@ -88,7 +88,7 @@ mod tests {
         let mut frame = vec![0xFE];
         frame.extend_from_slice(&[0xFF; 15]);
         frame.extend_from_slice(&19u16.to_be_bytes());
-        frame.push(3u8);
+        frame.push(4u8);
         let mut buf = BytesMut::from(&frame[..]);
         let result = codec.decode(&mut buf);
         assert!(matches!(result, Err(BgpCodecError::InvalidMarker)));
@@ -99,7 +99,7 @@ mod tests {
         let mut codec = BgpCodec;
         let mut frame = vec![0xFF; 16]; // valid marker
         frame.extend_from_slice(&18u16.to_be_bytes()); // length = 18 (too small)
-        frame.push(3u8);
+        frame.push(4u8);
         let mut buf = BytesMut::from(&frame[..]);
         let result = codec.decode(&mut buf);
         assert!(matches!(result, Err(BgpCodecError::InvalidLength(18))));
@@ -110,7 +110,7 @@ mod tests {
         let mut codec = BgpCodec;
         let mut frame = vec![0xFF; 16]; // valid marker
         frame.extend_from_slice(&4097u16.to_be_bytes()); // length = 4097 (too large)
-        frame.push(3u8);
+        frame.push(4u8);
         let mut buf = BytesMut::from(&frame[..]);
         let result = codec.decode(&mut buf);
         assert!(matches!(result, Err(BgpCodecError::InvalidLength(4097))));
@@ -122,7 +122,7 @@ mod tests {
         let mut codec = BgpCodec;
         let mut frame = vec![0xFF; 16]; // marker
         frame.extend_from_slice(&21u16.to_be_bytes()); // declared length = 21
-        frame.push(3u8); // type = KEEPALIVE
+        frame.push(4u8); // type = KEEPALIVE
         frame.push(0u8); // extra byte (only 20 of 21 present)
         assert_eq!(frame.len(), 20);
         let mut buf = BytesMut::from(&frame[..]);

@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use netlink_packet_route::route::RouteProtocol;
 use rtnetlink::{new_connection, Handle, RouteMessageBuilder};
 use std::net::Ipv4Addr;
 use ipnetwork::Ipv4Network;
@@ -26,6 +27,7 @@ impl FibSink for NetlinkFib {
         let route = RouteMessageBuilder::<Ipv4Addr>::new()
             .destination_prefix(prefix.ip(), prefix.prefix())
             .gateway(gateway)
+            .protocol(RouteProtocol::Bgp)
             .build();
         self.handle
             .route()
@@ -42,6 +44,7 @@ impl FibSink for NetlinkFib {
         let route = RouteMessageBuilder::<Ipv4Addr>::new()
             .destination_prefix(prefix.ip(), prefix.prefix())
             .gateway(gateway)
+            .protocol(RouteProtocol::Bgp)
             .build();
         self.handle
             .route()

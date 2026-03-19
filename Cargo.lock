@@ -786,6 +786,7 @@ dependencies = [
  "ipnetwork",
  "iptrie",
  "mockall",
+ "netlink-packet-route",
  "nom",
  "prost",
  "rtnetlink",

@@ -131,7 +131,25 @@ impl PeerManager {
                                     // Drop stream — connection closes immediately
                                 }
                                 Some(config) => {
-                                    self.spawn_peer(config, Some(stream), false).await;
+                                    // Collision prevention: if we already have an active outgoing
+                                    // session for this peer, reject the inbound connection.
+                                    // RFC 4271 §6.8 collision resolution — we stay the active
+                                    // (outgoing) speaker; FRR will accept our outgoing session.
+                                    // Allowing both to proceed causes FRR to see two simultaneous
+                                    // OPENs, triggering CEASE NOTIFICATIONs that kill both sessions.
+                                    let already_has_outgoing = self.sessions
+                                        .get(&peer_ip)
+                                        .map(|h| h.is_outgoing)
+                                        .unwrap_or(false);
+                                    if already_has_outgoing {
+                                        tracing::debug!(
+                                            ?peer_ip,
+                                            "collision: dropping inbound connection, outgoing session already active"
+                                        );
+                                        // Drop stream — remote side closes, FRR retries
+                                    } else {
+                                        self.spawn_peer(config, Some(stream), false).await;
+                                    }
                                 }
                             }
                         }
@@ -153,7 +171,6 @@ impl PeerManager {
         stream: Option<tokio::net::TcpStream>,
         is_outgoing: bool,
     ) {
-        let (cmd_tx, cmd_rx) = mpsc::channel(16);
         let router_config = self.router_config.clone();
         // Session tasks send events to PeerManager's own channel (pm_event_tx), not directly to Router.
         // PeerManager processes them (PeerUp wiring) and forwards to Router's peer_tx.
@@ -164,7 +181,9 @@ impl PeerManager {
         let rib_tx = self.rib_tx.clone();
 
         if let Some(s) = stream {
-            // Incoming connection — spawn session task directly
+            // Incoming connection — spawn session task directly.
+            // Create a fresh cmd channel for this inbound session.
+            let (cmd_tx, cmd_rx) = mpsc::channel(16);
             tokio::spawn(peer_session_task(
                 config,
                 router_config,
@@ -175,21 +194,71 @@ impl PeerManager {
                 cmd_rx,
                 rib_tx,
             ));
+            self.sessions.insert(
+                peer_addr,
+                SessionHandle {
+                    cmd_tx,
+                    peer_bgp_id: None,
+                    is_outgoing,
+                },
+            );
         } else {
-            // Outgoing connection — connect with retry loop
-            let addr: SocketAddr = SocketAddr::new(peer_addr.into(), 179);
-            let cmd_tx_clone = cmd_tx.clone();
+            // Outgoing connection — persistent retry loop.
+            // A fresh (cmd_tx, cmd_rx) pair is created for each session attempt so that
+            // peer_session_task can take ownership of cmd_rx while PeerManager holds the
+            // corresponding cmd_tx. The latest cmd_tx is sent back to PeerManager via
+            // pm_event_tx so the sessions map stays current.
+            let local_address = config.local_address;
             tokio::spawn(async move {
+                let addr: SocketAddr = SocketAddr::new(peer_addr.into(), 179);
                 loop {
-                    match tokio::net::TcpStream::connect(addr).await {
+                    // Bind to local_address when configured so the outgoing connection
+                    // uses the correct source IP. BGP peers (e.g. FRR) validate source IP
+                    // against their "neighbor X remote-as Y" config; a wrong source causes
+                    // immediate session teardown (TCP accepted but RST'd at BGP layer).
+                    let connect_result = match local_address {
+                        Some(local_ip) => {
+                            // Create a TCP socket and bind to the configured local
+                            // address before connecting, so the outgoing connection
+                            // always uses the correct source IP that the peer expects.
+                            let bind_addr = SocketAddr::new(local_ip.into(), 0);
+                            match tokio::net::TcpSocket::new_v4() {
+                                Ok(socket) => match socket.bind(bind_addr) {
+                                    Ok(()) => socket.connect(addr).await,
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            ?peer_addr,
+                                            ?bind_addr,
+                                            error = %e,
+                                            "failed to bind TCP socket to local_address"
+                                        );
+                                        Err(e)
+                                    }
+                                },
+                                Err(e) => {
+                                    tracing::warn!(?peer_addr, error = %e, "failed to create TCP socket");
+                                    Err(e)
+                                }
+                            }
+                        }
+                        None => tokio::net::TcpStream::connect(addr).await,
+                    };
+                    match connect_result {
                         Ok(stream) => {
+                            // Create a fresh command channel for this session attempt.
+                            let (cmd_tx, cmd_rx) = mpsc::channel::<PeerCommand>(16);
+                            // Register new cmd_tx with PeerManager before session starts.
+                            let _ = pm_event_tx.send(PeerEvent::SessionCmdTxUpdated {
+                                peer_addr,
+                                cmd_tx: cmd_tx.clone(),
+                            }).await;
                             peer_session_task(
                                 config.clone(),
                                 router_config.clone(),
                                 stream,
                                 true,
                                 pm_event_tx.clone(),
-                                cmd_tx_clone.clone(),
+                                cmd_tx,
                                 cmd_rx,
                                 rib_tx.clone(),
                             )
@@ -197,8 +266,6 @@ impl PeerManager {
                             // Session ended — wait and retry
                             tracing::info!(?peer_addr, "session ended, retrying in 5s");
                             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                            // cmd_rx was consumed — we can't reuse it; break out
-                            break;
                         }
                         Err(e) => {
                             tracing::warn!(?peer_addr, error = %e, "TCP connect failed, retrying in 30s");
@@ -207,16 +274,19 @@ impl PeerManager {
                     }
                 }
             });
+            // Insert a placeholder entry. The real cmd_tx arrives via SessionCmdTxUpdated
+            // before the first session starts (sent from inside the spawned task above).
+            // Use a dummy channel here; it will be replaced before any Shutdown is needed.
+            let (placeholder_tx, _placeholder_rx) = mpsc::channel(1);
+            self.sessions.insert(
+                peer_addr,
+                SessionHandle {
+                    cmd_tx: placeholder_tx,
+                    peer_bgp_id: None,
+                    is_outgoing: true,
+                },
+            );
         }
-
-        self.sessions.insert(
-            peer_addr,
-            SessionHandle {
-                cmd_tx,
-                peer_bgp_id: None,
-                is_outgoing,
-            },
-        );
     }
 
     async fn handle_peer_event(&mut self, event: PeerEvent) {
@@ -266,6 +336,13 @@ impl PeerManager {
             PeerEvent::UpdateReceived { peer_addr, update } => {
                 // Router coordinator observes UpdateReceived; RIB is updated directly by peer_session_task
                 let _ = self.peer_tx.send(PeerEvent::UpdateReceived { peer_addr, update }).await;
+            }
+            PeerEvent::SessionCmdTxUpdated { peer_addr, cmd_tx } => {
+                // Outgoing retry loop created a fresh session — update the stored cmd_tx so
+                // any future Shutdown command reaches the live session task.
+                if let Some(handle) = self.sessions.get_mut(&peer_addr) {
+                    handle.cmd_tx = cmd_tx;
+                }
             }
         }
     }

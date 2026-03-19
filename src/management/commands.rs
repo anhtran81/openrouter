@@ -6,8 +6,8 @@ use crate::config::types::RouterConfig;
 pub struct OperationalState {
     /// (peer_addr_string, session_state_string, prefixes_received)
     pub neighbors: Vec<(String, String, u64)>,
-    /// Loc-RIB entries as (prefix_string, next_hop_string, as_path_string)
-    pub loc_rib: Vec<(String, String, String)>,
+    /// Loc-RIB entries as (prefix_string, next_hop_string, as_path_string, local_pref)
+    pub loc_rib: Vec<(String, String, String, u32)>,
 }
 
 pub enum ManagementCommand {

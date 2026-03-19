@@ -137,8 +137,8 @@ fn ops_state_to_proto_response(ops: OpsState) -> GetResponse {
             neighbors: ops.neighbors.into_iter().map(|(addr, state, prefixes)| {
                 BgpNeighborSummary { peer_address: addr, state, prefixes_received: prefixes }
             }).collect(),
-            loc_rib: ops.loc_rib.into_iter().map(|(prefix, next_hop, as_path)| {
-                RibEntry { prefix, next_hop, as_path, local_pref: 0 }
+            loc_rib: ops.loc_rib.into_iter().map(|(prefix, next_hop, as_path, local_pref)| {
+                RibEntry { prefix, next_hop, as_path, local_pref }
             }).collect(),
         }),
     }

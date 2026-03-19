@@ -2,6 +2,7 @@ use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Capability {
+    MultiprotocolExtensions { afi: u16, safi: u8 }, // RFC 4760, code 1
     FourOctetAsn(u32), // RFC 6793, code 65
     RouteRefresh,      // RFC 2918, code 2
     // Unknown codes are silently skipped — not stored
@@ -38,6 +39,14 @@ pub fn parse_capabilities(mut data: &[u8]) -> Result<Vec<Capability>, Capability
                 }
                 let cap_value = &cap_data[2..2 + cap_len];
                 match code {
+                    1 => {
+                        // RFC 4760: AFI (2 bytes) + Reserved (1 byte) + SAFI (1 byte)
+                        if cap_len == 4 {
+                            let afi = u16::from_be_bytes([cap_value[0], cap_value[1]]);
+                            let safi = cap_value[3];
+                            caps.push(Capability::MultiprotocolExtensions { afi, safi });
+                        }
+                    }
                     65 => {
                         if cap_len == 4 {
                             let asn = u32::from_be_bytes(cap_value.try_into().unwrap());
@@ -64,6 +73,13 @@ pub fn encode_capabilities(caps: &[Capability]) -> Vec<u8> {
     let mut inner = Vec::new();
     for cap in caps {
         match cap {
+            Capability::MultiprotocolExtensions { afi, safi } => {
+                inner.push(1u8);   // code
+                inner.push(4u8);   // length: AFI(2) + Reserved(1) + SAFI(1)
+                inner.extend_from_slice(&afi.to_be_bytes());
+                inner.push(0u8);   // reserved
+                inner.push(*safi);
+            }
             Capability::FourOctetAsn(asn) => {
                 inner.push(65u8);
                 inner.push(4u8);

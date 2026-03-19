@@ -4,7 +4,7 @@ local_as = 65000
 cluster_id = "10.0.0.1"
 hold_time = 90
 
-connected_prefixes = ["10.0.0.0/30", "10.0.0.4/30", "10.0.0.8/30", "10.0.0.12/30"]
+connected_prefixes = ["10.0.0.0/30", "10.0.0.4/30", "10.0.0.8/30", "10.0.0.12/30", "172.20.20.0/24"]
 
 [[peers]]
 address = "10.0.0.1"
@@ -37,6 +37,13 @@ hold_time = 90
 local_address = "10.0.0.14"
 rr_client = true
 # No inbound/outbound route map — iBGP RR client (not subject to RFC 8212)
+
+[[peers]]
+address = "172.20.20.1"
+remote_as = 64999
+hold_time = 90
+inbound_route_map = "PERMIT-ALL"
+outbound_route_map = "PERMIT-ALL"
 
 [[route_maps]]
 name = "PERMIT-ALL"

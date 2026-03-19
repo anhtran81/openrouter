@@ -9,8 +9,8 @@ pub const AS_TRANS: u16 = 23456;
 /// BGP message type codes (RFC 4271 §4.1)
 const MSG_TYPE_OPEN: u8 = 1;
 const MSG_TYPE_UPDATE: u8 = 2;
-const MSG_TYPE_KEEPALIVE: u8 = 3;
-const MSG_TYPE_NOTIFICATION: u8 = 4;
+const MSG_TYPE_NOTIFICATION: u8 = 3;
+const MSG_TYPE_KEEPALIVE: u8 = 4;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BgpMessage {
@@ -271,7 +271,7 @@ mod tests {
         // Length = 19
         let len = u16::from_be_bytes([encoded[16], encoded[17]]);
         assert_eq!(len, 19);
-        // Type = 3
-        assert_eq!(encoded[18], 3);
+        // Type = 4 (KEEPALIVE per RFC 4271 §4.1)
+        assert_eq!(encoded[18], 4);
     }
 }

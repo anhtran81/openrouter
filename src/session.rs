@@ -41,6 +41,13 @@ pub enum PeerEvent {
         peer_addr: SocketAddr,
         update: ParsedUpdate,
     },
+    /// Sent by the outgoing retry loop each time it creates a fresh (cmd_tx, cmd_rx) pair
+    /// before starting a new session attempt. PeerManager uses this to keep the sessions
+    /// map's cmd_tx current so Shutdown commands reach the active session.
+    SessionCmdTxUpdated {
+        peer_addr: std::net::Ipv4Addr,
+        cmd_tx: tokio::sync::mpsc::Sender<PeerCommand>,
+    },
 }
 
 // ============================================================================
@@ -78,13 +85,29 @@ async fn execute_actions(
     session_state: &mut SessionState,
 ) -> Result<(), ()> {
     let mut should_close = false;
+    // Tracks whether a previous SendMessage call failed. Once the TCP stream
+    // is broken we skip further sends but continue processing non-send actions
+    // (CancelTimers, CloseTcpConnection, ReportSessionDown) so teardown
+    // always completes and PeerManager is notified.
+    let mut send_broken = false;
 
     for action in actions {
         match action {
             Action::SendMessage(msg) => {
                 // CRITICAL: SendMessage always precedes CloseTcpConnection in the FSM
                 // action vec, so NOTIFICATION is sent before TCP close.
-                framed.send(msg).await.ok();
+                if send_broken {
+                    // Socket already broken — skip the send but keep processing.
+                    continue;
+                }
+                if let Err(e) = framed.send(msg).await {
+                    tracing::warn!(peer = %peer_addr, error = %e, "BGP send failed — TCP connection broken");
+                    send_broken = true;
+                    should_close = true;
+                    // Continue processing remaining actions so CloseTcpConnection
+                    // and ReportSessionDown still execute.
+                    continue;
+                }
                 // After sending any message, reset send_hold_timer if active
                 if let Some(ref mut t) = send_hold_timer {
                     t.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(8 * 60));
