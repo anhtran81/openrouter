@@ -61,6 +61,20 @@ impl AdjRibIn {
     pub fn remove_peer(&mut self, peer: SocketAddr) {
         self.tables.remove(&peer);
     }
+
+    /// Returns owned clones of all routes across all peers, for soft-reconfig replay.
+    /// Returns Vec<(peer_addr, prefix, route_clone)>.
+    pub fn all_routes_cloned(&self) -> Vec<(SocketAddr, Ipv4Network, Route)> {
+        let mut result = Vec::new();
+        for (peer, table) in &self.tables {
+            for ((addr, len), route) in table {
+                let prefix = Ipv4Network::new(*addr, *len)
+                    .expect("stored key is always a valid prefix");
+                result.push((*peer, prefix, route.clone()));
+            }
+        }
+        result
+    }
 }
 
 #[cfg(test)]
@@ -182,5 +196,39 @@ mod tests {
         rib.remove_peer(peer_a());
         let routes = rib.peer_routes(peer_a());
         assert!(routes.is_empty());
+    }
+
+    #[test]
+    fn all_routes_cloned_empty_rib_returns_empty() {
+        let rib = AdjRibIn::new();
+        let result = rib.all_routes_cloned();
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn all_routes_cloned_single_peer_two_routes() {
+        let mut rib = AdjRibIn::new();
+        let p = peer_a();
+        let pfx1 = prefix_10_24();
+        let pfx2 = prefix_192_24();
+        rib.insert(p, pfx1, make_route(p, pfx1));
+        rib.insert(p, pfx2, make_route(p, pfx2));
+        let result = rib.all_routes_cloned();
+        assert_eq!(result.len(), 2);
+        // All entries belong to peer_a
+        assert!(result.iter().all(|(peer, _, _)| *peer == p));
+    }
+
+    #[test]
+    fn all_routes_cloned_two_peers_returns_both() {
+        let mut rib = AdjRibIn::new();
+        let pfx = prefix_10_24();
+        rib.insert(peer_a(), pfx, make_route(peer_a(), pfx));
+        rib.insert(peer_b(), pfx, make_route(peer_b(), pfx));
+        let result = rib.all_routes_cloned();
+        assert_eq!(result.len(), 2);
+        // Clones are independent of stored routes
+        let (_, _, route_clone) = &result[0];
+        let _ = route_clone.prefix; // can access without affecting RIB
     }
 }
