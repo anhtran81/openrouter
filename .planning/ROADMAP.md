@@ -126,7 +126,11 @@ Plans:
 **Goal:** Exchange routes with internal AS peers correctly — no AS path modification, LOCAL_PREF propagated within the AS, next-hop-self applied so iBGP-learned routes reach the FIB.
 **Requirements:** IBG-01, IBG-02, IBG-03, IBG-04
 **Depends on:** Phase 5
-**Plans:** ~2 plans
+**Plans:** 2 plans
+
+Plans:
+- [ ] 06-01-PLAN.md — iBGP attribute processing: normalize_local_pref, apply_ibgp_outbound_attrs, split horizon, LOCAL_PREF eBGP strip (13 new unit tests)
+- [ ] 06-02-PLAN.md — Containerlab topology extension: add frr-3 iBGP peer (AS 65000, 10.0.0.9)
 **Key deliverables:**
 - iBGP peer configuration: `remote-as` matching local AS
 - AS_PATH not prepended for iBGP advertisements (IBG-02)
