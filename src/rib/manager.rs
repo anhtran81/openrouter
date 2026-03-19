@@ -141,12 +141,17 @@ impl RibManager {
             // Build the filtered route list for this peer from Loc-RIB
             let mut peer_routes: Vec<Route> = Vec::new();
             for (_prefix, best_route) in self.loc_rib.all_routes() {
+                // iBGP split horizon: do not readvertise iBGP-learned routes to iBGP peers (RFC 4271 §9.1.3)
+                if !peer_policy.is_ebgp && matches!(best_route.source, RouteSource::Ibgp { .. }) {
+                    continue;
+                }
                 if let Some(out_route) = policy::apply_outbound(best_route, &peer_policy, &self.policy_db) {
                     let out_route = if peer_policy.is_ebgp {
                         let local_address = self.local_address_for_peer(peer_addr);
                         apply_ebgp_outbound_attrs(out_route, self.config.local_as, local_address)
                     } else {
-                        out_route
+                        let local_address = self.local_address_for_peer(peer_addr);
+                        apply_ibgp_outbound_attrs(out_route, local_address)
                     };
                     peer_routes.push(out_route);
                 }
@@ -216,6 +221,8 @@ impl RibManager {
                 Some(r) => r,
                 None => continue, // route rejected by policy or RFC 8212
             };
+            // Normalize LOCAL_PREF before Loc-RIB insertion (RFC 4271 §5.1.5)
+            let route = normalize_local_pref(route);
             self.adj_rib_in.insert(peer, *prefix, route);
             // Re-run decision for this prefix
             let candidates: Vec<Route> = self.adj_rib_in
@@ -310,9 +317,41 @@ fn encode_attr_key(attrs: &[PathAttribute]) -> Vec<u8> {
     encode_update(&update)
 }
 
+/// Normalize LOCAL_PREF for Loc-RIB insertion (RFC 4271 §5.1.5).
+/// eBGP routes: strip any LOCAL_PREF a misbehaving peer sent, add LOCAL_PREF=100.
+/// iBGP routes: pass through unchanged — LOCAL_PREF already set by originating router.
+fn normalize_local_pref(mut route: Route) -> Route {
+    if route.source.is_ebgp() {
+        route.attributes.retain(|a| !matches!(a, PathAttribute::LocalPref(_)));
+        route.attributes.push(PathAttribute::LocalPref(100));
+    }
+    route
+}
+
+/// Apply iBGP outbound attribute transformations (RFC 4271 §9.2):
+///   1. Rewrite NEXT_HOP to local interface address (next-hop-self) — IBG-03.
+///      iBGP peers need a reachable next-hop; the eBGP peer's original address is unreachable.
+///   2. Do NOT modify AS_PATH — IBG-02.
+///   3. LOCAL_PREF is preserved as-is (already normalized at inbound).
+/// Always operates on a clone — never mutates Loc-RIB.
+fn apply_ibgp_outbound_attrs(mut route: Route, local_address: std::net::Ipv4Addr) -> Route {
+    let mut nh_found = false;
+    for attr in route.attributes.iter_mut() {
+        if let PathAttribute::NextHop(ref mut nh) = attr {
+            nh_found = true;
+            *nh = local_address;
+        }
+    }
+    if !nh_found {
+        route.attributes.push(PathAttribute::NextHop(local_address));
+    }
+    route
+}
+
 /// Apply eBGP outbound attribute transformations (RFC 4271 §9.1.3):
 ///   1. Prepend own AS to AS_PATH (or create AS_PATH if absent).
 ///   2. Rewrite NEXT_HOP to local interface address (or add it if absent).
+///   3. Strip LOCAL_PREF — MUST NOT be sent to eBGP peers (RFC 4271 §5.1.5).
 /// Always operates on a clone — never mutates Loc-RIB.
 fn apply_ebgp_outbound_attrs(mut route: crate::rib::types::Route, local_as: u32, local_address: std::net::Ipv4Addr) -> crate::rib::types::Route {
     let mut as_path_found = false;
@@ -345,6 +384,9 @@ fn apply_ebgp_outbound_attrs(mut route: crate::rib::types::Route, local_as: u32,
     if !next_hop_found {
         route.attributes.push(PathAttribute::NextHop(local_address));
     }
+
+    // Strip LOCAL_PREF — MUST NOT be sent to eBGP peers (RFC 4271 §5.1.5)
+    route.attributes.retain(|a| !matches!(a, PathAttribute::LocalPref(_)));
 
     route
 }
@@ -730,17 +772,67 @@ mod tests {
 
     #[test]
     fn populate_adj_rib_out_ibgp_no_policy_included() {
-        // iBGP connected peer with no outbound policy → route appears in adj_rib_out
+        // iBGP connected peer with no outbound policy → eBGP-learned route appears in adj_rib_out
+        // Note: iBGP split horizon means iBGP-learned routes are NOT sent to iBGP peers.
+        // Use an eBGP-sourced route to test that iBGP peers receive it.
+        let config = RouterConfig {
+            router_id: "10.0.0.3".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(), // peer_a → iBGP (outbound target)
+                    remote_as: 65000,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: None,
+                    local_address: Some("10.0.0.3".parse().unwrap()),
+                },
+                PeerConfig {
+                    address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP (route source, permit-all in)
+                    remote_as: 65001,
+                    hold_time: 90,
+                    inbound_route_map: Some("PERMIT-ALL".to_string()),
+                    outbound_route_map: None,
+                    local_address: None,
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![
+                RouteMap {
+                    name: "PERMIT-ALL".to_string(),
+                    entries: vec![RouteMapEntry {
+                        seq: 10,
+                        action: PolicyAction::Permit,
+                        match_clauses: vec![],
+                        set_actions: vec![],
+                    }],
+                },
+            ],
+            connected_prefixes: vec![],
+        };
         let (tx, rx) = mpsc::channel(16);
-        let mut mgr = RibManager::new(rx, config_for_outbound_tests());
-        // Register peer_a as a connected peer (simulates PeerUp)
+        let mut mgr = RibManager::new(rx, config);
+        // Register peer_a as a connected outbound peer (simulates PeerUp)
         let (peer_tx, _peer_rx) = mpsc::channel(1);
         mgr.peer_senders.insert(peer_a(), peer_tx);
 
-        insert_ibgp_route_via_handle_update(&mut mgr, prefix_10_24());
+        // Insert an eBGP-learned route from peer_b (passes inbound policy)
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::Origin(Origin::Igp)],
+            nlri: vec![prefix_10_24()],
+        };
+        mgr.handle_update(
+            peer_b(),
+            update,
+            make_peer_info(peer_b()),
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
 
+        // peer_a is iBGP with no outbound policy → eBGP-learned route appears in adj_rib_out
         let routes = mgr.adj_rib_out.get_routes(peer_a());
-        assert!(routes.is_some(), "peer_a (iBGP, no outbound policy) must appear in adj_rib_out");
+        assert!(routes.is_some(), "peer_a (iBGP, no outbound policy) must appear in adj_rib_out for eBGP-learned routes");
         assert_eq!(routes.unwrap().len(), 1, "exactly one route for peer_a");
         drop(tx);
     }
@@ -1366,5 +1458,347 @@ mod tests {
             matches!(peer_b_rx.try_recv(), Ok(PeerCommand::SendUpdate(_))),
             "peer_b must receive SendUpdate after populate + send"
         );
+    }
+
+    // ── normalize_local_pref tests ───────────────────────────────────────────
+
+    #[test]
+    fn normalize_local_pref_ebgp_adds_100() {
+        let route = Route {
+            prefix: Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap(),
+            attributes: vec![PathAttribute::Origin(Origin::Igp)],
+            source: RouteSource::Ebgp { remote_as: 65001 },
+            peer_info: make_peer_info(peer_a()),
+            received_at: std::time::Instant::now(),
+        };
+        let result = normalize_local_pref(route);
+        let lp = result.attributes.iter().find_map(|a| {
+            if let PathAttribute::LocalPref(v) = a { Some(*v) } else { None }
+        });
+        assert_eq!(lp, Some(100u32), "eBGP route must have LocalPref=100 added");
+    }
+
+    #[test]
+    fn normalize_local_pref_ebgp_removes_existing_local_pref() {
+        let route = Route {
+            prefix: Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap(),
+            attributes: vec![PathAttribute::LocalPref(200)],
+            source: RouteSource::Ebgp { remote_as: 65001 },
+            peer_info: make_peer_info(peer_a()),
+            received_at: std::time::Instant::now(),
+        };
+        let result = normalize_local_pref(route);
+        let lp_count = result.attributes.iter().filter(|a| matches!(a, PathAttribute::LocalPref(_))).count();
+        assert_eq!(lp_count, 1, "exactly one LocalPref must be present after normalization");
+        let lp = result.attributes.iter().find_map(|a| {
+            if let PathAttribute::LocalPref(v) = a { Some(*v) } else { None }
+        });
+        assert_eq!(lp, Some(100), "LocalPref must be reset to 100 for eBGP routes");
+    }
+
+    #[test]
+    fn normalize_local_pref_ibgp_preserves_value() {
+        let route = Route {
+            prefix: Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap(),
+            attributes: vec![PathAttribute::LocalPref(200)],
+            source: RouteSource::Ibgp { remote_as: 65000 },
+            peer_info: make_peer_info(peer_a()),
+            received_at: std::time::Instant::now(),
+        };
+        let result = normalize_local_pref(route);
+        let lp = result.attributes.iter().find_map(|a| {
+            if let PathAttribute::LocalPref(v) = a { Some(*v) } else { None }
+        });
+        assert_eq!(lp, Some(200), "iBGP LocalPref must be preserved unchanged");
+    }
+
+    #[test]
+    fn normalize_local_pref_ibgp_no_addition_when_absent() {
+        let route = Route {
+            prefix: Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap(),
+            attributes: vec![PathAttribute::Origin(Origin::Igp)],
+            source: RouteSource::Ibgp { remote_as: 65000 },
+            peer_info: make_peer_info(peer_a()),
+            received_at: std::time::Instant::now(),
+        };
+        let result = normalize_local_pref(route);
+        let lp = result.attributes.iter().find_map(|a| {
+            if let PathAttribute::LocalPref(v) = a { Some(*v) } else { None }
+        });
+        assert!(lp.is_none(), "normalize must not add LocalPref to iBGP routes that lack it");
+    }
+
+    // ── apply_ibgp_outbound_attrs tests ─────────────────────────────────────
+
+    #[test]
+    fn apply_ibgp_outbound_attrs_rewrites_next_hop() {
+        let route = make_minimal_route(vec![
+            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+        ]);
+        let local_addr: std::net::Ipv4Addr = "10.0.0.10".parse().unwrap();
+        let result = apply_ibgp_outbound_attrs(route, local_addr);
+        let nh = result.attributes.iter().find_map(|a| {
+            if let PathAttribute::NextHop(ip) = a { Some(*ip) } else { None }
+        }).expect("NextHop must be present");
+        assert_eq!(nh, local_addr, "NextHop must be rewritten to local_address (next-hop-self)");
+    }
+
+    #[test]
+    fn apply_ibgp_outbound_attrs_adds_next_hop_when_absent() {
+        let route = make_minimal_route(vec![PathAttribute::Origin(Origin::Igp)]);
+        let local_addr: std::net::Ipv4Addr = "10.0.0.10".parse().unwrap();
+        let result = apply_ibgp_outbound_attrs(route, local_addr);
+        let nh = result.attributes.iter().find_map(|a| {
+            if let PathAttribute::NextHop(ip) = a { Some(*ip) } else { None }
+        }).expect("NextHop must be added when absent");
+        assert_eq!(nh, local_addr);
+    }
+
+    #[test]
+    fn apply_ibgp_outbound_attrs_preserves_as_path() {
+        let route = make_minimal_route(vec![
+            PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001, 65002])])),
+            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+        ]);
+        let local_addr: std::net::Ipv4Addr = "10.0.0.10".parse().unwrap();
+        let result = apply_ibgp_outbound_attrs(route, local_addr);
+        let as_path = result.attributes.iter().find_map(|a| {
+            if let PathAttribute::AsPath(p) = a { Some(p) } else { None }
+        }).expect("AsPath must be present");
+        if let AsPathSegment::Sequence(asns) = &as_path.0[0] {
+            assert_eq!(asns, &vec![65001u32, 65002u32], "AS_PATH must not be modified for iBGP (IBG-02)");
+        } else {
+            panic!("expected Sequence segment");
+        }
+    }
+
+    #[test]
+    fn apply_ibgp_outbound_attrs_preserves_local_pref() {
+        let route = make_minimal_route(vec![
+            PathAttribute::LocalPref(150),
+            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+        ]);
+        let local_addr: std::net::Ipv4Addr = "10.0.0.10".parse().unwrap();
+        let result = apply_ibgp_outbound_attrs(route, local_addr);
+        let lp = result.attributes.iter().find_map(|a| {
+            if let PathAttribute::LocalPref(v) = a { Some(*v) } else { None }
+        });
+        assert_eq!(lp, Some(150), "LocalPref must be preserved in iBGP outbound");
+    }
+
+    // ── apply_ebgp_outbound_attrs LOCAL_PREF strip test ──────────────────────
+
+    #[test]
+    fn apply_ebgp_outbound_attrs_strips_local_pref() {
+        let route = make_minimal_route(vec![
+            PathAttribute::LocalPref(100),
+            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+        ]);
+        let local_addr: std::net::Ipv4Addr = "10.0.0.5".parse().unwrap();
+        let result = apply_ebgp_outbound_attrs(route, 65000, local_addr);
+        let has_lp = result.attributes.iter().any(|a| matches!(a, PathAttribute::LocalPref(_)));
+        assert!(!has_lp, "LocalPref MUST NOT be sent to eBGP peers (RFC 4271 §5.1.5)");
+    }
+
+    // ── iBGP split horizon tests ─────────────────────────────────────────────
+
+    #[test]
+    fn ibgp_split_horizon_not_readvertised_to_ibgp_peer() {
+        // Setup: iBGP peer_a (AS 65000), iBGP peer_b (AS 65000)
+        // Route learned from iBGP peer_a must NOT appear in adj_rib_out for iBGP peer_b
+        let config = RouterConfig {
+            router_id: "10.0.0.10".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(), // peer_a → iBGP
+                    remote_as: 65000,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: None,
+                    local_address: Some("10.0.0.10".parse().unwrap()),
+                },
+                PeerConfig {
+                    address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
+                    remote_as: 65000,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: None,
+                    local_address: Some("10.0.0.10".parse().unwrap()),
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![],
+            connected_prefixes: vec![],
+        };
+        let (tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, config);
+
+        // Register peer_b as a connected outbound peer
+        let (peer_b_tx, _peer_b_rx) = mpsc::channel(1);
+        mgr.peer_senders.insert(peer_b(), peer_b_tx);
+
+        // Insert an iBGP-learned route from peer_a (passes inbound policy)
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+                PathAttribute::LocalPref(100),
+            ],
+            nlri: vec![prefix_10_24()],
+        };
+        mgr.handle_update(
+            peer_a(),
+            update,
+            make_peer_info(peer_a()),
+            RouteSource::Ibgp { remote_as: 65000 },
+        );
+
+        // peer_b is iBGP — iBGP-learned route must NOT appear in adj_rib_out for peer_b
+        let routes_b = mgr.adj_rib_out.get_routes(peer_b());
+        assert!(
+            routes_b.is_none() || routes_b.unwrap().is_empty(),
+            "iBGP split horizon: iBGP-learned route must not be readvertised to iBGP peer"
+        );
+        drop(tx);
+    }
+
+    #[test]
+    fn ibgp_learned_route_readvertised_to_ebgp_peer() {
+        // iBGP-learned route MUST appear in adj_rib_out for eBGP peers
+        let config = RouterConfig {
+            router_id: "10.0.0.10".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(), // peer_a → iBGP (inbound source)
+                    remote_as: 65000,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: None,
+                    local_address: Some("10.0.0.10".parse().unwrap()),
+                },
+                PeerConfig {
+                    address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with permit-all out
+                    remote_as: 65001,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: Some("PERMIT-ALL".to_string()),
+                    local_address: Some("10.0.0.6".parse().unwrap()),
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![
+                RouteMap {
+                    name: "PERMIT-ALL".to_string(),
+                    entries: vec![RouteMapEntry {
+                        seq: 10,
+                        action: PolicyAction::Permit,
+                        match_clauses: vec![],
+                        set_actions: vec![],
+                    }],
+                },
+            ],
+            connected_prefixes: vec![],
+        };
+        let (tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, config);
+
+        let (peer_b_tx, _peer_b_rx) = mpsc::channel(1);
+        mgr.peer_senders.insert(peer_b(), peer_b_tx);
+
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+                PathAttribute::LocalPref(100),
+            ],
+            nlri: vec![prefix_10_24()],
+        };
+        mgr.handle_update(
+            peer_a(),
+            update,
+            make_peer_info(peer_a()),
+            RouteSource::Ibgp { remote_as: 65000 },
+        );
+
+        // peer_b is eBGP with permit-all out → iBGP-learned route IS included
+        let routes_b = mgr.adj_rib_out.get_routes(peer_b());
+        assert!(routes_b.is_some() && !routes_b.unwrap().is_empty(),
+            "iBGP-learned routes must be readvertised to eBGP peers");
+        drop(tx);
+    }
+
+    #[test]
+    fn ibgp_outbound_includes_local_pref_attribute() {
+        // iBGP peer must receive LOCAL_PREF in outbound UPDATE
+        let config = RouterConfig {
+            router_id: "10.0.0.10".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(), // peer_a → eBGP (route source)
+                    remote_as: 65001,
+                    hold_time: 90,
+                    inbound_route_map: Some("PERMIT-ALL".to_string()),
+                    outbound_route_map: None,
+                    local_address: Some("10.0.0.2".parse().unwrap()),
+                },
+                PeerConfig {
+                    address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP (outbound target)
+                    remote_as: 65000,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: None,
+                    local_address: Some("10.0.0.10".parse().unwrap()),
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![
+                RouteMap {
+                    name: "PERMIT-ALL".to_string(),
+                    entries: vec![RouteMapEntry {
+                        seq: 10,
+                        action: PolicyAction::Permit,
+                        match_clauses: vec![],
+                        set_actions: vec![],
+                    }],
+                },
+            ],
+            connected_prefixes: vec![],
+        };
+        let (tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, config);
+
+        let (peer_b_tx, _peer_b_rx) = mpsc::channel(1);
+        mgr.peer_senders.insert(peer_b(), peer_b_tx);
+
+        // eBGP route from peer_a — normalize_local_pref will add LocalPref(100)
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+            ],
+            nlri: vec![prefix_10_24()],
+        };
+        mgr.handle_update(
+            peer_a(),
+            update,
+            make_peer_info(peer_a()),
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
+
+        // adj_rib_out for iBGP peer_b must include LocalPref attribute
+        let routes_b = mgr.adj_rib_out.get_routes(peer_b()).expect("peer_b must have routes");
+        assert!(!routes_b.is_empty());
+        let has_lp = routes_b[0].attributes.iter().any(|a| matches!(a, PathAttribute::LocalPref(_)));
+        assert!(has_lp, "iBGP outbound route must include LocalPref attribute (IBG-04)");
+        drop(tx);
     }
 }
