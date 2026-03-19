@@ -126,6 +126,7 @@ pub fn router_config_from_proto(proto: openrouter_v1::RouterConfigProto) -> Resu
         route_maps: vec![],       // route_maps not in proto for v1 (set via TOML only)
         connected_prefixes: vec![],
         cluster_id,
+        management_addr: None,
     })
 }
 

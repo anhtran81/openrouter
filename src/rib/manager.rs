@@ -30,6 +30,10 @@ pub enum RibCommand {
     SoftReconfig {
         new_config: RouterConfig,
     },
+    /// Query the entire Loc-RIB for the management Get RPC.
+    GetLocRib {
+        reply_tx: tokio::sync::oneshot::Sender<Vec<(Ipv4Network, crate::rib::types::Route)>>,
+    },
 }
 
 pub struct RibManager {
@@ -131,6 +135,13 @@ impl RibManager {
                 }
                 RibCommand::SoftReconfig { new_config } => {
                     self.handle_soft_reconfig(new_config);
+                }
+                RibCommand::GetLocRib { reply_tx } => {
+                    let entries: Vec<(Ipv4Network, crate::rib::types::Route)> = self.loc_rib
+                        .all_routes()
+                        .map(|(prefix, route)| (*prefix, route.clone()))
+                        .collect();
+                    let _ = reply_tx.send(entries);
                 }
             }
         }
@@ -617,6 +628,7 @@ mod tests {
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: None,
+            management_addr: None,
         }
     }
 
@@ -641,6 +653,7 @@ mod tests {
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: None,
+            management_addr: None,
         }
     }
 
@@ -675,6 +688,7 @@ mod tests {
             ],
             connected_prefixes: vec![],
             cluster_id: None,
+            management_addr: None,
         }
     }
 
@@ -709,6 +723,7 @@ mod tests {
             ],
             connected_prefixes: vec![],
             cluster_id: None,
+            management_addr: None,
         }
     }
 
@@ -916,6 +931,7 @@ mod tests {
             ],
             connected_prefixes: vec![],
             cluster_id: None,
+            management_addr: None,
         }
     }
 
@@ -978,6 +994,7 @@ mod tests {
             ],
             connected_prefixes: vec![],
             cluster_id: None,
+            management_addr: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -1038,6 +1055,7 @@ mod tests {
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: None,
+            management_addr: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -1137,6 +1155,7 @@ mod tests {
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: None,
+            management_addr: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -1191,6 +1210,7 @@ mod tests {
                 Ipv4Network::new("10.0.0.0".parse().unwrap(), 24).unwrap(),
             ],
             cluster_id: None,
+            management_addr: None,
         }
     }
 
@@ -1272,6 +1292,7 @@ mod tests {
                 Ipv4Network::new("10.0.0.0".parse().unwrap(), 30).unwrap(), // only 10.0.0.0-3
             ],
             cluster_id: None,
+            management_addr: None,
         };
         let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
         let (rib_tx, rib_rx) = mpsc::channel(16);
@@ -1321,6 +1342,7 @@ mod tests {
                 Ipv4Network::new("192.168.1.0".parse().unwrap(), 30).unwrap(), // 192.168.1.0-3
             ],
             cluster_id: None,
+            management_addr: None,
         };
         let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
         let (rib_tx, rib_rx) = mpsc::channel(16);
@@ -1814,6 +1836,7 @@ mod tests {
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: None,
+            management_addr: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -1889,6 +1912,7 @@ mod tests {
             ],
             connected_prefixes: vec![],
             cluster_id: None,
+            management_addr: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -1960,6 +1984,7 @@ mod tests {
             ],
             connected_prefixes: vec![],
             cluster_id: None,
+            management_addr: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -2025,6 +2050,7 @@ mod tests {
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: Some("10.0.0.100".parse().unwrap()),
+            management_addr: None,
         }
     }
 
@@ -2274,6 +2300,7 @@ mod soft_reconfig_tests {
             }],
             connected_prefixes: vec![],
             cluster_id: None,
+            management_addr: None,
         }
     }
 
@@ -2303,6 +2330,7 @@ mod soft_reconfig_tests {
             }],
             connected_prefixes: vec![],
             cluster_id: None,
+            management_addr: None,
         }
     }
 

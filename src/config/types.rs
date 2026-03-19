@@ -19,6 +19,9 @@ pub struct RouterConfig {
     /// RFC 4456: CLUSTER_ID for this route reflector. Defaults to router_id when absent.
     #[serde(default)]
     pub cluster_id: Option<Ipv4Addr>,
+    /// gRPC management server listen address. Defaults to "[::]:50051" when absent.
+    #[serde(default)]
+    pub management_addr: Option<String>,
 }
 
 fn default_hold_time() -> u64 {
@@ -288,6 +291,22 @@ remote_as = 65001
         let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\ncluster_id=\"10.0.0.5\"";
         let c: RouterConfig = toml::from_str(toml).unwrap();
         assert_eq!(c.cluster_id, Some("10.0.0.5".parse().unwrap()));
+    }
+
+    // ── management_addr tests ────────────────────────────────────────────────
+
+    #[test]
+    fn management_addr_absent_deserializes_to_none() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert!(c.management_addr.is_none());
+    }
+
+    #[test]
+    fn management_addr_deserializes() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\nmanagement_addr=\"0.0.0.0:50051\"";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert_eq!(c.management_addr, Some("0.0.0.0:50051".to_string()));
     }
 
     // ── Existing tests ───────────────────────────────────────────────────────
