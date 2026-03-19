@@ -1,0 +1,741 @@
+use std::net::Ipv4Addr;
+use ipnetwork::Ipv4Network;
+use crate::bgp::attributes::{
+    AttrFlags, AsPath, AsPathSegment, Origin, PathAttribute, UpdateParseError,
+    attr_type, community,
+};
+use crate::bgp::messages::NotificationMessage;
+
+/// The result of parsing a BGP UPDATE message body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedUpdate {
+    /// Withdrawn prefixes (may be empty).
+    pub withdrawn: Vec<Ipv4Network>,
+    /// Path attributes (may be empty if only withdrawals).
+    pub attributes: Vec<PathAttribute>,
+    /// Advertised NLRI prefixes (may be empty if only withdrawals).
+    pub nlri: Vec<Ipv4Network>,
+}
+
+// ─── Segment type codes (RFC 4271 §4.3) ────────────────────────────────────
+const AS_SET: u8      = 1;
+const AS_SEQUENCE: u8 = 2;
+
+// ─── RFC 4271 §6.3 UPDATE error subcodes ───────────────────────────────────
+const ERR_CODE_UPDATE: u8        = 3;
+const ERR_SUBCODE_BAD_ORIGIN: u8 = 6;
+const ERR_SUBCODE_BAD_ASPATH: u8 = 11;
+
+// ───────────────────────────────────────────────────────────────────────────
+// NLRI / Withdrawn parsing helpers
+// ───────────────────────────────────────────────────────────────────────────
+
+/// Parse a sequence of variable-length NLRI prefixes from `data`.
+///
+/// Returns `Err(TreatAsWithdraw)` on any malformation (truncated, prefix_len > 32).
+fn parse_nlri_list(data: &[u8]) -> Result<Vec<Ipv4Network>, UpdateParseError> {
+    let mut prefixes = Vec::new();
+    let mut cursor = 0;
+    while cursor < data.len() {
+        let prefix_len = match data.get(cursor) {
+            Some(&v) => v,
+            None => return Err(UpdateParseError::TreatAsWithdraw),
+        };
+        cursor += 1;
+        if prefix_len > 32 {
+            return Err(UpdateParseError::TreatAsWithdraw);
+        }
+        let octets = ((prefix_len as usize) + 7) / 8;
+        if cursor + octets > data.len() {
+            return Err(UpdateParseError::TreatAsWithdraw);
+        }
+        let mut addr_bytes = [0u8; 4];
+        addr_bytes[..octets].copy_from_slice(&data[cursor..cursor + octets]);
+        cursor += octets;
+        let addr = Ipv4Addr::from(addr_bytes);
+        // unwrap-free: prefix_len is 0..=32, which is always valid for Ipv4Network
+        let net = Ipv4Network::new(addr, prefix_len)
+            .map_err(|_| UpdateParseError::TreatAsWithdraw)?;
+        prefixes.push(net);
+    }
+    Ok(prefixes)
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Attribute value parsers
+// ───────────────────────────────────────────────────────────────────────────
+
+fn parse_origin(value: &[u8]) -> Result<PathAttribute, UpdateParseError> {
+    if value.len() != 1 {
+        return Err(UpdateParseError::SessionReset(NotificationMessage {
+            error_code: ERR_CODE_UPDATE,
+            error_subcode: ERR_SUBCODE_BAD_ORIGIN,
+            data: vec![],
+        }));
+    }
+    let origin = match value[0] {
+        0 => Origin::Igp,
+        1 => Origin::Egp,
+        2 => Origin::Incomplete,
+        _ => {
+            return Err(UpdateParseError::SessionReset(NotificationMessage {
+                error_code: ERR_CODE_UPDATE,
+                error_subcode: ERR_SUBCODE_BAD_ORIGIN,
+                data: vec![],
+            }))
+        }
+    };
+    Ok(PathAttribute::Origin(origin))
+}
+
+fn parse_as_path(value: &[u8]) -> Result<PathAttribute, UpdateParseError> {
+    let mut segments = Vec::new();
+    let mut cursor = 0;
+
+    while cursor < value.len() {
+        let seg_type = match value.get(cursor) {
+            Some(&v) => v,
+            None => {
+                return Err(UpdateParseError::SessionReset(NotificationMessage {
+                    error_code: ERR_CODE_UPDATE,
+                    error_subcode: ERR_SUBCODE_BAD_ASPATH,
+                    data: vec![],
+                }))
+            }
+        };
+        cursor += 1;
+
+        let seg_count = match value.get(cursor) {
+            Some(&v) => v as usize,
+            None => {
+                return Err(UpdateParseError::SessionReset(NotificationMessage {
+                    error_code: ERR_CODE_UPDATE,
+                    error_subcode: ERR_SUBCODE_BAD_ASPATH,
+                    data: vec![],
+                }))
+            }
+        };
+        cursor += 1;
+
+        let bytes_needed = seg_count * 4;
+        if cursor + bytes_needed > value.len() {
+            return Err(UpdateParseError::SessionReset(NotificationMessage {
+                error_code: ERR_CODE_UPDATE,
+                error_subcode: ERR_SUBCODE_BAD_ASPATH,
+                data: vec![],
+            }));
+        }
+
+        let mut asns = Vec::with_capacity(seg_count);
+        for _ in 0..seg_count {
+            let bytes: [u8; 4] = match value[cursor..cursor + 4].try_into() {
+                Ok(b) => b,
+                Err(_) => {
+                    return Err(UpdateParseError::SessionReset(NotificationMessage {
+                        error_code: ERR_CODE_UPDATE,
+                        error_subcode: ERR_SUBCODE_BAD_ASPATH,
+                        data: vec![],
+                    }))
+                }
+            };
+            asns.push(u32::from_be_bytes(bytes));
+            cursor += 4;
+        }
+
+        let segment = match seg_type {
+            AS_SET => AsPathSegment::Set(asns),
+            AS_SEQUENCE => AsPathSegment::Sequence(asns),
+            _ => {
+                return Err(UpdateParseError::SessionReset(NotificationMessage {
+                    error_code: ERR_CODE_UPDATE,
+                    error_subcode: ERR_SUBCODE_BAD_ASPATH,
+                    data: vec![],
+                }))
+            }
+        };
+        segments.push(segment);
+    }
+
+    Ok(PathAttribute::AsPath(AsPath(segments)))
+}
+
+fn parse_next_hop(value: &[u8]) -> Result<PathAttribute, UpdateParseError> {
+    if value.len() != 4 {
+        return Err(UpdateParseError::TreatAsWithdraw);
+    }
+    let bytes: [u8; 4] = value[..4].try_into().map_err(|_| UpdateParseError::TreatAsWithdraw)?;
+    Ok(PathAttribute::NextHop(Ipv4Addr::from(bytes)))
+}
+
+fn parse_med(value: &[u8]) -> Result<PathAttribute, UpdateParseError> {
+    if value.len() != 4 {
+        return Err(UpdateParseError::AttributeDiscard);
+    }
+    let bytes: [u8; 4] = value[..4].try_into().map_err(|_| UpdateParseError::AttributeDiscard)?;
+    Ok(PathAttribute::Med(u32::from_be_bytes(bytes)))
+}
+
+fn parse_local_pref(value: &[u8]) -> Result<PathAttribute, UpdateParseError> {
+    if value.len() != 4 {
+        return Err(UpdateParseError::TreatAsWithdraw);
+    }
+    let bytes: [u8; 4] = value[..4].try_into().map_err(|_| UpdateParseError::TreatAsWithdraw)?;
+    Ok(PathAttribute::LocalPref(u32::from_be_bytes(bytes)))
+}
+
+fn parse_atomic_aggregate(value: &[u8]) -> Result<PathAttribute, UpdateParseError> {
+    if !value.is_empty() {
+        return Err(UpdateParseError::AttributeDiscard);
+    }
+    Ok(PathAttribute::AtomicAggregate)
+}
+
+fn parse_aggregator(value: &[u8]) -> Result<PathAttribute, UpdateParseError> {
+    // 4-byte ASN + 4-byte IPv4 = 8 bytes
+    if value.len() != 8 {
+        return Err(UpdateParseError::AttributeDiscard);
+    }
+    let asn_bytes: [u8; 4] = value[..4].try_into().map_err(|_| UpdateParseError::AttributeDiscard)?;
+    let addr_bytes: [u8; 4] = value[4..8].try_into().map_err(|_| UpdateParseError::AttributeDiscard)?;
+    Ok(PathAttribute::Aggregator {
+        asn: u32::from_be_bytes(asn_bytes),
+        addr: Ipv4Addr::from(addr_bytes),
+    })
+}
+
+fn parse_community(value: &[u8]) -> Result<PathAttribute, UpdateParseError> {
+    if value.len() % 4 != 0 {
+        return Err(UpdateParseError::AttributeDiscard);
+    }
+    let mut communities = Vec::with_capacity(value.len() / 4);
+    let mut cursor = 0;
+    while cursor + 4 <= value.len() {
+        let bytes: [u8; 4] = value[cursor..cursor + 4]
+            .try_into()
+            .map_err(|_| UpdateParseError::AttributeDiscard)?;
+        communities.push(u32::from_be_bytes(bytes));
+        cursor += 4;
+    }
+    Ok(PathAttribute::Community(communities))
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Public API
+// ───────────────────────────────────────────────────────────────────────────
+
+/// Parse a BGP UPDATE message body (the payload after the 19-byte BGP header).
+///
+/// `peer_is_ibgp` indicates whether the sending peer is iBGP (affects LOCAL_PREF handling
+/// in the decision process, but not parsing — kept for future use).
+///
+/// Returns `Ok(ParsedUpdate)` on success, or an RFC 7606 error variant on malformation.
+pub fn parse_update(payload: &[u8], _peer_is_ibgp: bool) -> Result<ParsedUpdate, UpdateParseError> {
+    // ── 1. Withdrawn Routes ───────────────────────────────────────────────
+    if payload.len() < 2 {
+        return Err(UpdateParseError::TreatAsWithdraw);
+    }
+    let withdrawn_len = u16::from_be_bytes([payload[0], payload[1]]) as usize;
+    let cursor_after_wlen = 2;
+    if payload.len() < cursor_after_wlen + withdrawn_len {
+        return Err(UpdateParseError::TreatAsWithdraw);
+    }
+    let withdrawn_data = &payload[cursor_after_wlen..cursor_after_wlen + withdrawn_len];
+    let withdrawn = parse_nlri_list(withdrawn_data)?;
+    let mut cursor = cursor_after_wlen + withdrawn_len;
+
+    // ── 2. Total Path Attribute Length ───────────────────────────────────
+    if payload.len() < cursor + 2 {
+        return Err(UpdateParseError::TreatAsWithdraw);
+    }
+    let attr_total_len = u16::from_be_bytes([payload[cursor], payload[cursor + 1]]) as usize;
+    cursor += 2;
+    if payload.len() < cursor + attr_total_len {
+        return Err(UpdateParseError::TreatAsWithdraw);
+    }
+    let attr_data = &payload[cursor..cursor + attr_total_len];
+    cursor += attr_total_len;
+
+    // ── 3. Parse Path Attributes TLV loop ────────────────────────────────
+    let mut attributes = Vec::new();
+    let mut attr_cursor = 0;
+
+    while attr_cursor < attr_data.len() {
+        // Need at least 2 bytes: flags + type_code
+        if attr_cursor + 2 > attr_data.len() {
+            return Err(UpdateParseError::TreatAsWithdraw);
+        }
+        let flags_byte = attr_data[attr_cursor];
+        let type_code = attr_data[attr_cursor + 1];
+        attr_cursor += 2;
+
+        let flags = AttrFlags::from_bits_truncate(flags_byte);
+
+        // Length: 1 or 2 bytes depending on EXT_LEN flag
+        let attr_len: usize = if flags.contains(AttrFlags::EXT_LEN) {
+            if attr_cursor + 2 > attr_data.len() {
+                return Err(UpdateParseError::TreatAsWithdraw);
+            }
+            let len = u16::from_be_bytes([attr_data[attr_cursor], attr_data[attr_cursor + 1]]) as usize;
+            attr_cursor += 2;
+            len
+        } else {
+            if attr_cursor >= attr_data.len() {
+                return Err(UpdateParseError::TreatAsWithdraw);
+            }
+            let len = attr_data[attr_cursor] as usize;
+            attr_cursor += 1;
+            len
+        };
+
+        if attr_cursor + attr_len > attr_data.len() {
+            return Err(UpdateParseError::TreatAsWithdraw);
+        }
+        let value = &attr_data[attr_cursor..attr_cursor + attr_len];
+        attr_cursor += attr_len;
+
+        let attr = match type_code {
+            attr_type::ORIGIN          => parse_origin(value)?,
+            attr_type::AS_PATH         => parse_as_path(value)?,
+            attr_type::NEXT_HOP        => parse_next_hop(value)?,
+            attr_type::MED             => parse_med(value)?,
+            attr_type::LOCAL_PREF      => parse_local_pref(value)?,
+            attr_type::ATOMIC_AGGREGATE => parse_atomic_aggregate(value)?,
+            attr_type::AGGREGATOR      => parse_aggregator(value)?,
+            attr_type::COMMUNITY       => parse_community(value)?,
+            _ => {
+                // Unknown attribute: apply RFC 7606 §3 rules
+                let is_optional   = flags.contains(AttrFlags::OPTIONAL);
+                let is_transitive = flags.contains(AttrFlags::TRANSITIVE);
+                if is_optional && is_transitive {
+                    return Err(UpdateParseError::TreatAsWithdraw);
+                } else if is_optional && !is_transitive {
+                    return Err(UpdateParseError::AttributeDiscard);
+                } else {
+                    // Well-known unknown: treat as session reset
+                    return Err(UpdateParseError::TreatAsWithdraw);
+                }
+            }
+        };
+        attributes.push(attr);
+    }
+
+    // ── 4. NLRI ──────────────────────────────────────────────────────────
+    let nlri_data = &payload[cursor..];
+    let nlri = parse_nlri_list(nlri_data)?;
+
+    Ok(ParsedUpdate { withdrawn, attributes, nlri })
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Encoding
+// ───────────────────────────────────────────────────────────────────────────
+
+/// Encode a single NLRI prefix to the variable-length wire format.
+fn encode_prefix(net: &Ipv4Network) -> Vec<u8> {
+    let prefix_len = net.prefix();
+    let octets = ((prefix_len as usize) + 7) / 8;
+    let mut out = Vec::with_capacity(1 + octets);
+    out.push(prefix_len);
+    let addr_bytes = net.ip().octets();
+    out.extend_from_slice(&addr_bytes[..octets]);
+    out
+}
+
+/// Encode a NLRI list (withdrawn or NLRI section).
+fn encode_nlri_list(prefixes: &[Ipv4Network]) -> Vec<u8> {
+    prefixes.iter().flat_map(encode_prefix).collect()
+}
+
+/// Encode a single PathAttribute to TLV bytes.
+fn encode_attribute(attr: &PathAttribute) -> Vec<u8> {
+    match attr {
+        PathAttribute::Origin(origin) => {
+            let value = [*origin as u8];
+            let mut out = vec![AttrFlags::TRANSITIVE.bits(), attr_type::ORIGIN, 1];
+            out.extend_from_slice(&value);
+            out
+        }
+        PathAttribute::AsPath(path) => {
+            let mut value = Vec::new();
+            for seg in &path.0 {
+                let (seg_type, asns) = match seg {
+                    AsPathSegment::Set(a) => (AS_SET, a),
+                    AsPathSegment::Sequence(a) => (AS_SEQUENCE, a),
+                };
+                value.push(seg_type);
+                value.push(asns.len() as u8);
+                for asn in asns {
+                    value.extend_from_slice(&asn.to_be_bytes());
+                }
+            }
+            encode_attr_tlv(AttrFlags::TRANSITIVE.bits(), attr_type::AS_PATH, &value)
+        }
+        PathAttribute::NextHop(addr) => {
+            let value = addr.octets();
+            let mut out = vec![AttrFlags::TRANSITIVE.bits(), attr_type::NEXT_HOP, 4];
+            out.extend_from_slice(&value);
+            out
+        }
+        PathAttribute::Med(v) => {
+            let value = v.to_be_bytes();
+            let mut out = vec![
+                (AttrFlags::OPTIONAL).bits(),
+                attr_type::MED,
+                4,
+            ];
+            out.extend_from_slice(&value);
+            out
+        }
+        PathAttribute::LocalPref(v) => {
+            let value = v.to_be_bytes();
+            let mut out = vec![AttrFlags::TRANSITIVE.bits(), attr_type::LOCAL_PREF, 4];
+            out.extend_from_slice(&value);
+            out
+        }
+        PathAttribute::AtomicAggregate => {
+            vec![AttrFlags::TRANSITIVE.bits(), attr_type::ATOMIC_AGGREGATE, 0]
+        }
+        PathAttribute::Aggregator { asn, addr } => {
+            let mut value = Vec::with_capacity(8);
+            value.extend_from_slice(&asn.to_be_bytes());
+            value.extend_from_slice(&addr.octets());
+            let mut out = vec![
+                (AttrFlags::OPTIONAL | AttrFlags::TRANSITIVE).bits(),
+                attr_type::AGGREGATOR,
+                8,
+            ];
+            out.extend_from_slice(&value);
+            out
+        }
+        PathAttribute::Community(communities) => {
+            let mut value = Vec::with_capacity(communities.len() * 4);
+            for c in communities {
+                value.extend_from_slice(&c.to_be_bytes());
+            }
+            encode_attr_tlv(
+                (AttrFlags::OPTIONAL | AttrFlags::TRANSITIVE).bits(),
+                attr_type::COMMUNITY,
+                &value,
+            )
+        }
+        PathAttribute::Unknown { flags, type_code, value } => {
+            encode_attr_tlv(*flags, *type_code, value)
+        }
+    }
+}
+
+/// Encode an attribute TLV, using EXT_LEN if value > 255 bytes.
+fn encode_attr_tlv(flags: u8, type_code: u8, value: &[u8]) -> Vec<u8> {
+    if value.len() > 255 {
+        let mut out = Vec::with_capacity(4 + value.len());
+        out.push(flags | AttrFlags::EXT_LEN.bits());
+        out.push(type_code);
+        out.extend_from_slice(&(value.len() as u16).to_be_bytes());
+        out.extend_from_slice(value);
+        out
+    } else {
+        let mut out = Vec::with_capacity(3 + value.len());
+        out.push(flags);
+        out.push(type_code);
+        out.push(value.len() as u8);
+        out.extend_from_slice(value);
+        out
+    }
+}
+
+/// Encode a `ParsedUpdate` back to UPDATE body bytes (without the BGP header).
+/// The BGP codec adds the 19-byte header separately.
+pub fn encode_update(update: &ParsedUpdate) -> Vec<u8> {
+    let withdrawn_bytes = encode_nlri_list(&update.withdrawn);
+    let attr_bytes: Vec<u8> = update.attributes.iter().flat_map(encode_attribute).collect();
+    let nlri_bytes = encode_nlri_list(&update.nlri);
+
+    let mut out = Vec::with_capacity(
+        2 + withdrawn_bytes.len() + 2 + attr_bytes.len() + nlri_bytes.len(),
+    );
+    out.extend_from_slice(&(withdrawn_bytes.len() as u16).to_be_bytes());
+    out.extend_from_slice(&withdrawn_bytes);
+    out.extend_from_slice(&(attr_bytes.len() as u16).to_be_bytes());
+    out.extend_from_slice(&attr_bytes);
+    out.extend_from_slice(&nlri_bytes);
+    out
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Unit tests (TDD — written before implementation)
+// ───────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ── Helper: build a minimal UPDATE body ────────────────────────────────
+
+    /// Build a well-formed UPDATE body with no withdrawals, the given attributes,
+    /// and no NLRI.
+    fn build_update_body(attrs: &[&[u8]], nlri: &[&[u8]]) -> Vec<u8> {
+        let mut attr_bytes: Vec<u8> = attrs.iter().flat_map(|a| a.iter().cloned()).collect();
+        let nlri_bytes: Vec<u8> = nlri.iter().flat_map(|n| n.iter().cloned()).collect();
+        let mut out = Vec::new();
+        // No withdrawn routes
+        out.extend_from_slice(&0u16.to_be_bytes());
+        // Path attribute length
+        out.extend_from_slice(&(attr_bytes.len() as u16).to_be_bytes());
+        out.append(&mut attr_bytes);
+        out.extend_from_slice(&nlri_bytes);
+        out
+    }
+
+    /// Encode an attribute TLV directly for test construction.
+    fn attr_tlv(flags: u8, type_code: u8, value: &[u8]) -> Vec<u8> {
+        let mut out = vec![flags, type_code, value.len() as u8];
+        out.extend_from_slice(value);
+        out
+    }
+
+    fn origin_attr(o: u8) -> Vec<u8> {
+        attr_tlv(0x40, 1, &[o]) // TRANSITIVE, ORIGIN, IGP
+    }
+
+    fn as_path_attr_seq(asns: &[u32]) -> Vec<u8> {
+        let mut value = vec![AS_SEQUENCE, asns.len() as u8];
+        for asn in asns {
+            value.extend_from_slice(&asn.to_be_bytes());
+        }
+        attr_tlv(0x40, 2, &value)
+    }
+
+    fn next_hop_attr(addr: Ipv4Addr) -> Vec<u8> {
+        attr_tlv(0x40, 3, &addr.octets())
+    }
+
+    /// Encode a single NLRI prefix (prefix_len byte + packed address bytes).
+    fn nlri_prefix(prefix_len: u8, addr: Ipv4Addr) -> Vec<u8> {
+        let octets = ((prefix_len as usize) + 7) / 8;
+        let addr_bytes = addr.octets();
+        let mut out = vec![prefix_len];
+        out.extend_from_slice(&addr_bytes[..octets]);
+        out
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Test 1: well-formed UPDATE with all mandatory attributes
+    // ─────────────────────────────────────────────────────────────────────
+    #[test]
+    fn parse_well_formed_update_mandatory_attrs() {
+        let nh: Ipv4Addr = "10.0.0.1".parse().unwrap();
+        let attrs = [
+            origin_attr(0),             // ORIGIN = IGP
+            as_path_attr_seq(&[65001]),  // AS_PATH = [65001]
+            next_hop_attr(nh),           // NEXT_HOP = 10.0.0.1
+        ];
+        let prefix = nlri_prefix(24, "192.168.1.0".parse().unwrap());
+        let body = build_update_body(&attrs.iter().map(|a| a.as_slice()).collect::<Vec<_>>(), &[&prefix]);
+        let result = parse_update(&body, false);
+        let parsed = result.expect("should parse well-formed UPDATE");
+
+        assert!(parsed.withdrawn.is_empty());
+        assert_eq!(parsed.attributes.len(), 3);
+        assert!(matches!(parsed.attributes[0], PathAttribute::Origin(Origin::Igp)));
+        assert!(matches!(&parsed.attributes[1], PathAttribute::AsPath(p) if p.0.len() == 1));
+        assert!(matches!(parsed.attributes[2], PathAttribute::NextHop(addr) if addr == nh));
+        assert_eq!(parsed.nlri.len(), 1);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Test 2: 4-byte ASNs in AS_PATH
+    // ─────────────────────────────────────────────────────────────────────
+    #[test]
+    fn parse_as_path_with_4byte_asns() {
+        let asns: &[u32] = &[131072, 262144]; // large 4-byte ASNs
+        let attrs = [as_path_attr_seq(asns)];
+        let body = build_update_body(&attrs.iter().map(|a| a.as_slice()).collect::<Vec<_>>(), &[]);
+        let parsed = parse_update(&body, false).expect("should parse");
+        match &parsed.attributes[0] {
+            PathAttribute::AsPath(path) => {
+                assert_eq!(path.0.len(), 1);
+                match &path.0[0] {
+                    AsPathSegment::Sequence(a) => assert_eq!(a, asns),
+                    _ => panic!("expected Sequence"),
+                }
+            }
+            _ => panic!("expected AsPath"),
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Test 3: LOCAL_PREF + ATOMIC_AGGREGATE present
+    // ─────────────────────────────────────────────────────────────────────
+    #[test]
+    fn parse_local_pref_and_atomic_aggregate() {
+        let local_pref_bytes = attr_tlv(0x40, attr_type::LOCAL_PREF, &100u32.to_be_bytes());
+        let atomic_agg_bytes = attr_tlv(0x40, attr_type::ATOMIC_AGGREGATE, &[]);
+        let attrs: &[&[u8]] = &[&local_pref_bytes, &atomic_agg_bytes];
+        let body = build_update_body(attrs, &[]);
+        let parsed = parse_update(&body, false).expect("should parse");
+        assert!(matches!(&parsed.attributes[0], PathAttribute::LocalPref(100)));
+        assert!(matches!(&parsed.attributes[1], PathAttribute::AtomicAggregate));
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Test 4: MED + COMMUNITY + AGGREGATOR present
+    // ─────────────────────────────────────────────────────────────────────
+    #[test]
+    fn parse_med_community_aggregator() {
+        let med_bytes = attr_tlv(0x80, attr_type::MED, &200u32.to_be_bytes()); // OPTIONAL
+        let comm_value: Vec<u8> = community::NO_EXPORT.to_be_bytes().to_vec();
+        let comm_bytes = attr_tlv(0xC0, attr_type::COMMUNITY, &comm_value); // OPTIONAL|TRANSITIVE
+        let mut agg_value = 65001u32.to_be_bytes().to_vec();
+        agg_value.extend_from_slice(&Ipv4Addr::new(10, 0, 0, 1).octets());
+        let agg_bytes = attr_tlv(0xC0, attr_type::AGGREGATOR, &agg_value);
+        let attrs: &[&[u8]] = &[&med_bytes, &comm_bytes, &agg_bytes];
+        let body = build_update_body(attrs, &[]);
+        let parsed = parse_update(&body, false).expect("should parse");
+        assert!(matches!(&parsed.attributes[0], PathAttribute::Med(200)));
+        assert!(matches!(&parsed.attributes[1], PathAttribute::Community(_)));
+        assert!(matches!(&parsed.attributes[2], PathAttribute::Aggregator { asn: 65001, .. }));
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Test 5: well-known NO_EXPORT community
+    // ─────────────────────────────────────────────────────────────────────
+    #[test]
+    fn parse_no_export_community() {
+        let comm_value: Vec<u8> = community::NO_EXPORT.to_be_bytes().to_vec();
+        let comm_bytes = attr_tlv(0xC0, attr_type::COMMUNITY, &comm_value);
+        let attrs: &[&[u8]] = &[&comm_bytes];
+        let body = build_update_body(attrs, &[]);
+        let parsed = parse_update(&body, false).expect("should parse");
+        match &parsed.attributes[0] {
+            PathAttribute::Community(communities) => {
+                assert!(communities.contains(&community::NO_EXPORT));
+            }
+            _ => panic!("expected Community"),
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Test 6: malformed ORIGIN (wrong length) → SessionReset
+    // ─────────────────────────────────────────────────────────────────────
+    #[test]
+    fn parse_malformed_origin_returns_session_reset() {
+        // ORIGIN with 2-byte value (should be 1) → malformed
+        let bad_origin = attr_tlv(0x40, attr_type::ORIGIN, &[0, 0]);
+        let attrs: &[&[u8]] = &[&bad_origin];
+        let body = build_update_body(attrs, &[]);
+        let result = parse_update(&body, false);
+        match result {
+            Err(UpdateParseError::SessionReset(notif)) => {
+                assert_eq!(notif.error_code, 3);
+                assert_eq!(notif.error_subcode, 6);
+            }
+            other => panic!("expected SessionReset, got {:?}", other),
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Test 7: truncated AS_PATH segment → SessionReset
+    // ─────────────────────────────────────────────────────────────────────
+    #[test]
+    fn parse_malformed_as_path_returns_session_reset() {
+        // AS_PATH segment: type=AS_SEQUENCE, count=2, but only 4 bytes of ASN data (truncated, needs 8)
+        let bad_aspath_value = &[AS_SEQUENCE, 2, 0, 0, 255, 1]; // only 1 ASN worth of data
+        let bad_aspath = attr_tlv(0x40, attr_type::AS_PATH, bad_aspath_value);
+        let attrs: &[&[u8]] = &[&bad_aspath];
+        let body = build_update_body(attrs, &[]);
+        let result = parse_update(&body, false);
+        match result {
+            Err(UpdateParseError::SessionReset(notif)) => {
+                assert_eq!(notif.error_code, 3);
+                assert_eq!(notif.error_subcode, 11);
+            }
+            other => panic!("expected SessionReset, got {:?}", other),
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Test 8: malformed COMMUNITY (length not multiple of 4) → AttributeDiscard
+    // ─────────────────────────────────────────────────────────────────────
+    #[test]
+    fn parse_malformed_community_returns_attribute_discard() {
+        let bad_comm = attr_tlv(0xC0, attr_type::COMMUNITY, &[0xFF, 0xFF, 0xFF]); // 3 bytes, not multiple of 4
+        let attrs: &[&[u8]] = &[&bad_comm];
+        let body = build_update_body(attrs, &[]);
+        let result = parse_update(&body, false);
+        assert!(matches!(result, Err(UpdateParseError::AttributeDiscard)));
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Test 9: unknown optional-transitive attr → TreatAsWithdraw
+    // ─────────────────────────────────────────────────────────────────────
+    #[test]
+    fn parse_unknown_optional_transitive_returns_treat_as_withdraw() {
+        // Flags: OPTIONAL(0x80) | TRANSITIVE(0x40) = 0xC0; type_code = 200 (unknown)
+        let unknown = attr_tlv(0xC0, 200, &[0xDE, 0xAD]);
+        let attrs: &[&[u8]] = &[&unknown];
+        let body = build_update_body(attrs, &[]);
+        let result = parse_update(&body, false);
+        assert!(matches!(result, Err(UpdateParseError::TreatAsWithdraw)));
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Test 10: unknown optional-non-transitive attr → AttributeDiscard
+    // ─────────────────────────────────────────────────────────────────────
+    #[test]
+    fn parse_unknown_optional_non_transitive_returns_attribute_discard() {
+        // Flags: OPTIONAL(0x80) only; type_code = 200 (unknown)
+        let unknown = attr_tlv(0x80, 200, &[0xBE, 0xEF]);
+        let attrs: &[&[u8]] = &[&unknown];
+        let body = build_update_body(attrs, &[]);
+        let result = parse_update(&body, false);
+        assert!(matches!(result, Err(UpdateParseError::AttributeDiscard)));
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Test 11: truncated bytes (too short for withdrawn length) → Err, no panic
+    // ─────────────────────────────────────────────────────────────────────
+    #[test]
+    fn parse_truncated_bytes_returns_err_no_panic() {
+        // Only 1 byte — not enough for withdrawn length field (needs 2)
+        let result = parse_update(&[0x00], false);
+        assert!(result.is_err());
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Test 12: zero-length attribute value for typed attribute → Err, no panic
+    // ─────────────────────────────────────────────────────────────────────
+    #[test]
+    fn parse_zero_length_origin_returns_err() {
+        let bad_origin = attr_tlv(0x40, attr_type::ORIGIN, &[]); // ORIGIN with 0 bytes
+        let attrs: &[&[u8]] = &[&bad_origin];
+        let body = build_update_body(attrs, &[]);
+        let result = parse_update(&body, false);
+        assert!(result.is_err());
+        // Should not panic — reaching here means we survived
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Test 13: round-trip encode/parse
+    // ─────────────────────────────────────────────────────────────────────
+    #[test]
+    fn encode_update_round_trip() {
+        let nh: Ipv4Addr = "10.0.0.1".parse().unwrap();
+        let original = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
+                PathAttribute::NextHop(nh),
+            ],
+            nlri: vec!["192.168.1.0/24".parse::<Ipv4Network>().unwrap()],
+        };
+        let encoded = encode_update(&original);
+        let parsed = parse_update(&encoded, false).expect("round-trip should parse");
+        assert_eq!(parsed.withdrawn, original.withdrawn);
+        assert_eq!(parsed.nlri, original.nlri);
+        assert_eq!(parsed.attributes.len(), original.attributes.len());
+        assert_eq!(parsed.attributes[0], original.attributes[0]);
+        assert_eq!(parsed.attributes[1], original.attributes[1]);
+        assert_eq!(parsed.attributes[2], original.attributes[2]);
+    }
+}
