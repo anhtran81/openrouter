@@ -163,22 +163,24 @@ Plans:
 ---
 
 ### Phase 8: NETCONF/YANG Management Interface
-**Goal:** Provide a programmatic management interface so BGP configuration can be applied and queried via NETCONF without restarting the daemon or tearing down sessions.
+**Goal:** Provide a programmatic gRPC management interface so BGP configuration can be applied and queried without restarting the daemon or tearing down sessions. (Research determined gRPC/tonic is the v1 implementation; NETCONF/YANG is deferred to v2 — libyang4 not in stable repos, yang4 too new.)
 **Requirements:** MGT-01, MGT-02, MGT-03, MGT-04
 **Depends on:** Phase 7
-**Plans:** ~3 plans
+**Plans:** 3 plans
 **Key deliverables:**
-- YANG data model covering all v1 BGP configuration: peers (address, remote-as, local-as, hold-time, next-hop-self, route-reflector-client, cluster-id), prefix lists, route maps, communities
-- `yang4` + `libyang4` FFI integration with schema validation — proof-of-concept spike before committing to full model
-- `russh`-based SSH listener (verify maintenance status before Phase 8 planning — fallback: `openssh-rs`)
-- NETCONF RPC handlers: `get-config`, `edit-config`, `get` (MGT-03)
-- `quick-xml` parsing for NETCONF XML envelopes
-- Config Store (`Arc<RwLock<RouterConfig>>`): NETCONF writes config store only, never touches FSM or RIB directly — sends change commands to Router coordinator via channel
-- Soft reconfiguration on policy change: replay Adj-RIB-In through new inbound policy without tearing down BGP sessions (MGT-04)
-- NETCONF `edit-config` adds a new peer, OpenRouter establishes session without restart
-- `libyang4` packaged in Containerlab Docker image (verify package availability before Phase 8 planning)
+- gRPC service definition: `proto/openrouter.proto` — GetConfig, EditConfig, Get RPCs covering all RouterConfig fields (serves as schema contract equivalent to YANG — MGT-02)
+- `tonic` gRPC server spawned in `Router::run()` on configurable address (default `[::]:50051`) — MGT-01
+- ManagementCommand actor channel: gRPC handlers send commands to Router event loop; never touch RIB or FSM directly
+- GetConfig and EditConfig RPC handlers with `RouterConfig` ↔ proto conversion (MGT-03)
+- Get RPC returns operational state: BGP neighbor summary + Loc-RIB dump (MGT-03)
+- `RibCommand::SoftReconfig`: replays Adj-RIB-In through new inbound policy without tearing down BGP sessions (MGT-04)
+- `AdjRibIn::all_routes_cloned()` for snapshot-and-replay in soft reconfiguration
+- `management_addr` field in RouterConfig for configurable gRPC listen address
 
-**Research flag:** NEEDS DEEPER RESEARCH before planning. No off-the-shelf Rust NETCONF server exists. Verify `russh` maintenance status. Run `yang4` + `libyang4` proof-of-concept spike. Confirm `libyang4` is installable in the target Containerlab Docker base image. If blockers found, fall back to minimal gRPC interface via `tonic` for v1 and note full NETCONF as v1.x.
+Plans:
+- [ ] 08-01-PLAN.md — Proto schema, tonic deps, ManagementCommand enum, ManagementServer stub, AdjRibIn::all_routes_cloned()
+- [ ] 08-02-PLAN.md — RibCommand::SoftReconfig + handle_soft_reconfig in RibManager
+- [ ] 08-03-PLAN.md — Wire gRPC server into Router::run() + RibCommand::GetLocRib + management_addr config field
 
 ---
 
