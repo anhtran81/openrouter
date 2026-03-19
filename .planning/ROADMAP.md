@@ -2,7 +2,7 @@
 
 ## Milestone: v1.0 — BGP Router in ISP Lab Topology
 
-**Target:** A BGP speaker that can peer with FRR, exchange routes correctly, and forward traffic in a simulated ISP topology.
+**Target:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology.
 **Granularity:** Fine (9 phases — derived from natural implementation boundaries)
 **Coverage:** 55/55 v1 requirements mapped
 
@@ -40,14 +40,20 @@ Plans:
 **Goal:** Receive UPDATE messages from FRR, parse all path attributes correctly, store routes in the three-table RIB, and select the best path via the full 9-step decision process.
 **Requirements:** RTE-01, RTE-02, RTE-03, RTE-04, RTE-05, RTE-06, RTE-07, RTE-08, RTE-09, TST-02, TST-03
 **Depends on:** Phase 1
-**Plans:** ~4 plans
+**Plans:** 4 plans
+
+Plans:
+- [ ] 02-01-PLAN.md — Path attribute types, UPDATE wire parser, RFC 7606 error handling
+- [ ] 02-02-PLAN.md — Three-table RIB data structures (AdjRibIn, LocRib, AdjRibOut)
+- [ ] 02-03-PLAN.md — 9-step BGP decision process as pure functions (TDD)
+- [ ] 02-04-PLAN.md — RibManager Tokio actor + session wiring + UPDATE packing
 **Key deliverables:**
 - UPDATE parser: mandatory attributes (ORIGIN, AS_PATH, NEXT_HOP), well-known discretionary (LOCAL_PREF, ATOMIC_AGGREGATE), optional (MED, COMMUNITY, AGGREGATOR)
 - RFC 7606 error handling built into the parser from the first commit — treat-as-withdraw for optional-transitive attributes, not session reset (addresses Pitfall 1)
-- No `unwrap()` or `expect()` in any parsing code path; `cargo-fuzz` harness wired to CI (addresses Pitfall 2)
+- No `unwrap()` or `expect()` in any parsing code path (addresses Pitfall 2)
 - BGP communities (RFC 1997): parse, store, propagate
 - Three-table RIB: `AdjRibIn` (raw per-peer), `LocRib` (best-path), `AdjRibOut` (per-peer to-advertise)
-- RIB Manager as Tokio actor: receives `PeerEvent` from peer tasks, owns all three tables, never accessed via `Mutex`
+- RIB Manager as Tokio actor: receives `RibCommand` from peer tasks, owns all three tables, never accessed via `Mutex`
 - Decision process: RFC 4271 §9.1 full 9-step comparator as pure functions in `decision/` module — MED compared only within same neighbouring AS (addresses Pitfall 8), LOCAL_PREF iBGP-only, WEIGHT never wire-encoded
 - UPDATE packing: batch NLRI with identical attributes into single UPDATE messages (addresses Pitfall 17)
 - Withdrawal correctly removes all stored attributes from Adj-RIB-In (addresses Pitfall 18)
