@@ -1,0 +1,8 @@
+router_id = "10.0.0.2"
+local_as = 65000
+hold_time = 90
+
+[[peers]]
+address = "10.0.0.1"
+remote_as = 65001
+hold_time = 90

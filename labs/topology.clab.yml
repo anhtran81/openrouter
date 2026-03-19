@@ -1,0 +1,23 @@
+name: openrouter-phase1
+
+topology:
+  nodes:
+    openrouter:
+      kind: linux
+      image: ubuntu:22.04
+      binds:
+        - ./openrouter-binary:/usr/local/bin/openrouter:ro
+        - ./openrouter.toml:/etc/openrouter/openrouter.toml:ro
+      cmd: /usr/local/bin/openrouter --config /etc/openrouter/openrouter.toml
+      env:
+        RUST_LOG: openrouter=debug
+
+    frr-1:
+      kind: linux
+      image: frrouting/frr:v9.1.0
+      binds:
+        - ./frr/frr.conf:/etc/frr/frr.conf:ro
+        - ./frr/daemons:/etc/frr/daemons:ro
+
+  links:
+    - endpoints: ["openrouter:eth1", "frr-1:eth1"]
