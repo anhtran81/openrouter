@@ -1,6 +1,8 @@
 mod bgp;
 mod config;
 mod decision;
+mod fib;
+mod policy;
 mod rib;
 mod session;
 mod peer_manager;

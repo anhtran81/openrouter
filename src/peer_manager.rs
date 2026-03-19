@@ -3,6 +3,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use crate::config::types::{RouterConfig, PeerConfig};
+use crate::rib::manager::RibCommand;
 use crate::session::{PeerCommand, PeerEvent, peer_session_task};
 
 // ============================================================================
@@ -62,6 +63,7 @@ pub struct PeerManager {
     router_config: RouterConfig,
     peer_tx: mpsc::Sender<PeerEvent>,
     sessions: HashMap<Ipv4Addr, SessionHandle>,
+    rib_tx: Option<mpsc::Sender<RibCommand>>,
 }
 
 impl PeerManager {
@@ -70,7 +72,14 @@ impl PeerManager {
             router_config,
             peer_tx,
             sessions: HashMap::new(),
+            rib_tx: None,
         }
+    }
+
+    /// Wire a RIB manager channel — call before `run()` to enable UPDATE forwarding.
+    pub fn with_rib(mut self, rib_tx: mpsc::Sender<RibCommand>) -> Self {
+        self.rib_tx = Some(rib_tx);
+        self
     }
 
     /// Spawn one outgoing peer task per configured peer and start listening on port 179.
@@ -144,6 +153,8 @@ impl PeerManager {
         let peer_tx = self.peer_tx.clone();
         let peer_addr = config.address;
 
+        let rib_tx = self.rib_tx.clone();
+
         if let Some(s) = stream {
             // Incoming connection — spawn session task directly
             tokio::spawn(peer_session_task(
@@ -153,7 +164,7 @@ impl PeerManager {
                 is_outgoing,
                 peer_tx,
                 cmd_rx,
-                None, // rib_tx: Phase 3 will wire via Router
+                rib_tx,
             ));
         } else {
             // Outgoing connection — connect with retry loop
@@ -169,7 +180,7 @@ impl PeerManager {
                                 true,
                                 peer_tx.clone(),
                                 cmd_rx,
-                                None, // rib_tx: Phase 3 will wire via Router
+                                rib_tx.clone(),
                             )
                             .await;
                             // Session ended — wait and retry
