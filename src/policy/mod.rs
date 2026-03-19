@@ -223,6 +223,7 @@ mod tests {
                 entries: vec![],
             }],
             route_maps: vec![],
+            connected_prefixes: vec![],
         };
         let db = PolicyDb::from_config(&config);
         assert!(db.prefix_lists.contains_key("MY-LIST"));
@@ -241,6 +242,7 @@ mod tests {
                 name: "MY-MAP".to_string(),
                 entries: vec![],
             }],
+            connected_prefixes: vec![],
         };
         let db = PolicyDb::from_config(&config);
         assert!(db.route_maps.contains_key("MY-MAP"));

@@ -9,6 +9,7 @@ use crate::rib::{AdjRibIn, LocRib, AdjRibOut};
 use crate::decision::select_best;
 use crate::config::types::RouterConfig;
 use crate::policy::{self, PolicyDb, PeerPolicyConfig};
+use crate::fib::FibCommand;
 
 pub enum RibCommand {
     UpdateReceived {
@@ -34,6 +35,7 @@ pub struct RibManager {
     peer_senders: HashMap<SocketAddr, mpsc::Sender<crate::session::PeerCommand>>,
     config: RouterConfig,
     policy_db: PolicyDb,
+    fib_tx: Option<mpsc::Sender<FibCommand>>,
 }
 
 impl RibManager {
@@ -47,6 +49,43 @@ impl RibManager {
             peer_senders: HashMap::new(),
             config,
             policy_db,
+            fib_tx: None,
+        }
+    }
+
+    /// Wire a FIB sync channel — call this before starting `run()`.
+    pub fn with_fib(mut self, fib_tx: mpsc::Sender<FibCommand>) -> Self {
+        self.fib_tx = Some(fib_tx);
+        self
+    }
+
+    /// Build a FIB snapshot from Loc-RIB: only routes with a next-hop that is
+    /// reachable via one of the configured connected_prefixes are included.
+    fn build_fib_snapshot(&self) -> std::collections::HashMap<Ipv4Network, std::net::Ipv4Addr> {
+        self.loc_rib
+            .all_routes()
+            .filter_map(|(prefix, route)| {
+                let nh = route.next_hop()?;
+                let reachable = self.config.connected_prefixes.iter().any(|net| net.contains(nh));
+                if !reachable {
+                    tracing::warn!(
+                        %prefix,
+                        next_hop = %nh,
+                        "route excluded from FIB: next-hop not reachable via any connected prefix"
+                    );
+                    return None;
+                }
+                Some((*prefix, nh))
+            })
+            .collect()
+    }
+
+    /// Send FibCommand::Sync with the current FIB snapshot.
+    /// No-op if fib_tx is not wired. Uses try_send so a pending sync coalesces.
+    fn trigger_fib_sync(&self) {
+        if let Some(tx) = &self.fib_tx {
+            let snapshot = self.build_fib_snapshot();
+            let _ = tx.try_send(FibCommand::Sync(snapshot));
         }
     }
 
@@ -158,6 +197,8 @@ impl RibManager {
         }
         // Rebuild Adj-RIB-Out from updated Loc-RIB
         self.populate_adj_rib_out();
+        // Sync FIB with updated Loc-RIB
+        self.trigger_fib_sync();
     }
 
     pub fn handle_peer_down(&mut self, peer: SocketAddr) {
@@ -183,6 +224,8 @@ impl RibManager {
         }
         // Rebuild Adj-RIB-Out for remaining connected peers
         self.populate_adj_rib_out();
+        // Sync FIB with updated Loc-RIB
+        self.trigger_fib_sync();
     }
 }
 
@@ -218,6 +261,7 @@ mod tests {
     use crate::bgp::attributes::{PathAttribute, Origin};
     use crate::rib::types::{PeerInfo, Route, RouteSource};
     use crate::config::types::{PeerConfig, PolicyAction, RouteMap, RouteMapEntry};
+    use crate::fib::FibCommand;
 
     fn peer_a() -> SocketAddr {
         SocketAddr::from_str("10.0.0.1:179").unwrap()
@@ -747,5 +791,230 @@ mod tests {
         // loc_rib should still have a best route
         assert!(mgr.loc_rib.best_for_prefix(&prefix).is_some());
         drop(tx);
+    }
+
+    // ── FIB sync wiring tests ────────────────────────────────────────────────
+
+    /// Config with iBGP peer_a and a connected_prefix so routes have reachable next-hops.
+    fn config_with_ibgp_and_connected_prefix() -> RouterConfig {
+        RouterConfig {
+            router_id: "10.0.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(),
+                    remote_as: 65000,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: None,
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![],
+            connected_prefixes: vec![
+                Ipv4Network::new("10.0.0.0".parse().unwrap(), 24).unwrap(),
+            ],
+        }
+    }
+
+    #[test]
+    fn fib_sync_triggered_after_handle_update() {
+        let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
+        let (rib_tx, rib_rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rib_rx, config_with_ibgp_and_connected_prefix())
+            .with_fib(fib_tx);
+
+        let prefix = prefix_10_24();
+        let next_hop: Ipv4Addr = "10.0.0.2".parse().unwrap(); // within 10.0.0.0/24 connected prefix
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::NextHop(next_hop),
+            ],
+            nlri: vec![prefix],
+        };
+        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000 });
+
+        // FibCommand::Sync should be queued
+        let cmd = fib_rx.try_recv().expect("FibCommand::Sync must be sent after handle_update");
+        match cmd {
+            FibCommand::Sync(snapshot) => {
+                assert!(snapshot.contains_key(&prefix), "snapshot must contain the announced prefix");
+                assert_eq!(snapshot[&prefix], next_hop, "snapshot must have correct next-hop");
+            }
+        }
+        drop(rib_tx);
+    }
+
+    #[test]
+    fn fib_sync_excludes_route_without_next_hop() {
+        let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
+        let (rib_tx, rib_rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rib_rx, config_with_ibgp_and_connected_prefix())
+            .with_fib(fib_tx);
+
+        let prefix = prefix_10_24();
+        // Route with no NextHop attribute
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::Origin(Origin::Igp)],
+            nlri: vec![prefix],
+        };
+        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000 });
+
+        let cmd = fib_rx.try_recv().expect("FibCommand::Sync must be sent");
+        match cmd {
+            FibCommand::Sync(snapshot) => {
+                assert!(snapshot.is_empty(), "route with no next-hop must be excluded from FIB snapshot");
+            }
+        }
+        drop(rib_tx);
+    }
+
+    #[test]
+    fn fib_sync_excludes_unreachable_next_hop() {
+        let config = RouterConfig {
+            router_id: "10.0.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(),
+                    remote_as: 65000,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: None,
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![],
+            connected_prefixes: vec![
+                Ipv4Network::new("10.0.0.0".parse().unwrap(), 30).unwrap(), // only 10.0.0.0-3
+            ],
+        };
+        let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
+        let (rib_tx, rib_rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rib_rx, config).with_fib(fib_tx);
+
+        let prefix = prefix_10_24();
+        let unreachable_nh: Ipv4Addr = "192.168.99.1".parse().unwrap(); // NOT in 10.0.0.0/30
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::NextHop(unreachable_nh),
+            ],
+            nlri: vec![prefix],
+        };
+        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000 });
+
+        let cmd = fib_rx.try_recv().expect("FibCommand::Sync must be sent");
+        match cmd {
+            FibCommand::Sync(snapshot) => {
+                assert!(snapshot.is_empty(), "route with unreachable next-hop must be excluded from FIB snapshot");
+            }
+        }
+        drop(rib_tx);
+    }
+
+    #[test]
+    fn fib_sync_includes_reachable_next_hop() {
+        let config = RouterConfig {
+            router_id: "10.0.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(),
+                    remote_as: 65000,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: None,
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![],
+            connected_prefixes: vec![
+                Ipv4Network::new("192.168.1.0".parse().unwrap(), 30).unwrap(), // 192.168.1.0-3
+            ],
+        };
+        let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
+        let (rib_tx, rib_rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rib_rx, config).with_fib(fib_tx);
+
+        let prefix = prefix_192_24();
+        let reachable_nh: Ipv4Addr = "192.168.1.1".parse().unwrap(); // within 192.168.1.0/30
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::NextHop(reachable_nh),
+            ],
+            nlri: vec![prefix],
+        };
+        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000 });
+
+        let cmd = fib_rx.try_recv().expect("FibCommand::Sync must be sent");
+        match cmd {
+            FibCommand::Sync(snapshot) => {
+                assert!(snapshot.contains_key(&prefix), "route with reachable next-hop must be in FIB snapshot");
+                assert_eq!(snapshot[&prefix], reachable_nh);
+            }
+        }
+        drop(rib_tx);
+    }
+
+    #[test]
+    fn fib_sync_triggered_after_peer_down() {
+        let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
+        let (rib_tx, rib_rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rib_rx, config_with_ibgp_and_connected_prefix())
+            .with_fib(fib_tx);
+
+        let prefix = prefix_10_24();
+        let next_hop: Ipv4Addr = "10.0.0.2".parse().unwrap();
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::NextHop(next_hop),
+            ],
+            nlri: vec![prefix],
+        };
+        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000 });
+        // Drain first sync from handle_update
+        let _ = fib_rx.try_recv().expect("first sync after handle_update");
+
+        // Now bring peer_a down
+        mgr.handle_peer_down(peer_a());
+
+        // Second FibCommand::Sync should arrive with empty snapshot (route removed)
+        let cmd = fib_rx.try_recv().expect("FibCommand::Sync must be sent after peer_down");
+        match cmd {
+            FibCommand::Sync(snapshot) => {
+                assert!(snapshot.is_empty(), "FIB snapshot must be empty after peer goes down");
+            }
+        }
+        drop(rib_tx);
+    }
+
+    #[test]
+    fn fib_sync_not_sent_when_no_fib_tx() {
+        // RibManager with no fib_tx (default) — must not panic on handle_update
+        let (rib_tx, rib_rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rib_rx, config_with_ibgp_and_connected_prefix());
+
+        let prefix = prefix_10_24();
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::Origin(Origin::Igp)],
+            nlri: vec![prefix],
+        };
+        // Must not panic
+        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000 });
+        mgr.handle_peer_down(peer_a());
+        drop(rib_tx);
     }
 }
