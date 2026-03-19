@@ -3,8 +3,8 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
 status: unknown
-stopped_at: Completed 09-01-PLAN.md
-last_updated: "2026-03-19T11:10:00.000Z"
+stopped_at: Completed 09-02-PLAN.md
+last_updated: "2026-03-19T11:08:11.950Z"
 progress:
   total_phases: 9
   completed_phases: 9
@@ -16,7 +16,7 @@ progress:
 
 ## Current Phase
 
-Phase 9: Integration Lab Validation — **Complete** (Plan 01 complete)
+Phase 9: Integration Lab Validation — **Complete** (Plan 02 complete)
 
 ## Progress
 
@@ -53,6 +53,7 @@ Phase 9: Integration Lab Validation — **Complete** (Plan 01 complete)
 - [x] Phase 8 Plan 03 executed (Router::run() wires ManagementServer with management_addr from config, management module added to binary mod tree)
 - [x] Phase 8 executed
 - [x] Phase 9 Plan 01 executed (topology.clab.yml renamed to openrouter-isp, management_addr=[::]:50051 added to openrouter.toml, labs/README.md written with 149 lines)
+- [x] Phase 9 Plan 02 executed (labs/run-tests.sh — 326-line integration test suite covering TST-04 eBGP, TST-05 iBGP RR, TST-06 FIB, TST-07 smoke)
 - [x] Phase 9 executed
 
 ## Phase Status
@@ -145,6 +146,8 @@ Phase 9: Integration Lab Validation — **Complete** (Plan 01 complete)
 | 2026-03-19 | GetOperationalState queries Loc-RIB via GetLocRib oneshot | Keeps RibManager as single data owner; no shared state needed for management queries |
 | 2026-03-19 | Topology renamed from openrouter-phase7 to openrouter-isp | Stable canonical name for TST-07; not tied to a phase number |
 | 2026-03-19 | management_addr inserted as second line in openrouter.toml | Placed after router_id for logical grouping of daemon-level settings; enables gRPC server binding at [::]:50051 |
+| 2026-03-19 | PASS/FAIL counter in run-tests.sh instead of set -e | Individual test failures must not abort the suite; all assertions run unconditionally |
+| 2026-03-19 | grpcurl tests guarded by command -v in run-tests.sh | gRPC tests skip rather than fail when grpcurl absent; prevents tool availability from blocking CI |
 
 ## Notes
 
@@ -155,7 +158,7 @@ Phase 9: Integration Lab Validation — **Complete** (Plan 01 complete)
 
 ## Last Session
 
-- **Stopped at:** Completed 09-01-PLAN.md
+- **Stopped at:** Completed 09-02-PLAN.md
 - **Timestamp:** 2026-03-19T11:10:00Z
 
 ---

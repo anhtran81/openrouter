@@ -82,9 +82,9 @@
 - [x] **TST-01**: Unit tests cover BGP FSM state transitions exhaustively
 - [x] **TST-02**: Unit tests cover path selection algorithm (all 9 steps)
 - [x] **TST-03**: Unit tests cover UPDATE message parsing including malformed attributes
-- [ ] **TST-04**: Integration tests validate eBGP session with FRR in Containerlab
-- [ ] **TST-05**: Integration tests validate iBGP + route reflector topology
-- [ ] **TST-06**: Integration tests validate end-to-end packet forwarding
+- [x] **TST-04**: Integration tests validate eBGP session with FRR in Containerlab
+- [x] **TST-05**: Integration tests validate iBGP + route reflector topology
+- [x] **TST-06**: Integration tests validate end-to-end packet forwarding
 - [x] **TST-07**: Containerlab topology simulates a small ISP (multiple ASes, eBGP + iBGP)
 
 ## v2 Requirements

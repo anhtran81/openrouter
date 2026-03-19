@@ -188,7 +188,7 @@ Plans:
 **Goal:** Validate OpenRouter in a complete ISP topology against FRR peers — all protocol behaviour verified end-to-end, test suite reproducible.
 **Requirements:** TST-04, TST-05, TST-06, TST-07
 **Depends on:** Phase 8
-**Plans:** 1/2 plans executed
+**Plans:** 2/2 plans complete
 **Key deliverables:**
 - Containerlab topology YAML: multi-AS ISP scenario — two eBGP upstream FRR peers (different ASes), iBGP full mesh or RR topology, customer prefixes, using the addressing scheme from Phase 1
 - Automated test assertions on route tables: FRR's `show bgp summary` and OpenRouter's Loc-RIB compared programmatically (TST-04)
