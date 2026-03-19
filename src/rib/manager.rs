@@ -59,6 +59,26 @@ impl RibManager {
         self
     }
 
+    /// RFC 4456 §8: return effective CLUSTER_ID for this RR.
+    /// Falls back to router_id if cluster_id is not configured.
+    fn effective_cluster_id(&self) -> std::net::Ipv4Addr {
+        match self.config.cluster_id {
+            Some(id) => id,
+            None => {
+                tracing::warn!(
+                    router_id = %self.config.router_id,
+                    "cluster_id not configured — falling back to router_id as cluster_id (not safe with multiple RRs)"
+                );
+                self.config.router_id
+            }
+        }
+    }
+
+    /// Returns true if any configured peer is marked as an RR client.
+    fn is_route_reflector(&self) -> bool {
+        self.config.peers.iter().any(|p| p.rr_client)
+    }
+
     /// Build a FIB snapshot from Loc-RIB: only routes with a next-hop that is
     /// reachable via one of the configured connected_prefixes are included.
     fn build_fib_snapshot(&self) -> std::collections::HashMap<Ipv4Network, std::net::Ipv4Addr> {
@@ -141,15 +161,25 @@ impl RibManager {
             // Build the filtered route list for this peer from Loc-RIB
             let mut peer_routes: Vec<Route> = Vec::new();
             for (_prefix, best_route) in self.loc_rib.all_routes() {
-                // iBGP split horizon: do not readvertise iBGP-learned routes to iBGP peers (RFC 4271 §9.1.3)
-                if !peer_policy.is_ebgp && matches!(best_route.source, RouteSource::Ibgp { .. }) {
-                    continue;
+                // RFC 4456: replace split horizon with should_reflect() for iBGP peers
+                if !peer_policy.is_ebgp {
+                    let target_ip = match peer_addr.ip() {
+                        std::net::IpAddr::V4(ip) => ip,
+                        _ => continue,
+                    };
+                    if !should_reflect(best_route, target_ip, &self.config) {
+                        continue;
+                    }
                 }
                 if let Some(out_route) = policy::apply_outbound(best_route, &peer_policy, &self.policy_db) {
                     let out_route = if peer_policy.is_ebgp {
                         let local_address = self.local_address_for_peer(peer_addr);
                         apply_ebgp_outbound_attrs(out_route, self.config.local_as, local_address)
                     } else {
+                        // RR: add ORIGINATOR_ID and prepend CLUSTER_ID before next-hop-self
+                        let own_cluster_id = self.effective_cluster_id();
+                        let originator_bgp_id = out_route.peer_info.bgp_id;
+                        let out_route = apply_rr_outbound_attrs(out_route, originator_bgp_id, own_cluster_id);
                         let local_address = self.local_address_for_peer(peer_addr);
                         apply_ibgp_outbound_attrs(out_route, local_address)
                     };
@@ -223,6 +253,27 @@ impl RibManager {
             };
             // Normalize LOCAL_PREF before Loc-RIB insertion (RFC 4271 §5.1.5)
             let route = normalize_local_pref(route);
+
+            // RFC 4456 §8 loop prevention (only when acting as RR)
+            if self.is_route_reflector() {
+                let own_bgp_id = self.config.router_id;
+                let own_cluster_id = self.effective_cluster_id();
+                // RR-04: drop if ORIGINATOR_ID == own BGP ID
+                let has_own_orig = route.attributes.iter().any(|a| {
+                    matches!(a, PathAttribute::OriginatorId(id) if *id == own_bgp_id)
+                });
+                if has_own_orig {
+                    continue;
+                }
+                // RR-05: drop if own CLUSTER_ID is in CLUSTER_LIST
+                let cluster_contains_own = route.attributes.iter().any(|a| {
+                    matches!(a, PathAttribute::ClusterList(ids) if ids.contains(&own_cluster_id))
+                });
+                if cluster_contains_own {
+                    continue;
+                }
+            }
+
             self.adj_rib_in.insert(peer, *prefix, route);
             // Re-run decision for this prefix
             let candidates: Vec<Route> = self.adj_rib_in
@@ -387,7 +438,46 @@ fn apply_ebgp_outbound_attrs(mut route: crate::rib::types::Route, local_as: u32,
 
     // Strip LOCAL_PREF — MUST NOT be sent to eBGP peers (RFC 4271 §5.1.5)
     route.attributes.retain(|a| !matches!(a, PathAttribute::LocalPref(_)));
+    // Strip RR attributes (OPTIONAL | non-transitive — MUST NOT cross AS boundary per RFC 4456)
+    route.attributes.retain(|a| !matches!(a, PathAttribute::OriginatorId(_) | PathAttribute::ClusterList(_)));
 
+    route
+}
+
+/// RFC 4456 §8: should this route be reflected to target_peer_addr?
+/// Called only for iBGP target peers.
+fn should_reflect(route: &Route, target_peer_addr: std::net::Ipv4Addr, config: &RouterConfig) -> bool {
+    let target_is_client = config.peers.iter()
+        .any(|p| p.address == target_peer_addr && p.rr_client);
+    match &route.source {
+        RouteSource::Ebgp { .. } => true,
+        RouteSource::Ibgp { peer_addr, .. } => {
+            let source_is_client = config.peers.iter()
+                .any(|p| p.address == *peer_addr && p.rr_client);
+            if source_is_client { true } else { target_is_client }
+        }
+    }
+}
+
+/// Add ORIGINATOR_ID (if absent) and prepend own_cluster_id to CLUSTER_LIST.
+/// Operates on a clone — never mutates Loc-RIB routes.
+fn apply_rr_outbound_attrs(
+    mut route: Route,
+    originator_bgp_id: std::net::Ipv4Addr,
+    own_cluster_id: std::net::Ipv4Addr,
+) -> Route {
+    // Add ORIGINATOR_ID only if not already present (RFC 4456 §8: first RR sets it)
+    if !route.attributes.iter().any(|a| matches!(a, PathAttribute::OriginatorId(_))) {
+        route.attributes.push(PathAttribute::OriginatorId(originator_bgp_id));
+    }
+    // Prepend own CLUSTER_ID to CLUSTER_LIST
+    if let Some(PathAttribute::ClusterList(ref mut ids)) =
+        route.attributes.iter_mut().find(|a| matches!(a, PathAttribute::ClusterList(_)))
+    {
+        ids.insert(0, own_cluster_id);
+    } else {
+        route.attributes.push(PathAttribute::ClusterList(vec![own_cluster_id]));
+    }
     route
 }
 
@@ -1834,5 +1924,242 @@ mod tests {
         let has_lp = routes_b[0].attributes.iter().any(|a| matches!(a, PathAttribute::LocalPref(_)));
         assert!(has_lp, "iBGP outbound route must include LocalPref attribute (IBG-04)");
         drop(tx);
+    }
+
+    // ── RFC 4456 Route Reflector tests ───────────────────────────────────────
+
+    /// Config with router_id=10.0.0.1, cluster_id=10.0.0.100
+    /// peer_a (10.0.0.1) = iBGP RR client
+    /// peer_b (10.0.0.2) = iBGP non-client
+    fn config_with_rr_client() -> RouterConfig {
+        RouterConfig {
+            router_id: "10.0.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(), // peer_a → iBGP RR client
+                    remote_as: 65000,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: None,
+                    local_address: None,
+                    rr_client: true,
+                },
+                PeerConfig {
+                    address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP non-client
+                    remote_as: 65000,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: None,
+                    local_address: None,
+                    rr_client: false,
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![],
+            connected_prefixes: vec![],
+            cluster_id: Some("10.0.0.100".parse().unwrap()),
+        }
+    }
+
+    // ── RR loop prevention tests (RR-04, RR-05) ──────────────────────────────
+
+    #[test]
+    fn loop_prevention_originator_id_drops_own_bgp_id() {
+        // Route with ORIGINATOR_ID == router_id must be dropped before adj_rib_in insertion
+        let (tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, config_with_rr_client());
+        let prefix = prefix_10_24();
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            // ORIGINATOR_ID = router_id (10.0.0.1) → must be dropped (RR-04)
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::OriginatorId("10.0.0.1".parse().unwrap()),
+            ],
+            nlri: vec![prefix],
+        };
+        mgr.handle_update(
+            peer_a(),
+            update,
+            make_peer_info(peer_a()),
+            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::new(10, 0, 0, 1) },
+        );
+        let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
+        assert!(routes.is_empty(), "RR-04: route with own ORIGINATOR_ID must be dropped");
+        assert!(mgr.loc_rib.best_for_prefix(&prefix).is_none(), "loc_rib must be empty");
+        drop(tx);
+    }
+
+    #[test]
+    fn loop_prevention_cluster_list_drops_own_cluster_id() {
+        // Route with own cluster_id in CLUSTER_LIST must be dropped before adj_rib_in insertion
+        let (tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, config_with_rr_client());
+        let prefix = prefix_10_24();
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            // CLUSTER_LIST contains 10.0.0.100 (own cluster_id) → must be dropped (RR-05)
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::ClusterList(vec!["10.0.0.100".parse().unwrap()]),
+            ],
+            nlri: vec![prefix],
+        };
+        mgr.handle_update(
+            peer_a(),
+            update,
+            make_peer_info(peer_a()),
+            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::new(10, 0, 0, 1) },
+        );
+        let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
+        assert!(routes.is_empty(), "RR-05: route with own cluster_id in CLUSTER_LIST must be dropped");
+        drop(tx);
+    }
+
+    // ── should_reflect() tests (RR-06 three-case matrix) ────────────────────
+
+    #[test]
+    fn reflection_ebgp_source_always_reflected() {
+        // eBGP-sourced route must always be reflected to iBGP peers
+        let config = config_with_rr_client();
+        let target_ip: std::net::Ipv4Addr = "10.0.0.2".parse().unwrap(); // non-client
+        let route = Route {
+            prefix: prefix_10_24(),
+            attributes: vec![],
+            source: RouteSource::Ebgp { remote_as: 65001 },
+            peer_info: make_peer_info(peer_a()),
+            received_at: std::time::Instant::now(),
+        };
+        assert!(should_reflect(&route, target_ip, &config),
+            "eBGP-sourced route must be reflected to non-client");
+    }
+
+    #[test]
+    fn reflection_client_source_reflected_to_nonclient() {
+        // Route from client must be reflected to non-clients (RR-06)
+        let config = config_with_rr_client();
+        let target_ip: std::net::Ipv4Addr = "10.0.0.2".parse().unwrap(); // non-client
+        let route = Route {
+            prefix: prefix_10_24(),
+            attributes: vec![],
+            // Source = peer_a (10.0.0.1) which is a client
+            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::new(10, 0, 0, 1) },
+            peer_info: make_peer_info(peer_a()),
+            received_at: std::time::Instant::now(),
+        };
+        assert!(should_reflect(&route, target_ip, &config),
+            "client-sourced route must be reflected to non-client");
+    }
+
+    #[test]
+    fn reflection_nonclient_source_only_to_clients() {
+        // Route from non-client must ONLY be reflected to clients
+        let config = config_with_rr_client();
+        let client_ip: std::net::Ipv4Addr = "10.0.0.1".parse().unwrap(); // client
+        let nonclient_ip: std::net::Ipv4Addr = "10.0.0.2".parse().unwrap(); // non-client
+        let route = Route {
+            prefix: prefix_10_24(),
+            attributes: vec![],
+            // Source = peer_b (10.0.0.2) which is a non-client
+            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::new(10, 0, 0, 2) },
+            peer_info: make_peer_info(peer_b()),
+            received_at: std::time::Instant::now(),
+        };
+        assert!(should_reflect(&route, client_ip, &config),
+            "non-client-sourced route must be reflected to client");
+        assert!(!should_reflect(&route, nonclient_ip, &config),
+            "non-client-sourced route must NOT be reflected to non-client");
+    }
+
+    // ── apply_rr_outbound_attrs tests ────────────────────────────────────────
+
+    fn make_rr_test_route(attrs: Vec<PathAttribute>) -> Route {
+        Route {
+            prefix: prefix_10_24(),
+            attributes: attrs,
+            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            peer_info: make_peer_info(peer_a()),
+            received_at: std::time::Instant::now(),
+        }
+    }
+
+    #[test]
+    fn rr_outbound_adds_originator_id_when_absent() {
+        let route = make_rr_test_route(vec![PathAttribute::Origin(Origin::Igp)]);
+        let bgp_id: Ipv4Addr = "10.0.0.5".parse().unwrap();
+        let cluster_id: Ipv4Addr = "10.0.0.100".parse().unwrap();
+        let result = apply_rr_outbound_attrs(route, bgp_id, cluster_id);
+        assert!(result.attributes.iter().any(|a| matches!(a,
+            PathAttribute::OriginatorId(id) if *id == bgp_id
+        )), "ORIGINATOR_ID must be added when absent");
+    }
+
+    #[test]
+    fn rr_outbound_does_not_overwrite_existing_originator_id() {
+        let existing_id: Ipv4Addr = "10.0.0.99".parse().unwrap();
+        let route = make_rr_test_route(vec![PathAttribute::OriginatorId(existing_id)]);
+        let bgp_id: Ipv4Addr = "10.0.0.5".parse().unwrap();
+        let cluster_id: Ipv4Addr = "10.0.0.100".parse().unwrap();
+        let result = apply_rr_outbound_attrs(route, bgp_id, cluster_id);
+        // Must still be the original ID, not overwritten
+        let orig_ids: Vec<_> = result.attributes.iter().filter_map(|a| {
+            if let PathAttribute::OriginatorId(id) = a { Some(*id) } else { None }
+        }).collect();
+        assert_eq!(orig_ids, vec![existing_id], "ORIGINATOR_ID must not be overwritten");
+    }
+
+    #[test]
+    fn rr_outbound_prepends_cluster_id_to_existing_list() {
+        let existing_cluster: Ipv4Addr = "10.0.0.50".parse().unwrap();
+        let route = make_rr_test_route(vec![PathAttribute::ClusterList(vec![existing_cluster])]);
+        let bgp_id: Ipv4Addr = "10.0.0.5".parse().unwrap();
+        let own_cluster: Ipv4Addr = "10.0.0.100".parse().unwrap();
+        let result = apply_rr_outbound_attrs(route, bgp_id, own_cluster);
+        if let Some(PathAttribute::ClusterList(ids)) = result.attributes.iter().find(|a| matches!(a, PathAttribute::ClusterList(_))) {
+            assert_eq!(ids[0], own_cluster, "own cluster_id must be prepended");
+            assert_eq!(ids[1], existing_cluster, "existing entry must follow");
+        } else {
+            panic!("ClusterList must be present");
+        }
+    }
+
+    #[test]
+    fn rr_outbound_creates_cluster_list_when_absent() {
+        let route = make_rr_test_route(vec![PathAttribute::Origin(Origin::Igp)]);
+        let bgp_id: Ipv4Addr = "10.0.0.5".parse().unwrap();
+        let own_cluster: Ipv4Addr = "10.0.0.100".parse().unwrap();
+        let result = apply_rr_outbound_attrs(route, bgp_id, own_cluster);
+        let has_cluster_list = result.attributes.iter().any(|a| matches!(a,
+            PathAttribute::ClusterList(ids) if ids == &vec![own_cluster]
+        ));
+        assert!(has_cluster_list, "ClusterList must be created when absent");
+    }
+
+    // ── eBGP strip tests ─────────────────────────────────────────────────────
+
+    #[test]
+    fn apply_ebgp_outbound_attrs_strips_originator_id() {
+        let route = make_minimal_route(vec![
+            PathAttribute::OriginatorId("10.0.0.5".parse().unwrap()),
+            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+        ]);
+        let local_addr: std::net::Ipv4Addr = "10.0.0.2".parse().unwrap();
+        let result = apply_ebgp_outbound_attrs(route, 65000, local_addr);
+        let has_orig = result.attributes.iter().any(|a| matches!(a, PathAttribute::OriginatorId(_)));
+        assert!(!has_orig, "ORIGINATOR_ID must be stripped from eBGP outbound");
+    }
+
+    #[test]
+    fn apply_ebgp_outbound_attrs_strips_cluster_list() {
+        let route = make_minimal_route(vec![
+            PathAttribute::ClusterList(vec!["10.0.0.1".parse().unwrap()]),
+            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+        ]);
+        let local_addr: std::net::Ipv4Addr = "10.0.0.2".parse().unwrap();
+        let result = apply_ebgp_outbound_attrs(route, 65000, local_addr);
+        let has_cl = result.attributes.iter().any(|a| matches!(a, PathAttribute::ClusterList(_)));
+        assert!(!has_cl, "CLUSTER_LIST must be stripped from eBGP outbound");
     }
 }
