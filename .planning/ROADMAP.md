@@ -87,7 +87,12 @@ Plans:
 **Goal:** Install best-path routes into the Linux kernel FIB via Netlink so packets are actually forwarded — turning a BGP speaker into a router.
 **Requirements:** FWD-01, FWD-02, FWD-03, FWD-04, FWD-05
 **Depends on:** Phase 3
-**Plans:** ~2 plans
+**Plans:** 3 plans
+
+Plans:
+- [ ] 04-01-PLAN.md — FibSink trait + FibSyncTask reconcile actor with unit tests
+- [ ] 04-02-PLAN.md — NetlinkFib (rtnetlink 0.20) + RibManager FIB wiring + next-hop reachability filter
+- [ ] 04-03-PLAN.md — Router wiring + Containerlab end-to-end forwarding validation
 **Key deliverables:**
 - `fib/` module with `FibInterface` trait — `MockFib` for tests, `NetlinkFib` for production
 - FIB Sync Task as Tokio actor: owns `rtnetlink::Handle`, maintains "last-pushed" snapshot, issues only necessary `RTM_NEWROUTE`/`RTM_DELROUTE` diffs — idempotent and recoverable
