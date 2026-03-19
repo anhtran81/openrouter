@@ -1,0 +1,228 @@
+use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Instant;
+use ipnetwork::Ipv4Network;
+use crate::bgp::attributes::{PathAttribute, AsPath, AsPathSegment, Origin};
+
+/// Whether this route was received via eBGP or iBGP.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouteSource {
+    Ebgp { remote_as: u32 },
+    Ibgp { remote_as: u32 },
+}
+
+impl RouteSource {
+    pub fn is_ebgp(&self) -> bool {
+        matches!(self, RouteSource::Ebgp { .. })
+    }
+}
+
+/// Information about the peer that advertised a route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerInfo {
+    pub peer_addr: SocketAddr,
+    pub bgp_id: Ipv4Addr,
+    pub remote_as: u32,
+}
+
+/// A BGP route stored in one of the RIB tables.
+#[derive(Debug, Clone)]
+pub struct Route {
+    pub prefix: Ipv4Network,
+    pub attributes: Vec<PathAttribute>,
+    pub source: RouteSource,
+    pub peer_info: PeerInfo,
+    pub received_at: Instant,
+}
+
+impl Route {
+    /// Returns the LOCAL_PREF value for this route.
+    /// - For eBGP routes: always returns 100 (LOCAL_PREF is not meaningful for eBGP).
+    /// - For iBGP routes: returns the LOCAL_PREF attribute value, defaulting to 100 if absent.
+    pub fn local_pref(&self) -> u32 {
+        if self.source.is_ebgp() {
+            return 100;
+        }
+        // iBGP: use LOCAL_PREF attribute if present
+        for attr in &self.attributes {
+            if let PathAttribute::LocalPref(lp) = attr {
+                return *lp;
+            }
+        }
+        100
+    }
+
+    /// Returns the MED (MULTI_EXIT_DISC) attribute value if present.
+    pub fn med(&self) -> Option<u32> {
+        for attr in &self.attributes {
+            if let PathAttribute::Med(med) = attr {
+                return Some(*med);
+            }
+        }
+        None
+    }
+
+    /// Returns the NEXT_HOP attribute value if present.
+    pub fn next_hop(&self) -> Option<Ipv4Addr> {
+        for attr in &self.attributes {
+            if let PathAttribute::NextHop(nh) = attr {
+                return Some(*nh);
+            }
+        }
+        None
+    }
+
+    /// Returns the ORIGIN attribute value if present.
+    pub fn origin(&self) -> Option<Origin> {
+        for attr in &self.attributes {
+            if let PathAttribute::Origin(o) = attr {
+                return Some(*o);
+            }
+        }
+        None
+    }
+
+    /// Borrows the AS_PATH attribute if present.
+    pub fn as_path(&self) -> Option<&AsPath> {
+        for attr in &self.attributes {
+            if let PathAttribute::AsPath(path) = attr {
+                return Some(path);
+            }
+        }
+        None
+    }
+
+    /// Returns the first ASN from the first AS_SEQUENCE segment in the AS_PATH.
+    /// Returns None if AS_PATH is absent or begins with AS_SET.
+    pub fn neighboring_as(&self) -> Option<u32> {
+        let path = self.as_path()?;
+        for segment in &path.0 {
+            match segment {
+                AsPathSegment::Sequence(asns) => {
+                    return asns.first().copied();
+                }
+                AsPathSegment::Set(_) => {
+                    // Starts with a SET — cannot determine neighboring AS
+                    return None;
+                }
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::str::FromStr;
+    use crate::bgp::attributes::{AsPathSegment, AsPath, Origin};
+
+    fn make_peer_info() -> PeerInfo {
+        PeerInfo {
+            peer_addr: SocketAddr::from_str("10.0.0.1:179").unwrap(),
+            bgp_id: Ipv4Addr::new(10, 0, 0, 1),
+            remote_as: 65001,
+        }
+    }
+
+    fn make_prefix() -> Ipv4Network {
+        Ipv4Network::new(Ipv4Addr::new(192, 168, 0, 0), 24).unwrap()
+    }
+
+    fn make_ebgp_route(attrs: Vec<PathAttribute>) -> Route {
+        Route {
+            prefix: make_prefix(),
+            attributes: attrs,
+            source: RouteSource::Ebgp { remote_as: 65001 },
+            peer_info: make_peer_info(),
+            received_at: Instant::now(),
+        }
+    }
+
+    fn make_ibgp_route(attrs: Vec<PathAttribute>) -> Route {
+        Route {
+            prefix: make_prefix(),
+            attributes: attrs,
+            source: RouteSource::Ibgp { remote_as: 65000 },
+            peer_info: make_peer_info(),
+            received_at: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn local_pref_ebgp_ignores_attribute() {
+        // eBGP route with LOCAL_PREF 200 should still return 100
+        let route = make_ebgp_route(vec![PathAttribute::LocalPref(200)]);
+        assert_eq!(route.local_pref(), 100);
+    }
+
+    #[test]
+    fn local_pref_ibgp_uses_attribute() {
+        // iBGP route with LOCAL_PREF 200 should return 200
+        let route = make_ibgp_route(vec![PathAttribute::LocalPref(200)]);
+        assert_eq!(route.local_pref(), 200);
+    }
+
+    #[test]
+    fn local_pref_ibgp_defaults_to_100_when_absent() {
+        let route = make_ibgp_route(vec![]);
+        assert_eq!(route.local_pref(), 100);
+    }
+
+    #[test]
+    fn neighboring_as_returns_first_sequence_entry() {
+        let route = make_ebgp_route(vec![
+            PathAttribute::AsPath(AsPath(vec![
+                AsPathSegment::Sequence(vec![65001, 65002]),
+            ])),
+        ]);
+        assert_eq!(route.neighboring_as(), Some(65001));
+    }
+
+    #[test]
+    fn neighboring_as_none_when_starts_with_set() {
+        let route = make_ebgp_route(vec![
+            PathAttribute::AsPath(AsPath(vec![
+                AsPathSegment::Set(vec![65001, 65002]),
+            ])),
+        ]);
+        assert_eq!(route.neighboring_as(), None);
+    }
+
+    #[test]
+    fn neighboring_as_none_when_no_as_path() {
+        let route = make_ebgp_route(vec![]);
+        assert_eq!(route.neighboring_as(), None);
+    }
+
+    #[test]
+    fn route_source_is_ebgp() {
+        assert!(RouteSource::Ebgp { remote_as: 65001 }.is_ebgp());
+        assert!(!RouteSource::Ibgp { remote_as: 65000 }.is_ebgp());
+    }
+
+    #[test]
+    fn med_returns_attribute_value() {
+        let route = make_ebgp_route(vec![PathAttribute::Med(150)]);
+        assert_eq!(route.med(), Some(150));
+    }
+
+    #[test]
+    fn med_returns_none_when_absent() {
+        let route = make_ebgp_route(vec![]);
+        assert_eq!(route.med(), None);
+    }
+
+    #[test]
+    fn next_hop_returns_attribute_value() {
+        let nh = Ipv4Addr::new(10, 0, 0, 1);
+        let route = make_ebgp_route(vec![PathAttribute::NextHop(nh)]);
+        assert_eq!(route.next_hop(), Some(nh));
+    }
+
+    #[test]
+    fn origin_returns_attribute_value() {
+        let route = make_ebgp_route(vec![PathAttribute::Origin(Origin::Igp)]);
+        assert_eq!(route.origin(), Some(Origin::Igp));
+    }
+}
