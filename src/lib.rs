@@ -1,4 +1,5 @@
 pub mod bgp;
+pub mod fib;
 pub mod config;
 pub mod decision;
 pub mod policy;
