@@ -1,7 +1,7 @@
 use crate::config::types::RouterConfig;
 use crate::peer_manager::PeerManager;
 use crate::rib::manager::{RibCommand, RibManager};
-use crate::session::{PeerCommand, PeerEvent};
+use crate::session::PeerEvent;
 use tokio::sync::mpsc;
 
 pub struct Router {
@@ -46,19 +46,8 @@ impl Router {
             match event {
                 PeerEvent::SessionEstablished { peer_addr, .. } => {
                     tracing::info!(?peer_addr, "session established (Router coordinator)");
-                    // Create a dummy sender for PeerCommand (RibManager uses it to push updates).
-                    // The real PeerCommand sender lives in PeerManager; here we send a channel
-                    // so RibManager can call peer_senders.insert().
-                    // NOTE: PeerManager holds the actual cmd_tx. We give RibManager a loopback
-                    // channel here — RibManager uses it only for route advertisements. A proper
-                    // wiring would require PeerManager to share its cmd_tx. This is acceptable
-                    // for Phase 4 where we validate FIB installation; outbound UPDATE sending
-                    // (AdjRibOut → peer) is Phase 5+.
-                    let (dummy_tx, _dummy_rx) = mpsc::channel::<PeerCommand>(1);
-                    let _ = rib_tx.try_send(RibCommand::PeerUp {
-                        peer: peer_addr,
-                        sender: dummy_tx,
-                    });
+                    // PeerUp with real cmd_tx is sent by PeerManager.handle_peer_event;
+                    // Router coordinator only observes the event here.
                 }
                 PeerEvent::SessionDown { peer_addr, reason } => {
                     tracing::info!(?peer_addr, ?reason, "session down (Router coordinator)");

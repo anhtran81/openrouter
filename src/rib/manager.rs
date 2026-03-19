@@ -100,6 +100,9 @@ impl RibManager {
                 }
                 RibCommand::PeerUp { peer, sender } => {
                     self.peer_senders.insert(peer, sender);
+                    // Immediately send current Loc-RIB content to the newly connected peer
+                    self.populate_adj_rib_out();
+                    self.send_outbound_updates();
                 }
             }
         }
@@ -226,6 +229,8 @@ impl RibManager {
         }
         // Rebuild Adj-RIB-Out from updated Loc-RIB
         self.populate_adj_rib_out();
+        // Dispatch outbound UPDATEs to all peer session tasks
+        self.send_outbound_updates();
         // Sync FIB with updated Loc-RIB
         self.trigger_fib_sync();
     }
@@ -253,8 +258,33 @@ impl RibManager {
         }
         // Rebuild Adj-RIB-Out for remaining connected peers
         self.populate_adj_rib_out();
+        // Dispatch outbound UPDATEs to all peer session tasks
+        self.send_outbound_updates();
         // Sync FIB with updated Loc-RIB
         self.trigger_fib_sync();
+    }
+
+    /// Encode Adj-RIB-Out routes and dispatch PeerCommand::SendUpdate to each peer's session task.
+    /// Called after every Loc-RIB change (handle_update, handle_peer_down) and on PeerUp.
+    /// Uses try_send — if channel is full, update coalesces on the next Loc-RIB change.
+    fn send_outbound_updates(&self) {
+        for (peer_addr, sender) in &self.peer_senders {
+            let routes = match self.adj_rib_out.get_routes(*peer_addr) {
+                Some(r) => r,
+                None => continue,
+            };
+            if routes.is_empty() {
+                continue;
+            }
+            let route_pairs: Vec<(Ipv4Network, &Route)> = routes.iter()
+                .map(|r| (r.prefix, r))
+                .collect();
+            let update_bufs = pack_updates(&route_pairs);
+            for buf in update_bufs {
+                let msg = crate::bgp::messages::BgpMessage::Update(buf);
+                let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(msg));
+            }
+        }
     }
 }
 
@@ -1225,5 +1255,116 @@ mod tests {
             "Med must be unchanged");
         assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::Community(c) if c == &vec![0xFFFF_FF01u32])),
             "Community must be unchanged");
+    }
+
+    // ── send_outbound_updates tests ──────────────────────────────────────────
+
+    /// Build a RibManager with config_for_outbound_tests() and pre-insert peer_b as eBGP sender.
+    fn make_rib_for_outbound() -> (RibManager, mpsc::Sender<RibCommand>) {
+        let (tx, rx) = mpsc::channel(16);
+        (RibManager::new(rx, config_for_outbound_tests()), tx)
+    }
+
+    #[test]
+    fn send_outbound_updates_sends_to_all_connected_peers() {
+        let (mut mgr, _tx) = make_rib_for_outbound();
+
+        let (peer_b_tx, mut peer_b_rx) = mpsc::channel::<crate::session::PeerCommand>(16);
+        let (peer_a_tx, mut peer_a_rx) = mpsc::channel::<crate::session::PeerCommand>(16);
+        mgr.peer_senders.insert(peer_a(), peer_a_tx);
+        mgr.peer_senders.insert(peer_b(), peer_b_tx);
+
+        // Pre-populate adj_rib_out for both peers with one route each
+        let route_a = make_minimal_route(vec![
+            PathAttribute::Origin(Origin::Igp),
+            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+        ]);
+        let route_b = make_minimal_route(vec![
+            PathAttribute::Origin(Origin::Igp),
+            PathAttribute::NextHop("10.0.0.2".parse().unwrap()),
+        ]);
+        mgr.adj_rib_out.set_routes(peer_a(), vec![route_a]);
+        mgr.adj_rib_out.set_routes(peer_b(), vec![route_b]);
+
+        mgr.send_outbound_updates();
+
+        use crate::session::PeerCommand;
+        assert!(
+            matches!(peer_a_rx.try_recv(), Ok(PeerCommand::SendUpdate(_))),
+            "peer_a must receive SendUpdate"
+        );
+        assert!(
+            matches!(peer_b_rx.try_recv(), Ok(PeerCommand::SendUpdate(_))),
+            "peer_b must receive SendUpdate"
+        );
+    }
+
+    #[test]
+    fn send_outbound_updates_skips_peers_with_empty_adj_rib_out() {
+        let (mut mgr, _tx) = make_rib_for_outbound();
+
+        let (peer_b_tx, mut peer_b_rx) = mpsc::channel::<crate::session::PeerCommand>(16);
+        mgr.peer_senders.insert(peer_b(), peer_b_tx);
+        // No routes in adj_rib_out for peer_b
+
+        mgr.send_outbound_updates();
+
+        use crate::session::PeerCommand;
+        use tokio::sync::mpsc::error::TryRecvError;
+        assert!(
+            matches!(peer_b_rx.try_recv(), Err(TryRecvError::Empty)),
+            "peer_b with empty adj_rib_out must receive nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn peer_up_triggers_outbound_send_to_new_peer() {
+        // Pre-populate Loc-RIB by inserting an iBGP route (bypasses RFC 8212)
+        let (rib_tx, rib_rx) = mpsc::channel::<RibCommand>(16);
+        let mut mgr = RibManager::new(rib_rx, config_for_outbound_tests());
+
+        // Insert a route via iBGP peer_a (passes inbound policy)
+        insert_ibgp_route_via_handle_update(&mut mgr, prefix_10_24());
+
+        // Now register a new eBGP peer (peer_b) via RibCommand::PeerUp
+        let (peer_b_tx, mut peer_b_rx) = mpsc::channel::<crate::session::PeerCommand>(16);
+        rib_tx.send(RibCommand::PeerUp { peer: peer_b(), sender: peer_b_tx }).await.unwrap();
+
+        // Drive the RibManager run() for one iteration
+        // We use a task here since run() owns the channel
+        let handle = tokio::spawn(mgr.run());
+
+        // Give the runtime a moment to process the PeerUp command
+        tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
+        drop(rib_tx); // Close the command channel so run() exits
+        let _ = handle.await;
+
+        // peer_b should have received at least one SendUpdate (the current Loc-RIB)
+        use crate::session::PeerCommand;
+        assert!(
+            matches!(peer_b_rx.try_recv(), Ok(PeerCommand::SendUpdate(_))),
+            "newly connected eBGP peer must receive outbound UPDATEs immediately on PeerUp"
+        );
+    }
+
+    #[test]
+    fn peer_up_triggers_populate_and_send() {
+        // Directly test that inserting into peer_senders + calling populate + send works
+        let (mut mgr, _tx) = make_rib_for_outbound();
+
+        // Pre-insert a route via iBGP
+        insert_ibgp_route_via_handle_update(&mut mgr, prefix_10_24());
+
+        // Simulate PeerUp by inserting peer_b's sender, then calling the populate/send methods
+        let (peer_b_tx, mut peer_b_rx) = mpsc::channel::<crate::session::PeerCommand>(16);
+        mgr.peer_senders.insert(peer_b(), peer_b_tx);
+        mgr.populate_adj_rib_out();
+        mgr.send_outbound_updates();
+
+        use crate::session::PeerCommand;
+        assert!(
+            matches!(peer_b_rx.try_recv(), Ok(PeerCommand::SendUpdate(_))),
+            "peer_b must receive SendUpdate after populate + send"
+        );
     }
 }

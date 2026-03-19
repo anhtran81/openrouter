@@ -30,6 +30,7 @@ pub enum PeerEvent {
         peer_addr: SocketAddr,
         negotiated_hold_time: Duration,
         peer_open: OpenMessage,
+        cmd_tx: tokio::sync::mpsc::Sender<PeerCommand>, // real sender for this session
     },
     SessionDown {
         peer_addr: SocketAddr,
@@ -71,6 +72,7 @@ async fn execute_actions(
     send_hold_timer: &mut Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
     connect_retry_timer: &mut Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
     peer_tx: &tokio::sync::mpsc::Sender<PeerEvent>,
+    cmd_tx: &tokio::sync::mpsc::Sender<PeerCommand>,
     peer_addr: &Ipv4Addr,
     negotiated_hold_time: Duration,
     session_state: &mut SessionState,
@@ -156,6 +158,7 @@ async fn execute_actions(
                         peer_addr: sock_addr,
                         negotiated_hold_time: hold,
                         peer_open,
+                        cmd_tx: cmd_tx.clone(),
                     })
                     .await
                     .ok();
@@ -229,6 +232,7 @@ pub async fn peer_session_task(
     stream: TcpStream,
     is_outgoing: bool,
     peer_tx: tokio::sync::mpsc::Sender<PeerEvent>,
+    cmd_tx: tokio::sync::mpsc::Sender<PeerCommand>,
     mut cmd_rx: tokio::sync::mpsc::Receiver<PeerCommand>,
     rib_tx: Option<tokio::sync::mpsc::Sender<RibCommand>>,
 ) {
@@ -265,6 +269,7 @@ pub async fn peer_session_task(
         &mut send_hold_timer,
         &mut connect_retry_timer,
         &peer_tx,
+        &cmd_tx,
         &config.address,
         negotiated,
         &mut session_state,
@@ -315,7 +320,7 @@ pub async fn peer_session_task(
                                     let neg = fsm.negotiated_hold_time;
                                     if execute_actions(actions, &mut framed, &mut hold_timer,
                                         &mut keepalive_timer, &mut send_hold_timer,
-                                        &mut connect_retry_timer, &peer_tx, &config.address, neg,
+                                        &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg,
                                         &mut session_state)
                                         .await
                                         .is_err()
@@ -328,7 +333,7 @@ pub async fn peer_session_task(
                                     let actions = fsm.handle(Event::UpdateMsgError(notif));
                                     execute_actions(actions, &mut framed, &mut hold_timer,
                                         &mut keepalive_timer, &mut send_hold_timer,
-                                        &mut connect_retry_timer, &peer_tx, &config.address, neg_hold,
+                                        &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg_hold,
                                         &mut session_state)
                                         .await
                                         .ok();
@@ -340,7 +345,7 @@ pub async fn peer_session_task(
                                     let neg = fsm.negotiated_hold_time;
                                     if execute_actions(actions, &mut framed, &mut hold_timer,
                                         &mut keepalive_timer, &mut send_hold_timer,
-                                        &mut connect_retry_timer, &peer_tx, &config.address, neg,
+                                        &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg,
                                         &mut session_state)
                                         .await
                                         .is_err()
@@ -354,7 +359,7 @@ pub async fn peer_session_task(
                                     let neg = fsm.negotiated_hold_time;
                                     if execute_actions(actions, &mut framed, &mut hold_timer,
                                         &mut keepalive_timer, &mut send_hold_timer,
-                                        &mut connect_retry_timer, &peer_tx, &config.address, neg,
+                                        &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg,
                                         &mut session_state)
                                         .await
                                         .is_err()
@@ -369,7 +374,7 @@ pub async fn peer_session_task(
                             let neg = fsm.negotiated_hold_time;
                             if execute_actions(actions, &mut framed, &mut hold_timer,
                                 &mut keepalive_timer, &mut send_hold_timer,
-                                &mut connect_retry_timer, &peer_tx, &config.address, neg,
+                                &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg,
                                 &mut session_state)
                                 .await
                                 .is_err()
@@ -383,7 +388,7 @@ pub async fn peer_session_task(
                         let actions = fsm.handle(Event::BgpHeaderError(notif));
                         execute_actions(actions, &mut framed, &mut hold_timer,
                             &mut keepalive_timer, &mut send_hold_timer,
-                            &mut connect_retry_timer, &peer_tx, &config.address, neg_hold,
+                            &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg_hold,
                             &mut session_state)
                             .await
                             .ok();
@@ -404,7 +409,7 @@ pub async fn peer_session_task(
                 let actions = fsm.handle(Event::HoldTimerExpired);
                 execute_actions(actions, &mut framed, &mut hold_timer,
                     &mut keepalive_timer, &mut send_hold_timer,
-                    &mut connect_retry_timer, &peer_tx, &config.address, neg_hold,
+                    &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg_hold,
                     &mut session_state)
                     .await
                     .ok();
@@ -423,7 +428,7 @@ pub async fn peer_session_task(
                 let actions = fsm.handle(Event::KeepaliveTimerExpired);
                 execute_actions(actions, &mut framed, &mut hold_timer,
                     &mut keepalive_timer, &mut send_hold_timer,
-                    &mut connect_retry_timer, &peer_tx, &config.address, neg_hold,
+                    &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg_hold,
                     &mut session_state)
                     .await
                     .ok();
@@ -440,7 +445,7 @@ pub async fn peer_session_task(
                 let actions = fsm.handle(Event::SendHoldTimerExpired);
                 execute_actions(actions, &mut framed, &mut hold_timer,
                     &mut keepalive_timer, &mut send_hold_timer,
-                    &mut connect_retry_timer, &peer_tx, &config.address, neg_hold,
+                    &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg_hold,
                     &mut session_state)
                     .await
                     .ok();
@@ -458,7 +463,7 @@ pub async fn peer_session_task(
                 let actions = fsm.handle(Event::ConnectRetryTimerExpired);
                 execute_actions(actions, &mut framed, &mut hold_timer,
                     &mut keepalive_timer, &mut send_hold_timer,
-                    &mut connect_retry_timer, &peer_tx, &config.address, neg_hold,
+                    &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg_hold,
                     &mut session_state)
                     .await
                     .ok();
@@ -473,7 +478,7 @@ pub async fn peer_session_task(
                         let actions = fsm.handle(Event::ManualStop);
                         execute_actions(actions, &mut framed, &mut hold_timer,
                             &mut keepalive_timer, &mut send_hold_timer,
-                            &mut connect_retry_timer, &peer_tx, &config.address, neg_hold,
+                            &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg_hold,
                             &mut session_state)
                             .await
                             .ok();

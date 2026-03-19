@@ -61,7 +61,8 @@ struct SessionHandle {
 
 pub struct PeerManager {
     router_config: RouterConfig,
-    peer_tx: mpsc::Sender<PeerEvent>,
+    peer_tx: mpsc::Sender<PeerEvent>,   // Router coordinator's event channel
+    pm_event_tx: Option<mpsc::Sender<PeerEvent>>, // PeerManager's own event channel (set in run())
     sessions: HashMap<Ipv4Addr, SessionHandle>,
     rib_tx: Option<mpsc::Sender<RibCommand>>,
 }
@@ -71,6 +72,7 @@ impl PeerManager {
         Self {
             router_config,
             peer_tx,
+            pm_event_tx: None, // initialized in run() before spawning session tasks
             sessions: HashMap::new(),
             rib_tx: None,
         }
@@ -84,6 +86,11 @@ impl PeerManager {
 
     /// Spawn one outgoing peer task per configured peer and start listening on port 179.
     pub async fn run(mut self) {
+        // Create PeerManager's own event channel. Session tasks send events here;
+        // PeerManager processes them (PeerUp wiring) and forwards to Router's peer_tx.
+        let (pm_event_tx, mut pm_event_rx) = mpsc::channel::<PeerEvent>(64);
+        self.pm_event_tx = Some(pm_event_tx);
+
         // Spawn outgoing peer tasks for all configured peers
         for peer_config in self.router_config.peers.clone() {
             self.spawn_peer(peer_config, None, true).await;
@@ -101,8 +108,6 @@ impl PeerManager {
             }
         };
         tracing::info!("PeerManager listening on port 179");
-
-        let (_internal_tx, mut internal_rx) = mpsc::channel::<PeerEvent>(64);
 
         loop {
             tokio::select! {
@@ -135,7 +140,7 @@ impl PeerManager {
                         }
                     }
                 }
-                Some(event) = internal_rx.recv() => {
+                Some(event) = pm_event_rx.recv() => {
                     self.handle_peer_event(event).await;
                 }
             }
@@ -150,7 +155,10 @@ impl PeerManager {
     ) {
         let (cmd_tx, cmd_rx) = mpsc::channel(16);
         let router_config = self.router_config.clone();
-        let peer_tx = self.peer_tx.clone();
+        // Session tasks send events to PeerManager's own channel (pm_event_tx), not directly to Router.
+        // PeerManager processes them (PeerUp wiring) and forwards to Router's peer_tx.
+        let pm_event_tx = self.pm_event_tx.clone()
+            .expect("pm_event_tx must be set before spawn_peer is called");
         let peer_addr = config.address;
 
         let rib_tx = self.rib_tx.clone();
@@ -162,13 +170,15 @@ impl PeerManager {
                 router_config,
                 s,
                 is_outgoing,
-                peer_tx,
+                pm_event_tx,
+                cmd_tx.clone(),
                 cmd_rx,
                 rib_tx,
             ));
         } else {
             // Outgoing connection — connect with retry loop
             let addr: SocketAddr = SocketAddr::new(peer_addr.into(), 179);
+            let cmd_tx_clone = cmd_tx.clone();
             tokio::spawn(async move {
                 loop {
                     match tokio::net::TcpStream::connect(addr).await {
@@ -178,7 +188,8 @@ impl PeerManager {
                                 router_config.clone(),
                                 stream,
                                 true,
-                                peer_tx.clone(),
+                                pm_event_tx.clone(),
+                                cmd_tx_clone.clone(),
                                 cmd_rx,
                                 rib_tx.clone(),
                             )
@@ -214,21 +225,47 @@ impl PeerManager {
                 peer_addr,
                 negotiated_hold_time,
                 peer_open,
+                cmd_tx,
             } => {
                 tracing::info!(?peer_addr, ?negotiated_hold_time, "BGP session established");
                 let peer_ip = match peer_addr.ip() {
                     IpAddr::V4(ip) => ip,
-                    _ => return,
+                    _ => {
+                        // Still forward to Router even if IPv6
+                        let _ = self.peer_tx.send(PeerEvent::SessionEstablished {
+                            peer_addr,
+                            negotiated_hold_time,
+                            peer_open,
+                            cmd_tx,
+                        }).await;
+                        return;
+                    }
                 };
                 if let Some(handle) = self.sessions.get_mut(&peer_ip) {
                     handle.peer_bgp_id = Some(peer_open.bgp_id);
                 }
+                // Send real cmd_tx to RibManager so outbound UPDATEs reach the actual session task
+                if let Some(ref rib_tx) = self.rib_tx {
+                    let _ = rib_tx.try_send(RibCommand::PeerUp {
+                        peer: peer_addr,
+                        sender: cmd_tx.clone(),
+                    });
+                }
+                // Forward event to Router coordinator for observation
+                let _ = self.peer_tx.send(PeerEvent::SessionEstablished {
+                    peer_addr,
+                    negotiated_hold_time,
+                    peer_open,
+                    cmd_tx,
+                }).await;
             }
             PeerEvent::SessionDown { peer_addr, reason } => {
                 tracing::info!(?peer_addr, ?reason, "BGP session down");
+                let _ = self.peer_tx.send(PeerEvent::SessionDown { peer_addr, reason }).await;
             }
-            PeerEvent::UpdateReceived { .. } => {
-                // Router coordinator handles UpdateReceived and forwards to RibManager
+            PeerEvent::UpdateReceived { peer_addr, update } => {
+                // Router coordinator observes UpdateReceived; RIB is updated directly by peer_session_task
+                let _ = self.peer_tx.send(PeerEvent::UpdateReceived { peer_addr, update }).await;
             }
         }
     }
