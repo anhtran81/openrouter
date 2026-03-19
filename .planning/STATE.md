@@ -3,20 +3,20 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
 status: unknown
-stopped_at: Completed 02-04-PLAN.md
-last_updated: "2026-03-19T07:34:47.538Z"
+stopped_at: Completed 03-01-PLAN.md
+last_updated: "2026-03-19T07:56:16.416Z"
 progress:
   total_phases: 9
   completed_phases: 2
-  total_plans: 8
-  completed_plans: 8
+  total_plans: 10
+  completed_plans: 9
 ---
 
 # Project State: OpenRouter
 
 ## Current Phase
 
-Phase 2: UPDATE Parsing and RIB Pipeline — **Complete** (Plans 01-04 complete)
+Phase 3: Policy Engine — **In Progress** (Plan 01 complete)
 
 ## Progress
 
@@ -35,6 +35,7 @@ Phase 2: UPDATE Parsing and RIB Pipeline — **Complete** (Plans 01-04 complete)
 - [x] Phase 2 Plan 03 executed (BGP decision process: compare_routes + select_best, RFC 4271 §9.1.2 nine-step algorithm, 18 unit tests)
 - [x] Phase 2 Plan 04 executed (RibManager Tokio actor + session.rs UPDATE pipeline wiring, 6 new tests, full RFC 7606 error handling)
 - [x] Phase 2 executed
+- [x] Phase 3 Plan 01 executed (Policy engine: prefix list ge/le matching, route map evaluation, RFC 8212 eBGP enforcement, 24 new tests)
 
 ## Phase Status
 
@@ -42,7 +43,7 @@ Phase 2: UPDATE Parsing and RIB Pipeline — **Complete** (Plans 01-04 complete)
 |-------|--------|---------|-----------|
 | 1 - BGP Types, Codec, and FSM | Complete | 2026-03-19 | 2026-03-19 |
 | 2 - UPDATE Parsing and RIB Pipeline | Complete | 2026-03-19 | 2026-03-19 |
-| 3 - Policy Engine | Not Started | — | — |
+| 3 - Policy Engine | In Progress | 2026-03-19 | — |
 | 4 - FIB and Packet Forwarding | Not Started | — | — |
 | 5 - eBGP Peering | Not Started | — | — |
 | 6 - iBGP Peering | Not Started | — | — |
@@ -81,6 +82,10 @@ Phase 2: UPDATE Parsing and RIB Pipeline — **Complete** (Plans 01-04 complete)
 | 2026-03-19 | pack_updates uses encode_update() as fingerprint | Deterministic attribute grouping for NLRI packing without manual serialization |
 | 2026-03-19 | SessionState struct in session.rs | Tracks peer_is_ibgp and PeerInfo set from ReportSessionEstablished action for UPDATE routing |
 | 2026-03-19 | rib_tx: None in peer_manager.rs for now | Phase 3 Router will wire the RibManager channel to peer_session_task calls |
+| 2026-03-19 | Policy types in config/types.rs; logic in src/policy/ | Clean separation: TOML deserialization in config, pure function engine in policy/ |
+| 2026-03-19 | Set actions mutate a clone, not the original route | apply_inbound/apply_outbound have no side effects on caller's Route |
+| 2026-03-19 | RFC 8212: eBGP with no route map → reject; iBGP with no policy → pass-through | Enforced in apply_inbound and apply_outbound at the policy engine boundary |
+| 2026-03-19 | Named route map not found in PolicyDb → implicit deny | Misconfiguration treated as reject to avoid silent policy bypass |
 
 ## Notes
 
@@ -91,7 +96,7 @@ Phase 2: UPDATE Parsing and RIB Pipeline — **Complete** (Plans 01-04 complete)
 
 ## Last Session
 
-- **Stopped at:** Completed 02-04-PLAN.md
+- **Stopped at:** Completed 03-01-PLAN.md
 - **Timestamp:** 2026-03-19T07:29:55Z
 
 ---

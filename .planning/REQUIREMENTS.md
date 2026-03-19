@@ -33,11 +33,11 @@
 
 ### Policy (POL)
 
-- [ ] **POL-01**: Router supports prefix list filtering (inbound and outbound)
-- [ ] **POL-02**: Router supports route maps with match/set clauses
-- [ ] **POL-03**: Router enforces RFC 8212 (no implicit eBGP route acceptance without policy)
-- [ ] **POL-04**: Route maps can match on prefix-list, community, AS path
-- [ ] **POL-05**: Route maps can set local-pref, community, next-hop, MED
+- [x] **POL-01**: Router supports prefix list filtering (inbound and outbound)
+- [x] **POL-02**: Router supports route maps with match/set clauses
+- [x] **POL-03**: Router enforces RFC 8212 (no implicit eBGP route acceptance without policy)
+- [x] **POL-04**: Route maps can match on prefix-list, community, AS path
+- [x] **POL-05**: Route maps can set local-pref, community, next-hop, MED
 
 ### Forwarding (FWD)
 
