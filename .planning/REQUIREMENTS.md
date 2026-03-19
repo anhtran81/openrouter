@@ -85,7 +85,7 @@
 - [ ] **TST-04**: Integration tests validate eBGP session with FRR in Containerlab
 - [ ] **TST-05**: Integration tests validate iBGP + route reflector topology
 - [ ] **TST-06**: Integration tests validate end-to-end packet forwarding
-- [ ] **TST-07**: Containerlab topology simulates a small ISP (multiple ASes, eBGP + iBGP)
+- [x] **TST-07**: Containerlab topology simulates a small ISP (multiple ASes, eBGP + iBGP)
 
 ## v2 Requirements
 

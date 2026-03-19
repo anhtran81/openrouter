@@ -3,20 +3,20 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
 status: unknown
-stopped_at: Completed 08-03-PLAN.md
-last_updated: "2026-03-19T10:55:13.041Z"
+stopped_at: Completed 09-01-PLAN.md
+last_updated: "2026-03-19T11:10:00.000Z"
 progress:
   total_phases: 9
-  completed_phases: 8
-  total_plans: 22
-  completed_plans: 22
+  completed_phases: 9
+  total_plans: 24
+  completed_plans: 24
 ---
 
 # Project State: OpenRouter
 
 ## Current Phase
 
-Phase 8: NETCONF/YANG Management Interface — **Complete** (Plans 01 + 02 + 03 complete)
+Phase 9: Integration Lab Validation — **Complete** (Plan 01 complete)
 
 ## Progress
 
@@ -48,6 +48,12 @@ Phase 8: NETCONF/YANG Management Interface — **Complete** (Plans 01 + 02 + 03 
 - [x] Phase 7 Plan 01 executed (RFC 4456 Route Reflector: OriginatorId/ClusterList attrs, loop prevention, should_reflect three-case matrix, apply_rr_outbound_attrs, eBGP strip, effective_bgp_id tiebreaker, 225 tests)
 - [x] Phase 7 Plan 02 executed (Containerlab topology extended: frr-rr RR client AS 65000 on 10.0.0.12/30, cluster_id=10.0.0.1, both iBGP peers marked rr_client=true, RR-01/RR-03/RR-05/RR-06 satisfied)
 - [x] Phase 7 executed
+- [x] Phase 8 Plan 01 executed (gRPC ManagementService: GetOperationalState + ApplyConfig via tonic 0.14, proto/openrouter.proto, ManagementServer actor with management_tx channel)
+- [x] Phase 8 Plan 02 executed (NETCONF soft-reconfig: handle_soft_reconfig rebuilds PolicyDb + replays Adj-RIB-In, GetLocRib oneshot query, select_and_install_best_for_prefix helper)
+- [x] Phase 8 Plan 03 executed (Router::run() wires ManagementServer with management_addr from config, management module added to binary mod tree)
+- [x] Phase 8 executed
+- [x] Phase 9 Plan 01 executed (topology.clab.yml renamed to openrouter-isp, management_addr=[::]:50051 added to openrouter.toml, labs/README.md written with 149 lines)
+- [x] Phase 9 executed
 
 ## Phase Status
 
@@ -60,8 +66,8 @@ Phase 8: NETCONF/YANG Management Interface — **Complete** (Plans 01 + 02 + 03 
 | 5 - eBGP Peering | Complete | 2026-03-19 | 2026-03-19 |
 | 6 - iBGP Peering | Complete | 2026-03-19 | 2026-03-19 |
 | 7 - Route Reflector | Complete | 2026-03-19 | 2026-03-19 |
-| 8 - NETCONF/YANG Management Interface | In Progress | 2026-03-19 | — |
-| 9 - Integration Lab Validation | Not Started | — | — |
+| 8 - NETCONF/YANG Management Interface | Complete | 2026-03-19 | 2026-03-19 |
+| 9 - Integration Lab Validation | Complete | 2026-03-19 | 2026-03-19 |
 
 ## Decisions Log
 
@@ -137,6 +143,8 @@ Phase 8: NETCONF/YANG Management Interface — **Complete** (Plans 01 + 02 + 03 
 | 2026-03-19 | management module added to main.rs binary mod tree | Was in lib.rs only; router.rs in binary crate could not import ManagementServer without it |
 | 2026-03-19 | management_addr: Option<String> not Option<SocketAddr> | Simpler serde without custom deserializer; parsed at runtime in Router::run() |
 | 2026-03-19 | GetOperationalState queries Loc-RIB via GetLocRib oneshot | Keeps RibManager as single data owner; no shared state needed for management queries |
+| 2026-03-19 | Topology renamed from openrouter-phase7 to openrouter-isp | Stable canonical name for TST-07; not tied to a phase number |
+| 2026-03-19 | management_addr inserted as second line in openrouter.toml | Placed after router_id for logical grouping of daemon-level settings; enables gRPC server binding at [::]:50051 |
 
 ## Notes
 
@@ -147,8 +155,8 @@ Phase 8: NETCONF/YANG Management Interface — **Complete** (Plans 01 + 02 + 03 
 
 ## Last Session
 
-- **Stopped at:** Completed 08-03-PLAN.md
-- **Timestamp:** 2026-03-19T10:46:00Z
+- **Stopped at:** Completed 09-01-PLAN.md
+- **Timestamp:** 2026-03-19T11:10:00Z
 
 ---
 *Last updated: 2026-03-19*
