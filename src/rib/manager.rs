@@ -7,6 +7,8 @@ use crate::bgp::update::{ParsedUpdate, encode_update};
 use crate::rib::types::{Route, RouteSource, PeerInfo};
 use crate::rib::{AdjRibIn, LocRib, AdjRibOut};
 use crate::decision::select_best;
+use crate::config::types::RouterConfig;
+use crate::policy::{self, PolicyDb, PeerPolicyConfig};
 
 pub enum RibCommand {
     UpdateReceived {
@@ -30,16 +32,21 @@ pub struct RibManager {
     adj_rib_out: AdjRibOut,
     rx: mpsc::Receiver<RibCommand>,
     peer_senders: HashMap<SocketAddr, mpsc::Sender<crate::session::PeerCommand>>,
+    config: RouterConfig,
+    policy_db: PolicyDb,
 }
 
 impl RibManager {
-    pub fn new(rx: mpsc::Receiver<RibCommand>) -> Self {
+    pub fn new(rx: mpsc::Receiver<RibCommand>, config: RouterConfig) -> Self {
+        let policy_db = PolicyDb::from_config(&config);
         Self {
             adj_rib_in: AdjRibIn::new(),
             loc_rib: LocRib::new(),
             adj_rib_out: AdjRibOut::new(),
             rx,
             peer_senders: HashMap::new(),
+            config,
+            policy_db,
         }
     }
 
@@ -56,6 +63,47 @@ impl RibManager {
                     self.peer_senders.insert(peer, sender);
                 }
             }
+        }
+    }
+
+    /// Build PeerPolicyConfig for a given peer SocketAddr by looking up config.
+    fn peer_policy_config(&self, peer: SocketAddr) -> PeerPolicyConfig {
+        let peer_ip = match peer.ip() {
+            std::net::IpAddr::V4(ip) => ip,
+            _ => return PeerPolicyConfig {
+                inbound_route_map: None,
+                outbound_route_map: None,
+                is_ebgp: true, // conservative default
+            },
+        };
+        match self.config.peers.iter().find(|p| p.address == peer_ip) {
+            Some(peer_cfg) => PeerPolicyConfig {
+                inbound_route_map: peer_cfg.inbound_route_map.clone(),
+                outbound_route_map: peer_cfg.outbound_route_map.clone(),
+                is_ebgp: peer_cfg.remote_as != self.config.local_as,
+            },
+            None => PeerPolicyConfig {
+                inbound_route_map: None,
+                outbound_route_map: None,
+                is_ebgp: true, // unknown peer: conservative RFC 8212 enforcement
+            },
+        }
+    }
+
+    /// Repopulate Adj-RIB-Out for all connected peers from the current Loc-RIB.
+    /// Called after every Loc-RIB change.
+    fn populate_adj_rib_out(&mut self) {
+        let peer_addrs: Vec<SocketAddr> = self.peer_senders.keys().cloned().collect();
+        for peer_addr in peer_addrs {
+            let peer_policy = self.peer_policy_config(peer_addr);
+            // Build the filtered route list for this peer from Loc-RIB
+            let mut peer_routes: Vec<Route> = Vec::new();
+            for (_prefix, best_route) in self.loc_rib.all_routes() {
+                if let Some(out_route) = policy::apply_outbound(best_route, &peer_policy, &self.policy_db) {
+                    peer_routes.push(out_route);
+                }
+            }
+            self.adj_rib_out.set_routes(peer_addr, peer_routes);
         }
     }
 
@@ -83,6 +131,7 @@ impl RibManager {
             }
         }
         // 2. Process NLRI announcements
+        let peer_policy = self.peer_policy_config(peer);
         for prefix in &update.nlri {
             let route = Route {
                 prefix: *prefix,
@@ -90,6 +139,11 @@ impl RibManager {
                 source: route_source.clone(),
                 peer_info: peer_info.clone(),
                 received_at: Instant::now(),
+            };
+            // Apply inbound policy — RFC 8212: eBGP routes without policy are rejected here
+            let route = match policy::apply_inbound(&route, &peer_policy, &self.policy_db) {
+                Some(r) => r,
+                None => continue, // route rejected by policy or RFC 8212
             };
             self.adj_rib_in.insert(peer, *prefix, route);
             // Re-run decision for this prefix
@@ -102,6 +156,8 @@ impl RibManager {
                 self.loc_rib.insert_best(*prefix, best.clone());
             }
         }
+        // Rebuild Adj-RIB-Out from updated Loc-RIB
+        self.populate_adj_rib_out();
     }
 
     pub fn handle_peer_down(&mut self, peer: SocketAddr) {
@@ -113,6 +169,7 @@ impl RibManager {
             .collect();
         self.adj_rib_in.remove_peer(peer);
         self.adj_rib_out.remove_peer(peer);
+        self.peer_senders.remove(&peer);
         for prefix in affected {
             let candidates: Vec<Route> = self.adj_rib_in
                 .routes_for_prefix(&prefix)
@@ -124,6 +181,8 @@ impl RibManager {
                 None => self.loc_rib.remove(&prefix),
             }
         }
+        // Rebuild Adj-RIB-Out for remaining connected peers
+        self.populate_adj_rib_out();
     }
 }
 
@@ -158,6 +217,7 @@ mod tests {
     use ipnetwork::Ipv4Network;
     use crate::bgp::attributes::{PathAttribute, Origin};
     use crate::rib::types::{PeerInfo, Route, RouteSource};
+    use crate::config::types::{PeerConfig, PolicyAction, RouteMap, RouteMapEntry};
 
     fn peer_a() -> SocketAddr {
         SocketAddr::from_str("10.0.0.1:179").unwrap()
@@ -207,6 +267,108 @@ mod tests {
         }
     }
 
+    /// Base config: local_as=65000, no peers — used for tests that don't need peer lookup.
+    fn base_config() -> RouterConfig {
+        RouterConfig {
+            router_id: "10.0.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![],
+            prefix_lists: vec![],
+            route_maps: vec![],
+        }
+    }
+
+    /// Config with peer_a configured as iBGP (same AS = 65000).
+    fn config_with_ibgp_peer_a() -> RouterConfig {
+        RouterConfig {
+            router_id: "10.0.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(), // peer_a IP
+                    remote_as: 65000,                      // same AS → iBGP
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: None,
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![],
+        }
+    }
+
+    /// Config with peer_a configured as eBGP with a permit-all inbound route map.
+    fn config_with_ebgp_peer_a_permit_all_inbound() -> RouterConfig {
+        RouterConfig {
+            router_id: "10.0.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(),
+                    remote_as: 65001, // different AS → eBGP
+                    hold_time: 90,
+                    inbound_route_map: Some("PERMIT-ALL".to_string()),
+                    outbound_route_map: None,
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![
+                RouteMap {
+                    name: "PERMIT-ALL".to_string(),
+                    entries: vec![RouteMapEntry {
+                        seq: 10,
+                        action: PolicyAction::Permit,
+                        match_clauses: vec![],
+                        set_actions: vec![],
+                    }],
+                },
+            ],
+        }
+    }
+
+    /// Config with peer_a as eBGP with deny-all inbound.
+    fn config_with_ebgp_peer_a_deny_all_inbound() -> RouterConfig {
+        RouterConfig {
+            router_id: "10.0.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(),
+                    remote_as: 65001,
+                    hold_time: 90,
+                    inbound_route_map: Some("DENY-ALL".to_string()),
+                    outbound_route_map: None,
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![
+                RouteMap {
+                    name: "DENY-ALL".to_string(),
+                    entries: vec![RouteMapEntry {
+                        seq: 10,
+                        action: PolicyAction::Deny,
+                        match_clauses: vec![],
+                        set_actions: vec![],
+                    }],
+                },
+            ],
+        }
+    }
+
+    fn make_rib_manager_no_channel() -> (RibManager, mpsc::Sender<RibCommand>) {
+        let (tx, rx) = mpsc::channel(16);
+        (RibManager::new(rx, base_config()), tx)
+    }
+
+    fn make_rib_manager_with_ibgp_peer() -> (RibManager, mpsc::Sender<RibCommand>) {
+        let (tx, rx) = mpsc::channel(16);
+        (RibManager::new(rx, config_with_ibgp_peer_a()), tx)
+    }
+
     // ── pack_updates tests ───────────────────────────────────────────────────
 
     #[test]
@@ -245,14 +407,79 @@ mod tests {
 
     // ── handle_update tests ──────────────────────────────────────────────────
 
-    fn make_rib_manager_no_channel() -> (RibManager, mpsc::Sender<RibCommand>) {
-        let (tx, rx) = mpsc::channel(16);
-        (RibManager::new(rx), tx)
+    #[test]
+    fn handle_update_inserts_into_adj_rib_in_and_loc_rib() {
+        // Uses iBGP peer config so RFC 8212 doesn't block insertion
+        let (mut mgr, _tx) = make_rib_manager_with_ibgp_peer();
+        let prefix = prefix_10_24();
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::Origin(Origin::Igp)],
+            nlri: vec![prefix],
+        };
+        mgr.handle_update(
+            peer_a(),
+            update,
+            make_peer_info(peer_a()),
+            RouteSource::Ibgp { remote_as: 65000 },
+        );
+        // adj_rib_in should have 1 entry for this prefix
+        let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
+        assert_eq!(routes.len(), 1);
+        // loc_rib should have the best route
+        assert!(mgr.loc_rib.best_for_prefix(&prefix).is_some());
+    }
+
+    // ── RFC 8212 inbound tests ───────────────────────────────────────────────
+
+    #[test]
+    fn handle_update_ebgp_no_policy_rejected() {
+        // eBGP peer with no inbound policy → route must NOT enter adj_rib_in
+        let (mut mgr, _tx) = make_rib_manager_no_channel();
+        let prefix = prefix_10_24();
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::Origin(Origin::Igp)],
+            nlri: vec![prefix],
+        };
+        // Peer is not in config → unknown peer defaults to eBGP (conservative)
+        mgr.handle_update(
+            peer_a(),
+            update,
+            make_peer_info(peer_a()),
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
+        let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
+        assert!(routes.is_empty(), "eBGP route with no policy must be rejected (RFC 8212)");
+        assert!(mgr.loc_rib.best_for_prefix(&prefix).is_none(), "loc_rib must be empty when inbound rejected");
     }
 
     #[test]
-    fn handle_update_inserts_into_adj_rib_in_and_loc_rib() {
-        let (mut mgr, _tx) = make_rib_manager_no_channel();
+    fn handle_update_ibgp_no_policy_passes_through() {
+        // iBGP peer with no inbound policy → route IS inserted (iBGP pass-through)
+        let (mut mgr, _tx) = make_rib_manager_with_ibgp_peer();
+        let prefix = prefix_10_24();
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::Origin(Origin::Igp)],
+            nlri: vec![prefix],
+        };
+        mgr.handle_update(
+            peer_a(),
+            update,
+            make_peer_info(peer_a()),
+            RouteSource::Ibgp { remote_as: 65000 },
+        );
+        let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
+        assert_eq!(routes.len(), 1, "iBGP route with no policy must pass through");
+        assert!(mgr.loc_rib.best_for_prefix(&prefix).is_some());
+    }
+
+    #[test]
+    fn handle_update_ebgp_with_permit_all_inbound_accepted() {
+        // eBGP peer with permit-all inbound route map → route IS inserted
+        let (tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, config_with_ebgp_peer_a_permit_all_inbound());
         let prefix = prefix_10_24();
         let update = ParsedUpdate {
             withdrawn: vec![],
@@ -265,30 +492,193 @@ mod tests {
             make_peer_info(peer_a()),
             RouteSource::Ebgp { remote_as: 65001 },
         );
-        // adj_rib_in should have 1 entry for this prefix
         let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
-        assert_eq!(routes.len(), 1);
-        // loc_rib should have the best route
-        assert!(mgr.loc_rib.best_for_prefix(&prefix).is_some());
+        assert_eq!(routes.len(), 1, "eBGP route with permit-all policy must be accepted");
+        drop(tx);
     }
 
-    // ── handle_peer_down tests ───────────────────────────────────────────────
-
     #[test]
-    fn handle_peer_down_clears_adj_rib_in_for_downed_peer() {
-        let (mut mgr, _tx) = make_rib_manager_no_channel();
+    fn handle_update_ebgp_with_deny_all_inbound_rejected() {
+        // eBGP peer with deny-all inbound route map → route NOT inserted
+        let (tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, config_with_ebgp_peer_a_deny_all_inbound());
         let prefix = prefix_10_24();
         let update = ParsedUpdate {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
         };
-        // First insert a route from peer_a
         mgr.handle_update(
             peer_a(),
             update,
             make_peer_info(peer_a()),
             RouteSource::Ebgp { remote_as: 65001 },
+        );
+        let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
+        assert!(routes.is_empty(), "eBGP route with deny-all policy must be rejected");
+        drop(tx);
+    }
+
+    // ── populate_adj_rib_out tests ───────────────────────────────────────────
+
+    /// Config with:
+    ///   - peer_a (10.0.0.1) = iBGP (AS 65000), no outbound policy
+    ///   - peer_b (10.0.0.2) = eBGP (AS 65001), permit-all outbound policy
+    fn config_for_outbound_tests() -> RouterConfig {
+        RouterConfig {
+            router_id: "10.0.0.3".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(), // peer_a → iBGP
+                    remote_as: 65000,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: None,
+                },
+                PeerConfig {
+                    address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with outbound permit-all
+                    remote_as: 65001,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: Some("OUT-PERMIT".to_string()),
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![
+                RouteMap {
+                    name: "OUT-PERMIT".to_string(),
+                    entries: vec![RouteMapEntry {
+                        seq: 10,
+                        action: PolicyAction::Permit,
+                        match_clauses: vec![],
+                        set_actions: vec![],
+                    }],
+                },
+            ],
+        }
+    }
+
+    /// Insert a route into Loc-RIB bypassing policy (for outbound tests) by
+    /// using iBGP peer_a which passes inbound policy with iBGP pass-through.
+    fn insert_ibgp_route_via_handle_update(mgr: &mut RibManager, prefix: Ipv4Network) {
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::Origin(Origin::Igp)],
+            nlri: vec![prefix],
+        };
+        mgr.handle_update(
+            peer_a(),
+            update,
+            make_peer_info(peer_a()),
+            RouteSource::Ibgp { remote_as: 65000 },
+        );
+    }
+
+    #[test]
+    fn populate_adj_rib_out_ibgp_no_policy_included() {
+        // iBGP connected peer with no outbound policy → route appears in adj_rib_out
+        let (tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, config_for_outbound_tests());
+        // Register peer_a as a connected peer (simulates PeerUp)
+        let (peer_tx, _peer_rx) = mpsc::channel(1);
+        mgr.peer_senders.insert(peer_a(), peer_tx);
+
+        insert_ibgp_route_via_handle_update(&mut mgr, prefix_10_24());
+
+        let routes = mgr.adj_rib_out.get_routes(peer_a());
+        assert!(routes.is_some(), "peer_a (iBGP, no outbound policy) must appear in adj_rib_out");
+        assert_eq!(routes.unwrap().len(), 1, "exactly one route for peer_a");
+        drop(tx);
+    }
+
+    #[test]
+    fn populate_adj_rib_out_ebgp_no_policy_excluded() {
+        // eBGP peer with no outbound policy → route NOT in adj_rib_out
+        // We'll use a config with peer_a as iBGP (to accept the inbound route)
+        // and a separate eBGP peer_b with NO outbound policy.
+        let config = RouterConfig {
+            router_id: "10.0.0.3".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(), // peer_a → iBGP (inbound pass-through)
+                    remote_as: 65000,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: None,
+                },
+                PeerConfig {
+                    address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP, no outbound policy
+                    remote_as: 65001,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: None, // no outbound policy → RFC 8212 reject
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![],
+        };
+        let (tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, config);
+
+        // Register both peers as connected
+        let (peer_a_tx, _) = mpsc::channel(1);
+        let (peer_b_tx, _) = mpsc::channel(1);
+        mgr.peer_senders.insert(peer_a(), peer_a_tx);
+        mgr.peer_senders.insert(peer_b(), peer_b_tx);
+
+        // Insert a route via iBGP peer_a (passes inbound)
+        insert_ibgp_route_via_handle_update(&mut mgr, prefix_10_24());
+
+        // peer_b is eBGP with no outbound policy → should NOT appear in adj_rib_out
+        let routes_b = mgr.adj_rib_out.get_routes(peer_b());
+        assert!(
+            routes_b.is_none() || routes_b.unwrap().is_empty(),
+            "peer_b (eBGP, no outbound policy) must not appear in adj_rib_out (RFC 8212)"
+        );
+        drop(tx);
+    }
+
+    #[test]
+    fn populate_adj_rib_out_ebgp_with_permit_all_outbound_included() {
+        // eBGP peer_b with permit-all outbound → route appears in adj_rib_out
+        let (tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, config_for_outbound_tests());
+
+        // Register both peers as connected
+        let (peer_a_tx, _) = mpsc::channel(1);
+        let (peer_b_tx, _) = mpsc::channel(1);
+        mgr.peer_senders.insert(peer_a(), peer_a_tx);
+        mgr.peer_senders.insert(peer_b(), peer_b_tx);
+
+        insert_ibgp_route_via_handle_update(&mut mgr, prefix_10_24());
+
+        let routes_b = mgr.adj_rib_out.get_routes(peer_b());
+        assert!(routes_b.is_some(), "peer_b (eBGP, permit-all outbound) must appear in adj_rib_out");
+        assert_eq!(routes_b.unwrap().len(), 1);
+        drop(tx);
+    }
+
+    // ── handle_peer_down tests ───────────────────────────────────────────────
+
+    #[test]
+    fn handle_peer_down_clears_adj_rib_in_for_downed_peer() {
+        let (mut mgr, _tx) = make_rib_manager_with_ibgp_peer();
+        let prefix = prefix_10_24();
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::Origin(Origin::Igp)],
+            nlri: vec![prefix],
+        };
+        // First insert a route from peer_a (iBGP, passes inbound)
+        mgr.handle_update(
+            peer_a(),
+            update,
+            make_peer_info(peer_a()),
+            RouteSource::Ibgp { remote_as: 65000 },
         );
         assert_eq!(mgr.adj_rib_in.routes_for_prefix(&prefix).len(), 1);
         // Now peer_a goes down
@@ -300,9 +690,34 @@ mod tests {
 
     #[test]
     fn handle_peer_down_with_two_peers_keeps_remaining_peer_route() {
-        let (mut mgr, _tx) = make_rib_manager_no_channel();
+        // Use a config that allows both peers to pass inbound policy
+        let config = RouterConfig {
+            router_id: "10.0.0.3".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(), // peer_a → iBGP
+                    remote_as: 65000,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: None,
+                },
+                PeerConfig {
+                    address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
+                    remote_as: 65000,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: None,
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![],
+        };
+        let (tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, config);
+
         let prefix = prefix_192_24();
-        // Insert routes from both peers
         let update_a = ParsedUpdate {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
@@ -313,8 +728,8 @@ mod tests {
             attributes: vec![PathAttribute::Origin(Origin::Egp)],
             nlri: vec![prefix],
         };
-        mgr.handle_update(peer_a(), update_a, make_peer_info(peer_a()), RouteSource::Ebgp { remote_as: 65001 });
-        mgr.handle_update(peer_b(), update_b, make_peer_info(peer_b()), RouteSource::Ebgp { remote_as: 65002 });
+        mgr.handle_update(peer_a(), update_a, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000 });
+        mgr.handle_update(peer_b(), update_b, make_peer_info(peer_b()), RouteSource::Ibgp { remote_as: 65000 });
         assert_eq!(mgr.adj_rib_in.routes_for_prefix(&prefix).len(), 2);
         // Bring down peer_a
         mgr.handle_peer_down(peer_a());
@@ -324,5 +739,6 @@ mod tests {
         assert_eq!(remaining[0].0, peer_b());
         // loc_rib should still have a best route
         assert!(mgr.loc_rib.best_for_prefix(&prefix).is_some());
+        drop(tx);
     }
 }
