@@ -32,6 +32,8 @@ pub struct PeerConfig {
     pub inbound_route_map: Option<String>,
     #[serde(default)]
     pub outbound_route_map: Option<String>,
+    #[serde(default)]
+    pub local_address: Option<Ipv4Addr>, // own interface IP for this peering link; used as NEXT_HOP for eBGP outbound
 }
 
 // ── Policy types ──────────────────────────────────────────────────────────────
@@ -203,6 +205,38 @@ local_as = 65000
         let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize without policy fields");
         assert!(config.prefix_lists.is_empty());
         assert!(config.route_maps.is_empty());
+    }
+
+    #[test]
+    fn local_address_field_deserializes_from_toml() {
+        let toml_str = r#"
+router_id = "10.0.0.1"
+local_as = 65000
+
+[[peers]]
+address = "10.0.0.2"
+remote_as = 65001
+local_address = "10.0.0.6"
+"#;
+        let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize");
+        assert_eq!(
+            config.peers[0].local_address,
+            Some("10.0.0.6".parse::<Ipv4Addr>().unwrap())
+        );
+    }
+
+    #[test]
+    fn local_address_absent_deserializes_to_none() {
+        let toml_str = r#"
+router_id = "10.0.0.1"
+local_as = 65000
+
+[[peers]]
+address = "10.0.0.2"
+remote_as = 65001
+"#;
+        let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize");
+        assert_eq!(config.peers[0].local_address, None);
     }
 
     #[test]

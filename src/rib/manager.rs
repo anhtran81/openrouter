@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use tokio::sync::mpsc;
 use ipnetwork::Ipv4Network;
-use crate::bgp::attributes::PathAttribute;
+use crate::bgp::attributes::{PathAttribute, AsPath, AsPathSegment};
 use crate::bgp::update::{ParsedUpdate, encode_update};
 use crate::rib::types::{Route, RouteSource, PeerInfo};
 use crate::rib::{AdjRibIn, LocRib, AdjRibOut};
@@ -139,10 +139,39 @@ impl RibManager {
             let mut peer_routes: Vec<Route> = Vec::new();
             for (_prefix, best_route) in self.loc_rib.all_routes() {
                 if let Some(out_route) = policy::apply_outbound(best_route, &peer_policy, &self.policy_db) {
+                    let out_route = if peer_policy.is_ebgp {
+                        let local_address = self.local_address_for_peer(peer_addr);
+                        apply_ebgp_outbound_attrs(out_route, self.config.local_as, local_address)
+                    } else {
+                        out_route
+                    };
                     peer_routes.push(out_route);
                 }
             }
             self.adj_rib_out.set_routes(peer_addr, peer_routes);
+        }
+    }
+
+    /// Resolve the local interface address for a peer.
+    /// Uses peer's local_address if configured; falls back to router_id with a warning.
+    fn local_address_for_peer(&self, peer: SocketAddr) -> std::net::Ipv4Addr {
+        let peer_ip = match peer.ip() {
+            std::net::IpAddr::V4(ip) => ip,
+            _ => return self.config.router_id,
+        };
+        match self.config.peers.iter().find(|p| p.address == peer_ip) {
+            Some(cfg) => match cfg.local_address {
+                Some(addr) => addr,
+                None => {
+                    tracing::warn!(
+                        %peer_ip,
+                        router_id = %self.config.router_id,
+                        "PeerConfig.local_address not set — falling back to router_id for NEXT_HOP rewrite"
+                    );
+                    self.config.router_id
+                }
+            },
+            None => self.config.router_id,
         }
     }
 
@@ -251,6 +280,45 @@ fn encode_attr_key(attrs: &[PathAttribute]) -> Vec<u8> {
     encode_update(&update)
 }
 
+/// Apply eBGP outbound attribute transformations (RFC 4271 §9.1.3):
+///   1. Prepend own AS to AS_PATH (or create AS_PATH if absent).
+///   2. Rewrite NEXT_HOP to local interface address (or add it if absent).
+/// Always operates on a clone — never mutates Loc-RIB.
+fn apply_ebgp_outbound_attrs(mut route: crate::rib::types::Route, local_as: u32, local_address: std::net::Ipv4Addr) -> crate::rib::types::Route {
+    let mut as_path_found = false;
+    let mut next_hop_found = false;
+
+    for attr in route.attributes.iter_mut() {
+        match attr {
+            PathAttribute::AsPath(ref mut path) => {
+                as_path_found = true;
+                // Prepend to leading AS_SEQUENCE, or insert new Sequence at front
+                if let Some(AsPathSegment::Sequence(ref mut asns)) = path.0.first_mut() {
+                    asns.insert(0, local_as);
+                } else {
+                    path.0.insert(0, AsPathSegment::Sequence(vec![local_as]));
+                }
+            }
+            PathAttribute::NextHop(ref mut nh) => {
+                next_hop_found = true;
+                *nh = local_address;
+            }
+            _ => {}
+        }
+    }
+
+    if !as_path_found {
+        route.attributes.push(PathAttribute::AsPath(AsPath(vec![
+            AsPathSegment::Sequence(vec![local_as])
+        ])));
+    }
+    if !next_hop_found {
+        route.attributes.push(PathAttribute::NextHop(local_address));
+    }
+
+    route
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,7 +326,7 @@ mod tests {
     use std::str::FromStr;
     use std::time::Instant;
     use ipnetwork::Ipv4Network;
-    use crate::bgp::attributes::{PathAttribute, Origin};
+    use crate::bgp::attributes::{PathAttribute, Origin, AsPath, AsPathSegment};
     use crate::rib::types::{PeerInfo, Route, RouteSource};
     use crate::config::types::{PeerConfig, PolicyAction, RouteMap, RouteMapEntry};
     use crate::fib::FibCommand;
@@ -337,6 +405,7 @@ mod tests {
                     hold_time: 90,
                     inbound_route_map: None,
                     outbound_route_map: None,
+                    local_address: None,
                 },
             ],
             prefix_lists: vec![],
@@ -358,6 +427,7 @@ mod tests {
                     hold_time: 90,
                     inbound_route_map: Some("PERMIT-ALL".to_string()),
                     outbound_route_map: None,
+                    local_address: None,
                 },
             ],
             prefix_lists: vec![],
@@ -389,6 +459,7 @@ mod tests {
                     hold_time: 90,
                     inbound_route_map: Some("DENY-ALL".to_string()),
                     outbound_route_map: None,
+                    local_address: None,
                 },
             ],
             prefix_lists: vec![],
@@ -584,6 +655,7 @@ mod tests {
                     hold_time: 90,
                     inbound_route_map: None,
                     outbound_route_map: None,
+                    local_address: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with outbound permit-all
@@ -591,6 +663,7 @@ mod tests {
                     hold_time: 90,
                     inbound_route_map: None,
                     outbound_route_map: Some("OUT-PERMIT".to_string()),
+                    local_address: None,
                 },
             ],
             prefix_lists: vec![],
@@ -658,6 +731,7 @@ mod tests {
                     hold_time: 90,
                     inbound_route_map: None,
                     outbound_route_map: None,
+                    local_address: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP, no outbound policy
@@ -665,6 +739,7 @@ mod tests {
                     hold_time: 90,
                     inbound_route_map: None,
                     outbound_route_map: None, // no outbound policy → RFC 8212 reject
+                    local_address: None,
                 },
             ],
             prefix_lists: vec![],
@@ -752,6 +827,7 @@ mod tests {
                     hold_time: 90,
                     inbound_route_map: None,
                     outbound_route_map: None,
+                    local_address: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -759,6 +835,7 @@ mod tests {
                     hold_time: 90,
                     inbound_route_map: None,
                     outbound_route_map: None,
+                    local_address: None,
                 },
             ],
             prefix_lists: vec![],
@@ -808,6 +885,7 @@ mod tests {
                     hold_time: 90,
                     inbound_route_map: None,
                     outbound_route_map: None,
+                    local_address: None,
                 },
             ],
             prefix_lists: vec![],
@@ -886,6 +964,7 @@ mod tests {
                     hold_time: 90,
                     inbound_route_map: None,
                     outbound_route_map: None,
+                    local_address: None,
                 },
             ],
             prefix_lists: vec![],
@@ -932,6 +1011,7 @@ mod tests {
                     hold_time: 90,
                     inbound_route_map: None,
                     outbound_route_map: None,
+                    local_address: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1016,5 +1096,134 @@ mod tests {
         mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000 });
         mgr.handle_peer_down(peer_a());
         drop(rib_tx);
+    }
+
+    // ── apply_ebgp_outbound_attrs tests ─────────────────────────────────────
+
+    fn make_minimal_route(attrs: Vec<PathAttribute>) -> Route {
+        Route {
+            prefix: Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap(),
+            attributes: attrs,
+            source: RouteSource::Ebgp { remote_as: 65001 },
+            peer_info: make_peer_info(peer_a()),
+            received_at: std::time::Instant::now(),
+        }
+    }
+
+    #[test]
+    fn apply_ebgp_outbound_attrs_prepends_own_as_to_existing_sequence() {
+        let route = make_minimal_route(vec![
+            PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
+            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+        ]);
+        let local_address: std::net::Ipv4Addr = "10.0.0.5".parse().unwrap();
+        let result = apply_ebgp_outbound_attrs(route, 65000, local_address);
+
+        let as_path = result.attributes.iter().find_map(|a| {
+            if let PathAttribute::AsPath(p) = a { Some(p) } else { None }
+        }).expect("AsPath must be present");
+
+        assert_eq!(as_path.0.len(), 1);
+        if let AsPathSegment::Sequence(asns) = &as_path.0[0] {
+            assert_eq!(asns, &vec![65000u32, 65001u32], "own AS must be prepended");
+        } else {
+            panic!("expected Sequence segment");
+        }
+    }
+
+    #[test]
+    fn apply_ebgp_outbound_attrs_creates_as_path_when_absent() {
+        let route = make_minimal_route(vec![
+            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+        ]);
+        let local_address: std::net::Ipv4Addr = "10.0.0.5".parse().unwrap();
+        let result = apply_ebgp_outbound_attrs(route, 65000, local_address);
+
+        let as_path_count = result.attributes.iter()
+            .filter(|a| matches!(a, PathAttribute::AsPath(_)))
+            .count();
+        assert_eq!(as_path_count, 1, "exactly one AsPath must be present");
+
+        let as_path = result.attributes.iter().find_map(|a| {
+            if let PathAttribute::AsPath(p) = a { Some(p) } else { None }
+        }).unwrap();
+        assert_eq!(as_path.0.len(), 1);
+        if let AsPathSegment::Sequence(asns) = &as_path.0[0] {
+            assert_eq!(asns, &vec![65000u32]);
+        } else {
+            panic!("expected Sequence segment");
+        }
+    }
+
+    #[test]
+    fn apply_ebgp_outbound_attrs_inserts_sequence_before_leading_set() {
+        let route = make_minimal_route(vec![
+            PathAttribute::AsPath(AsPath(vec![AsPathSegment::Set(vec![65001])])),
+            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+        ]);
+        let local_address: std::net::Ipv4Addr = "10.0.0.5".parse().unwrap();
+        let result = apply_ebgp_outbound_attrs(route, 65000, local_address);
+
+        let as_path = result.attributes.iter().find_map(|a| {
+            if let PathAttribute::AsPath(p) = a { Some(p) } else { None }
+        }).expect("AsPath must be present");
+
+        assert_eq!(as_path.0.len(), 2, "should have Sequence prepended before Set");
+        assert!(matches!(as_path.0[0], AsPathSegment::Sequence(_)), "first segment must be Sequence");
+        if let AsPathSegment::Sequence(asns) = &as_path.0[0] {
+            assert_eq!(asns, &vec![65000u32]);
+        }
+        assert!(matches!(as_path.0[1], AsPathSegment::Set(_)), "second segment must be the original Set");
+    }
+
+    #[test]
+    fn apply_ebgp_outbound_attrs_rewrites_next_hop() {
+        let route = make_minimal_route(vec![
+            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+        ]);
+        let local_address: std::net::Ipv4Addr = "10.0.0.2".parse().unwrap();
+        let result = apply_ebgp_outbound_attrs(route, 65000, local_address);
+
+        let nh = result.attributes.iter().find_map(|a| {
+            if let PathAttribute::NextHop(ip) = a { Some(ip) } else { None }
+        }).expect("NextHop must be present");
+        assert_eq!(*nh, local_address, "NextHop must be rewritten to local_address");
+    }
+
+    #[test]
+    fn apply_ebgp_outbound_attrs_adds_next_hop_when_absent() {
+        let route = make_minimal_route(vec![
+            PathAttribute::Origin(Origin::Igp),
+        ]);
+        let local_address: std::net::Ipv4Addr = "10.0.0.2".parse().unwrap();
+        let result = apply_ebgp_outbound_attrs(route, 65000, local_address);
+
+        let nh_count = result.attributes.iter()
+            .filter(|a| matches!(a, PathAttribute::NextHop(_)))
+            .count();
+        assert_eq!(nh_count, 1, "exactly one NextHop must be present");
+
+        let nh = result.attributes.iter().find_map(|a| {
+            if let PathAttribute::NextHop(ip) = a { Some(ip) } else { None }
+        }).unwrap();
+        assert_eq!(*nh, local_address);
+    }
+
+    #[test]
+    fn apply_ebgp_outbound_attrs_does_not_mutate_other_attrs() {
+        let route = make_minimal_route(vec![
+            PathAttribute::Origin(Origin::Igp),
+            PathAttribute::Med(100),
+            PathAttribute::Community(vec![0xFFFF_FF01]),
+        ]);
+        let local_address: std::net::Ipv4Addr = "10.0.0.2".parse().unwrap();
+        let result = apply_ebgp_outbound_attrs(route, 65000, local_address);
+
+        assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::Origin(Origin::Igp))),
+            "Origin must be unchanged");
+        assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::Med(100))),
+            "Med must be unchanged");
+        assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::Community(c) if c == &vec![0xFFFF_FF01u32])),
+            "Community must be unchanged");
     }
 }
