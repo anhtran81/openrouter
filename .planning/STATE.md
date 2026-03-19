@@ -3,20 +3,20 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
 status: unknown
-stopped_at: Completed 07-02-PLAN.md
-last_updated: "2026-03-19T10:12:14.800Z"
+stopped_at: Completed 08-01-PLAN.md
+last_updated: "2026-03-19T10:37:35.875Z"
 progress:
   total_phases: 9
   completed_phases: 7
-  total_plans: 19
-  completed_plans: 19
+  total_plans: 22
+  completed_plans: 20
 ---
 
 # Project State: OpenRouter
 
 ## Current Phase
 
-Phase 7: Route Reflector — **Complete** (Plans 01 + 02 complete)
+Phase 8: NETCONF/YANG Management Interface — **In Progress** (Plan 01 complete, Plans 02 + 03 pending)
 
 ## Progress
 
@@ -60,7 +60,7 @@ Phase 7: Route Reflector — **Complete** (Plans 01 + 02 complete)
 | 5 - eBGP Peering | Complete | 2026-03-19 | 2026-03-19 |
 | 6 - iBGP Peering | Complete | 2026-03-19 | 2026-03-19 |
 | 7 - Route Reflector | Complete | 2026-03-19 | 2026-03-19 |
-| 8 - NETCONF/YANG Management Interface | Not Started | — | — |
+| 8 - NETCONF/YANG Management Interface | In Progress | 2026-03-19 | — |
 | 9 - Integration Lab Validation | Not Started | — | — |
 
 ## Decisions Log
@@ -128,6 +128,9 @@ Phase 7: Route Reflector — **Complete** (Plans 01 + 02 complete)
 | 2026-03-19 | frr-rr advertises 10.103.0.0/24 to provide testable prefix flowing through RR | Ensures routes flow frr-3 → openrouter RR → frr-rr and vice versa |
 | 2026-03-19 | cluster_id=10.0.0.1 set explicitly in openrouter.toml for multi-RR safety | Avoids two-RR pitfall where implicit cluster_id equals router_id |
 | 2026-03-19 | frr-3 also marked rr_client=true so all iBGP peers exercise RFC 4456 three-case matrix | Both clients trigger full RR reflection path in should_reflect() |
+| 2026-03-19 | tonic-prost-build and tonic-prost required separately for tonic 0.14 | tonic 0.14 split Prost codec integration into distinct crates; tonic-prost needed at runtime for ProstCodec |
+| 2026-03-19 | ManagementServer holds only management_tx (no RIB access) | All data flows through command channel to router actor; clean separation enforced by design |
+| 2026-03-19 | prefix_lists and route_maps omitted from proto v1 | These config fields stay TOML-only for v1; zeroed out in router_config_from_proto |
 
 ## Notes
 
@@ -138,7 +141,7 @@ Phase 7: Route Reflector — **Complete** (Plans 01 + 02 complete)
 
 ## Last Session
 
-- **Stopped at:** Completed 07-02-PLAN.md
+- **Stopped at:** Completed 08-01-PLAN.md
 - **Timestamp:** 2026-03-19T10:30:00Z
 
 ---

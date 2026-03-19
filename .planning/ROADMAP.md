@@ -166,7 +166,7 @@ Plans:
 **Goal:** Provide a programmatic gRPC management interface so BGP configuration can be applied and queried without restarting the daemon or tearing down sessions. (Research determined gRPC/tonic is the v1 implementation; NETCONF/YANG is deferred to v2 — libyang4 not in stable repos, yang4 too new.)
 **Requirements:** MGT-01, MGT-02, MGT-03, MGT-04
 **Depends on:** Phase 7
-**Plans:** 3 plans
+**Plans:** 1/3 plans executed
 **Key deliverables:**
 - gRPC service definition: `proto/openrouter.proto` — GetConfig, EditConfig, Get RPCs covering all RouterConfig fields (serves as schema contract equivalent to YANG — MGT-02)
 - `tonic` gRPC server spawned in `Router::run()` on configurable address (default `[::]:50051`) — MGT-01
