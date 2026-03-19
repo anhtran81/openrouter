@@ -3,20 +3,20 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
 status: unknown
-stopped_at: Completed 04-02-PLAN.md
-last_updated: "2026-03-19T08:33:49Z"
+stopped_at: Completed 04-03-PLAN.md
+last_updated: "2026-03-19T08:40:21.043Z"
 progress:
   total_phases: 9
-  completed_phases: 3
+  completed_phases: 4
   total_plans: 13
-  completed_plans: 12
+  completed_plans: 13
 ---
 
 # Project State: OpenRouter
 
 ## Current Phase
 
-Phase 4: FIB and Packet Forwarding — **In Progress** (Plans 01-02 complete)
+Phase 4: FIB and Packet Forwarding — **Complete** (Plans 01-03 complete)
 
 ## Progress
 
@@ -39,6 +39,7 @@ Phase 4: FIB and Packet Forwarding — **In Progress** (Plans 01-02 complete)
 - [x] Phase 3 Plan 02 executed (RibManager wired to policy engine: apply_inbound/apply_outbound in pipeline, RFC 8212 live enforcement, FRR workaround removed, 7 new tests)
 - [x] Phase 4 Plan 01 executed (FibSink trait + FibSyncTask reconcile actor, MockFibSink, 7 unit tests, rtnetlink = 0.20 added)
 - [x] Phase 4 Plan 02 executed (NetlinkFib via rtnetlink 0.20 RouteMessageBuilder, RibManager FIB wiring with connected_prefixes reachability filter, 6 new tests, 176 total)
+- [x] Phase 4 Plan 03 executed (Router::run() wired FibSyncTask + NetlinkFib + RibManager, PeerManager carries rib_tx to peer_session_task, complete BGP-to-kernel-FIB pipeline)
 
 ## Phase Status
 
@@ -47,7 +48,7 @@ Phase 4: FIB and Packet Forwarding — **In Progress** (Plans 01-02 complete)
 | 1 - BGP Types, Codec, and FSM | Complete | 2026-03-19 | 2026-03-19 |
 | 2 - UPDATE Parsing and RIB Pipeline | Complete | 2026-03-19 | 2026-03-19 |
 | 3 - Policy Engine | Complete | 2026-03-19 | 2026-03-19 |
-| 4 - FIB and Packet Forwarding | In Progress | 2026-03-19 | — |
+| 4 - FIB and Packet Forwarding | Complete | 2026-03-19 | 2026-03-19 |
 | 5 - eBGP Peering | Not Started | — | — |
 | 6 - iBGP Peering | Not Started | — | — |
 | 7 - Route Reflector | Not Started | — | — |
@@ -98,6 +99,9 @@ Phase 4: FIB and Packet Forwarding — **In Progress** (Plans 01-02 complete)
 | 2026-03-19 | async_trait applied on NetlinkFib FibSink impl | matches Plan 01 trait definition using async-trait crate; mockall 0.12 requires it |
 | 2026-03-19 | try_send in trigger_fib_sync — channel-full drops sync | pending sync means reconcile is already queued; coalescing intentional at lab scale |
 | 2026-03-19 | connected_prefixes serde(default) → empty Vec | existing configs work; empty vec means all next-hops excluded with tracing::warn |
+| 2026-03-19 | Dummy PeerCommand sender in PeerUp at Router level | RibManager needs sender for adj_rib_out tracking; actual outbound UPDATE sending is Phase 5+; dummy acceptable for Phase 4 FIB validation |
+| 2026-03-19 | rib_tx via PeerManager.with_rib() not Router event loop forwarding | peer_session_task sends RibCommand::UpdateReceived directly; avoids double-hop through Router |
+| 2026-03-19 | mod fib + mod policy added to main.rs binary crate | missing from binary's module tree; lib.rs already had them; caused unresolved import in router.rs |
 
 ## Notes
 
@@ -108,8 +112,8 @@ Phase 4: FIB and Packet Forwarding — **In Progress** (Plans 01-02 complete)
 
 ## Last Session
 
-- **Stopped at:** Completed 04-02-PLAN.md
-- **Timestamp:** 2026-03-19T08:33:49Z
+- **Stopped at:** Completed 04-03-PLAN.md
+- **Timestamp:** 2026-03-19T08:50:00Z
 
 ---
 *Last updated: 2026-03-19*

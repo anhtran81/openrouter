@@ -87,7 +87,7 @@ Plans:
 **Goal:** Install best-path routes into the Linux kernel FIB via Netlink so packets are actually forwarded — turning a BGP speaker into a router.
 **Requirements:** FWD-01, FWD-02, FWD-03, FWD-04, FWD-05
 **Depends on:** Phase 3
-**Plans:** 2/3 plans executed
+**Plans:** 3/3 plans complete
 
 Plans:
 - [ ] 04-01-PLAN.md — FibSink trait + FibSyncTask reconcile actor with unit tests
@@ -212,7 +212,7 @@ Each phase has an independently verifiable output. Phases 1-4 can be tested with
 | TST-01 | 1 | Phase 1 |
 | TST-02..03 | 2 | 4/4 | Complete   | 2026-03-19 | 5 | Phase 3 |
 | FWD-01..05 | 5 | Phase 4 |
-| EBG-01..04 | 4 | 2/3 | In Progress|  | 4 | Phase 6 |
+| EBG-01..04 | 4 | 3/3 | Complete   | 2026-03-19 | 4 | Phase 6 |
 | RR-01..06 | 6 | Phase 7 |
 | MGT-01..04 | 4 | Phase 8 |
 | TST-04..07 | 4 | Phase 9 |

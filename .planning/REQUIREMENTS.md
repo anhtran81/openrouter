@@ -44,7 +44,7 @@
 - [x] **FWD-01**: Router programs learned routes into Linux kernel FIB via netlink
 - [x] **FWD-02**: Router removes withdrawn routes from kernel FIB
 - [x] **FWD-03**: Router validates next-hop reachability before FIB installation
-- [ ] **FWD-04**: Router forwards packets end-to-end through the kernel based on installed routes
+- [x] **FWD-04**: Router forwards packets end-to-end through the kernel based on installed routes
 - [x] **FWD-05**: Router logs FIB installation failures with reason
 
 ### eBGP (EBG)
