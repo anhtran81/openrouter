@@ -1,19 +1,89 @@
 use std::cmp::Ordering;
 use crate::rib::types::Route;
 
+/// RFC 4271 §9.1.2 — full 9-step BGP path selection.
+/// Returns Ordering::Greater if `a` is preferred over `b`.
 pub fn compare_routes(a: &Route, b: &Route) -> Ordering {
-    todo!()
+    step_local_pref(a, b)
+        .or_else(|| step_as_path_length(a, b))
+        .or_else(|| step_origin(a, b))
+        .or_else(|| step_med(a, b))
+        .or_else(|| step_ebgp_over_ibgp(a, b))
+        // Step 6: IGP metric stub — always None (all metrics equal in Phase 2)
+        .or_else(|| step_oldest_route(a, b))
+        .or_else(|| step_bgp_id(a, b))
+        .or_else(|| step_peer_ip(a, b))
+        .unwrap_or(Ordering::Equal)
 }
 
 pub fn select_best(routes: &[Route]) -> Option<&Route> {
-    todo!()
+    routes.iter().max_by(|a, b| compare_routes(a, b))
+}
+
+fn step_local_pref(a: &Route, b: &Route) -> Option<Ordering> {
+    let la = a.local_pref();
+    let lb = b.local_pref();
+    if la != lb { Some(la.cmp(&lb)) } else { None }
+}
+
+fn step_as_path_length(a: &Route, b: &Route) -> Option<Ordering> {
+    let la = a.as_path().map(|p| p.as_path_length()).unwrap_or(0);
+    let lb = b.as_path().map(|p| p.as_path_length()).unwrap_or(0);
+    if la != lb { Some(lb.cmp(&la)) } else { None } // shorter wins → reverse comparison
+}
+
+fn step_origin(a: &Route, b: &Route) -> Option<Ordering> {
+    match (a.origin(), b.origin()) {
+        (Some(oa), Some(ob)) if oa != ob => Some(ob.cmp(&oa)), // lower value wins → reverse
+        _ => None,
+    }
+}
+
+fn step_med(a: &Route, b: &Route) -> Option<Ordering> {
+    // Only compare if same neighboring AS
+    match (a.neighboring_as(), b.neighboring_as()) {
+        (Some(as_a), Some(as_b)) if as_a == as_b => {
+            let ma = a.med().unwrap_or(0);
+            let mb = b.med().unwrap_or(0);
+            if ma != mb { Some(mb.cmp(&ma)) } else { None } // lower MED wins → reverse
+        }
+        _ => None,
+    }
+}
+
+fn step_ebgp_over_ibgp(a: &Route, b: &Route) -> Option<Ordering> {
+    match (a.source.is_ebgp(), b.source.is_ebgp()) {
+        (true, false) => Some(Ordering::Greater),
+        (false, true) => Some(Ordering::Less),
+        _ => None,
+    }
+}
+
+fn step_oldest_route(a: &Route, b: &Route) -> Option<Ordering> {
+    // Older (earlier received_at) wins → reverse comparison
+    if a.received_at != b.received_at {
+        Some(b.received_at.cmp(&a.received_at))
+    } else {
+        None
+    }
+}
+
+fn step_bgp_id(a: &Route, b: &Route) -> Option<Ordering> {
+    let id_a = u32::from_be_bytes(a.peer_info.bgp_id.octets());
+    let id_b = u32::from_be_bytes(b.peer_info.bgp_id.octets());
+    if id_a != id_b { Some(id_b.cmp(&id_a)) } else { None } // lower wins → reverse
+}
+
+fn step_peer_ip(a: &Route, b: &Route) -> Option<Ordering> {
+    let ip_a = a.peer_info.peer_addr.ip();
+    let ip_b = b.peer_info.peer_addr.ip();
+    if ip_a != ip_b { Some(ip_b.cmp(&ip_a)) } else { None } // lower wins → reverse
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, SocketAddr};
-    use std::str::FromStr;
     use std::time::{Duration, Instant};
     use ipnetwork::Ipv4Network;
     use crate::bgp::attributes::{AsPath, AsPathSegment, Origin, PathAttribute};
