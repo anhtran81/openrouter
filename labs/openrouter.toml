@@ -1,8 +1,28 @@
-router_id = "10.0.0.2"
+router_id = "192.168.0.1"
 local_as = 65000
 hold_time = 90
+
+connected_prefixes = ["10.0.0.0/30", "10.0.0.4/30"]
 
 [[peers]]
 address = "10.0.0.1"
 remote_as = 65001
 hold_time = 90
+local_address = "10.0.0.2"
+inbound_route_map = "PERMIT-ALL"
+outbound_route_map = "PERMIT-ALL"
+
+[[peers]]
+address = "10.0.0.5"
+remote_as = 65002
+hold_time = 90
+local_address = "10.0.0.6"
+inbound_route_map = "PERMIT-ALL"
+outbound_route_map = "PERMIT-ALL"
+
+[[route_maps]]
+name = "PERMIT-ALL"
+
+[[route_maps.entries]]
+seq = 10
+action = "permit"
