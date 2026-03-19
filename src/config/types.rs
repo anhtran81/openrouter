@@ -1,5 +1,6 @@
 use serde::Deserialize;
 use std::net::Ipv4Addr;
+use ipnetwork::Ipv4Network;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct RouterConfig {
@@ -9,6 +10,10 @@ pub struct RouterConfig {
     pub hold_time: u64, // seconds
     #[serde(default)]
     pub peers: Vec<PeerConfig>,
+    #[serde(default)]
+    pub prefix_lists: Vec<PrefixList>,
+    #[serde(default)]
+    pub route_maps: Vec<RouteMap>,
 }
 
 fn default_hold_time() -> u64 {
@@ -21,11 +26,199 @@ pub struct PeerConfig {
     pub remote_as: u32,
     #[serde(default = "default_hold_time")]
     pub hold_time: u64,
+    #[serde(default)]
+    pub inbound_route_map: Option<String>,
+    #[serde(default)]
+    pub outbound_route_map: Option<String>,
+}
+
+// ── Policy types ──────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PolicyAction {
+    Permit,
+    Deny,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PrefixListEntry {
+    pub seq: u32,
+    pub action: PolicyAction,
+    pub prefix: Ipv4Network,
+    pub ge: Option<u8>,
+    pub le: Option<u8>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct PrefixList {
+    pub name: String,
+    pub entries: Vec<PrefixListEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MatchClause {
+    PrefixList { name: String },
+    Community { value: u32 },
+    AsPathContains { substring: String },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SetAction {
+    LocalPref { value: u32 },
+    NextHop { addr: Ipv4Addr },
+    Med { value: u32 },
+    CommunityAdd { values: Vec<u32> },
+    CommunityRemove { values: Vec<u32> },
+    CommunityReplace { values: Vec<u32> },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RouteMapEntry {
+    pub seq: u32,
+    pub action: PolicyAction,
+    #[serde(default)]
+    pub match_clauses: Vec<MatchClause>,
+    #[serde(default)]
+    pub set_actions: Vec<SetAction>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct RouteMap {
+    pub name: String,
+    pub entries: Vec<RouteMapEntry>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── New policy config tests ──────────────────────────────────────────────
+
+    #[test]
+    fn policy_action_permit_deserializes() {
+        let s = r#"action = "permit""#;
+        #[derive(Deserialize)]
+        struct Wrapper { action: PolicyAction }
+        let w: Wrapper = toml::from_str(s).expect("should deserialize");
+        assert_eq!(w.action, PolicyAction::Permit);
+    }
+
+    #[test]
+    fn policy_action_deny_deserializes() {
+        let s = r#"action = "deny""#;
+        #[derive(Deserialize)]
+        struct Wrapper { action: PolicyAction }
+        let w: Wrapper = toml::from_str(s).expect("should deserialize");
+        assert_eq!(w.action, PolicyAction::Deny);
+    }
+
+    #[test]
+    fn router_config_prefix_lists_deserialize() {
+        let toml_str = r#"
+router_id = "10.0.0.1"
+local_as = 65000
+
+[[prefix_lists]]
+name = "MY-LIST"
+
+[[prefix_lists.entries]]
+seq = 10
+action = "permit"
+prefix = "10.0.0.0/8"
+ge = 16
+le = 24
+"#;
+        let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize");
+        assert_eq!(config.prefix_lists.len(), 1);
+        assert_eq!(config.prefix_lists[0].name, "MY-LIST");
+        assert_eq!(config.prefix_lists[0].entries.len(), 1);
+        assert_eq!(config.prefix_lists[0].entries[0].seq, 10);
+        assert_eq!(config.prefix_lists[0].entries[0].action, PolicyAction::Permit);
+        assert_eq!(config.prefix_lists[0].entries[0].ge, Some(16));
+        assert_eq!(config.prefix_lists[0].entries[0].le, Some(24));
+    }
+
+    #[test]
+    fn router_config_route_maps_deserialize() {
+        let toml_str = r#"
+router_id = "10.0.0.1"
+local_as = 65000
+
+[[route_maps]]
+name = "MY-MAP"
+
+[[route_maps.entries]]
+seq = 10
+action = "permit"
+"#;
+        let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize");
+        assert_eq!(config.route_maps.len(), 1);
+        assert_eq!(config.route_maps[0].name, "MY-MAP");
+        assert_eq!(config.route_maps[0].entries.len(), 1);
+        assert_eq!(config.route_maps[0].entries[0].seq, 10);
+        assert_eq!(config.route_maps[0].entries[0].action, PolicyAction::Permit);
+    }
+
+    #[test]
+    fn peer_config_inbound_route_map_deserializes() {
+        let toml_str = r#"
+router_id = "10.0.0.1"
+local_as = 65000
+
+[[peers]]
+address = "10.0.0.2"
+remote_as = 65001
+inbound_route_map = "MY-MAP"
+"#;
+        let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize");
+        assert_eq!(config.peers[0].inbound_route_map, Some("MY-MAP".to_string()));
+    }
+
+    #[test]
+    fn peer_config_outbound_route_map_deserializes() {
+        let toml_str = r#"
+router_id = "10.0.0.1"
+local_as = 65000
+
+[[peers]]
+address = "10.0.0.2"
+remote_as = 65001
+outbound_route_map = "OUT-MAP"
+"#;
+        let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize");
+        assert_eq!(config.peers[0].outbound_route_map, Some("OUT-MAP".to_string()));
+    }
+
+    #[test]
+    fn router_config_without_policy_fields_deserializes_backward_compat() {
+        let toml_str = r#"
+router_id = "10.0.0.1"
+local_as = 65000
+"#;
+        let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize without policy fields");
+        assert!(config.prefix_lists.is_empty());
+        assert!(config.route_maps.is_empty());
+    }
+
+    #[test]
+    fn peer_config_without_policy_fields_deserializes_backward_compat() {
+        let toml_str = r#"
+router_id = "10.0.0.1"
+local_as = 65000
+
+[[peers]]
+address = "10.0.0.2"
+remote_as = 65001
+"#;
+        let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize without policy fields");
+        assert_eq!(config.peers[0].inbound_route_map, None);
+        assert_eq!(config.peers[0].outbound_route_map, None);
+    }
+
+    // ── Existing tests ───────────────────────────────────────────────────────
 
     #[test]
     fn router_config_deserializes_from_toml() {
