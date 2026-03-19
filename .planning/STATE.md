@@ -1,7 +1,7 @@
 # Project State: OpenRouter
 
 ## Current Phase
-Phase 1: BGP Types, Codec, and FSM — **In Progress** (Plan 1 of 3 complete)
+Phase 1: BGP Types, Codec, and FSM — **In Progress** (Plan 2 of 3 complete)
 
 ## Progress
 - [x] PROJECT.md created
@@ -10,7 +10,7 @@ Phase 1: BGP Types, Codec, and FSM — **In Progress** (Plan 1 of 3 complete)
 - [x] ROADMAP.md created (9 phases)
 - [x] Phase 1 planned
 - [x] Phase 1 Plan 01 executed (BGP wire types, BgpCodec, capabilities)
-- [ ] Phase 1 Plan 02 (BGP FSM)
+- [x] Phase 1 Plan 02 executed (BGP FSM — pure state machine with 21 tests)
 - [ ] Phase 1 Plan 03 (Session task + Peer Manager)
 - [ ] Phase 1 executed
 
@@ -40,6 +40,9 @@ Phase 1: BGP Types, Codec, and FSM — **In Progress** (Plan 1 of 3 complete)
 | 2026-03-19 | Single binary crate with lib.rs (not workspace) | Keeps it simple; lib.rs needed for cargo test --lib |
 | 2026-03-19 | anyhow pinned to 1.x (plan said 2.x) | anyhow v2 does not exist on crates.io; 1.x is current stable |
 | 2026-03-19 | UPDATE opaque Vec<u8> in Phase 1 | Phase 2 will parse UPDATE path attributes |
+| 2026-03-19 | FSM clones state at top of handle() | Avoids Rust borrow conflicts in exhaustive match on (State, Event) |
+| 2026-03-19 | ManualStop in Idle is a no-op | No TCP connection exists, so no messages or cleanup needed |
+| 2026-03-19 | TcpConnectionFails in OpenSent → Active | Preserves retry possibility per RFC 4271 (not → Idle) |
 
 ## Notes
 - Phase 8 (NETCONF/YANG) flagged for deeper research — no off-the-shelf Rust NETCONF server
@@ -48,8 +51,8 @@ Phase 1: BGP Types, Codec, and FSM — **In Progress** (Plan 1 of 3 complete)
 - Rust toolchain installed during Plan 01 execution (was not pre-installed)
 
 ## Last Session
-- **Stopped at:** Completed Phase 1 Plan 01 (01-01-PLAN.md)
-- **Timestamp:** 2026-03-19T06:14:13Z
+- **Stopped at:** Completed Phase 1 Plan 02 (01-02-PLAN.md)
+- **Timestamp:** 2026-03-19T06:19:15Z
 
 ---
 *Last updated: 2026-03-19*

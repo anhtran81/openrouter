@@ -7,15 +7,15 @@
 
 ### BGP Session (SES)
 
-- [ ] **SES-01**: Router establishes BGP session with FRR peer (full FSM: Idle → Established)
+- [x] **SES-01**: Router establishes BGP session with FRR peer (full FSM: Idle → Established)
 - [x] **SES-02**: Router handles all 4 BGP message types (OPEN, UPDATE, KEEPALIVE, NOTIFICATION)
 - [x] **SES-03**: Router negotiates capabilities in OPEN message (RFC 5492)
 - [x] **SES-04**: Router advertises and handles 4-byte ASN capability (RFC 6793)
-- [ ] **SES-05**: Router negotiates hold timer to minimum of both peers' values
-- [ ] **SES-06**: Router sends KEEPALIVE at 1/3 negotiated hold time
-- [ ] **SES-07**: Router tears down session with NOTIFICATION on hold timer expiry
+- [x] **SES-05**: Router negotiates hold timer to minimum of both peers' values
+- [x] **SES-06**: Router sends KEEPALIVE at 1/3 negotiated hold time
+- [x] **SES-07**: Router tears down session with NOTIFICATION on hold timer expiry
 - [ ] **SES-08**: Router handles connection collision detection (RFC 4271 §6.8)
-- [ ] **SES-09**: Router implements SendHoldTimer (RFC 9687)
+- [x] **SES-09**: Router implements SendHoldTimer (RFC 9687)
 - [ ] **SES-10**: Router supports multiple simultaneous BGP peers
 - [x] **SES-11**: Router uses cancel-safe message framing (tokio_util::codec::Framed)
 
@@ -79,7 +79,7 @@
 
 ### Testing (TST)
 
-- [ ] **TST-01**: Unit tests cover BGP FSM state transitions exhaustively
+- [x] **TST-01**: Unit tests cover BGP FSM state transitions exhaustively
 - [ ] **TST-02**: Unit tests cover path selection algorithm (all 9 steps)
 - [ ] **TST-03**: Unit tests cover UPDATE message parsing including malformed attributes
 - [ ] **TST-04**: Integration tests validate eBGP session with FRR in Containerlab
@@ -125,7 +125,7 @@
 | Requirement | Phase | Status |
 |-------------|-------|--------|
 | SES-01..11 | Phase 1: BGP Types, Codec, and FSM | Pending |
-| TST-01 | Phase 1: BGP Types, Codec, and FSM | Pending |
+| TST-01 | Phase 1: BGP Types, Codec, and FSM | Complete |
 | RTE-01..09 | Phase 2: UPDATE Parsing and RIB Pipeline | Pending |
 | TST-02..03 | Phase 2: UPDATE Parsing and RIB Pipeline | Pending |
 | POL-01..05 | Phase 3: Policy Engine | Pending |

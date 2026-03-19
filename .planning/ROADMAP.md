@@ -16,7 +16,7 @@
 
 Plans:
 - [x] 01-01-PLAN.md — Workspace scaffold, BGP message types, BgpCodec, capabilities
-- [ ] 01-02-PLAN.md — BGP FSM (exhaustive match, all 6 states, RFC 6608 subcodes)
+- [x] 01-02-PLAN.md — BGP FSM (exhaustive match, all 6 states, RFC 6608 subcodes)
 - [ ] 01-03-PLAN.md — Peer session task (Tokio actor) + Peer Manager (whitelist, collision)
 - [ ] 01-04-PLAN.md — Lab topology document + Containerlab FRR smoke test
 **Key deliverables:**
