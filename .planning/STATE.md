@@ -3,20 +3,20 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
 status: unknown
-stopped_at: Completed Phase 1 Plan 04 (01-04-PLAN.md) — Phase 1 fully complete
-last_updated: "2026-03-19T06:40:25.454Z"
+stopped_at: Completed 02-01-PLAN.md
+last_updated: "2026-03-19T07:13:30.293Z"
 progress:
   total_phases: 9
   completed_phases: 1
-  total_plans: 4
-  completed_plans: 4
+  total_plans: 8
+  completed_plans: 5
 ---
 
 # Project State: OpenRouter
 
 ## Current Phase
 
-Phase 2: UPDATE Parsing and RIB Pipeline — **Not Started** (Phase 1 complete)
+Phase 2: UPDATE Parsing and RIB Pipeline — **In Progress** (Plan 01 complete)
 
 ## Progress
 
@@ -30,13 +30,14 @@ Phase 2: UPDATE Parsing and RIB Pipeline — **Not Started** (Phase 1 complete)
 - [x] Phase 1 Plan 03 executed (Session task + Peer Manager + collision detection)
 - [x] Phase 1 Plan 04 executed (Lab topology plan + Containerlab FRR smoke test files)
 - [x] Phase 1 executed
+- [x] Phase 2 Plan 01 executed (UPDATE wire parser + PathAttribute types, RFC 7606 error handling, 19 new tests)
 
 ## Phase Status
 
 | Phase | Status | Started | Completed |
 |-------|--------|---------|-----------|
 | 1 - BGP Types, Codec, and FSM | Complete | 2026-03-19 | 2026-03-19 |
-| 2 - UPDATE Parsing and RIB Pipeline | Not Started | — | — |
+| 2 - UPDATE Parsing and RIB Pipeline | In Progress | 2026-03-19 | — |
 | 3 - Policy Engine | Not Started | — | — |
 | 4 - FIB and Packet Forwarding | Not Started | — | — |
 | 5 - eBGP Peering | Not Started | — | — |
@@ -65,6 +66,9 @@ Phase 2: UPDATE Parsing and RIB Pipeline — **Not Started** (Phase 1 complete)
 | 2026-03-19 | InitiateTcpConnect no-op in session task | PeerManager retry loop owns reconnect; session task does not self-reconnect |
 | 2026-03-19 | IP/AS scheme pinned in labs/topology-plan.md | AS 65000 openrouter, AS 65001 frr-1, AS 65002 frr-2 — do not change in subsequent phases |
 | 2026-03-19 | no bgp ebgp-requires-policy in FRR is Phase 1-2 workaround | RFC 8212 satisfied by Phase 3 policy engine; must be removed from frr.conf when Phase 3 is complete |
+| 2026-03-19 | RFC 7606 three-way error handling in UPDATE parser | SessionReset for ORIGIN/AS_PATH, TreatAsWithdraw for NEXT_HOP/LOCAL_PREF, AttributeDiscard for MED/COMMUNITY/AGGREGATOR — per RFC 7606 §2 table |
+| 2026-03-19 | AS_SET counts as 1 in as_path_length() | RFC 4271 §9.1.2.2 spec; plan acceptance criterion of 3 for mixed path appears to be a typo (correct is 2) |
+| 2026-03-19 | 4-byte ASN format assumed for all AS_PATH parsing | peer_has_4byte_asn=true always; 2-byte AS_PATH not supported in Phase 2 |
 
 ## Notes
 
@@ -75,8 +79,8 @@ Phase 2: UPDATE Parsing and RIB Pipeline — **Not Started** (Phase 1 complete)
 
 ## Last Session
 
-- **Stopped at:** Completed Phase 1 Plan 04 (01-04-PLAN.md) — Phase 1 fully complete
-- **Timestamp:** 2026-03-19T06:33:00Z
+- **Stopped at:** Completed 02-01-PLAN.md
+- **Timestamp:** 2026-03-19T07:11:46Z
 
 ---
 *Last updated: 2026-03-19*
