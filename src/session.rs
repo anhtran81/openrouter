@@ -257,12 +257,15 @@ pub async fn peer_session_task(
     let mut keepalive_timer: Option<tokio::time::Interval> = None;
     let mut send_hold_timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
 
-    // Fire the initial FSM event
-    let initial_actions = if is_outgoing {
-        fsm.handle(Event::AutomaticStart)
-    } else {
-        fsm.handle(Event::TcpConnectionEstablished { is_outgoing: false })
-    };
+    // Fire the initial FSM events.
+    // The FSM starts in Idle. We need AutomaticStart (Idle→Connect) first,
+    // then TcpConnectionEstablished (Connect→OpenSent, which sends OPEN).
+    // This applies to both outgoing (PeerManager already connected TCP)
+    // and incoming (PeerManager accepted TCP) connections.
+    let start_actions = fsm.handle(Event::AutomaticStart);
+    let tcp_actions = fsm.handle(Event::TcpConnectionEstablished { is_outgoing });
+    let mut initial_actions = start_actions;
+    initial_actions.extend(tcp_actions);
 
     let negotiated = fsm.negotiated_hold_time;
     if execute_actions(
