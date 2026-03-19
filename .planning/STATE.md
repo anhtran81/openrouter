@@ -3,20 +3,20 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
 status: unknown
-stopped_at: Completed 04-01-PLAN.md
-last_updated: "2026-03-19T08:26:56.906Z"
+stopped_at: Completed 04-02-PLAN.md
+last_updated: "2026-03-19T08:33:49Z"
 progress:
   total_phases: 9
   completed_phases: 3
   total_plans: 13
-  completed_plans: 11
+  completed_plans: 12
 ---
 
 # Project State: OpenRouter
 
 ## Current Phase
 
-Phase 4: FIB and Packet Forwarding — **In Progress** (Plan 01 complete)
+Phase 4: FIB and Packet Forwarding — **In Progress** (Plans 01-02 complete)
 
 ## Progress
 
@@ -38,6 +38,7 @@ Phase 4: FIB and Packet Forwarding — **In Progress** (Plan 01 complete)
 - [x] Phase 3 Plan 01 executed (Policy engine: prefix list ge/le matching, route map evaluation, RFC 8212 eBGP enforcement, 24 new tests)
 - [x] Phase 3 Plan 02 executed (RibManager wired to policy engine: apply_inbound/apply_outbound in pipeline, RFC 8212 live enforcement, FRR workaround removed, 7 new tests)
 - [x] Phase 4 Plan 01 executed (FibSink trait + FibSyncTask reconcile actor, MockFibSink, 7 unit tests, rtnetlink = 0.20 added)
+- [x] Phase 4 Plan 02 executed (NetlinkFib via rtnetlink 0.20 RouteMessageBuilder, RibManager FIB wiring with connected_prefixes reachability filter, 6 new tests, 176 total)
 
 ## Phase Status
 
@@ -94,6 +95,9 @@ Phase 4: FIB and Packet Forwarding — **In Progress** (Plan 01 complete)
 | 2026-03-19 | async-trait used for FibSink instead of RPITIT | mockall 0.12 does not support return-position impl Trait in traits on stable Rust 2021 |
 | 2026-03-19 | MockFibSink .returning() returns Result directly (not Box::pin) | async_trait desugars trait so mock sees sync return type |
 | 2026-03-19 | No del_route on gateway change — add_route overwrites | del_route only for prefixes absent from new snapshot |
+| 2026-03-19 | async_trait applied on NetlinkFib FibSink impl | matches Plan 01 trait definition using async-trait crate; mockall 0.12 requires it |
+| 2026-03-19 | try_send in trigger_fib_sync — channel-full drops sync | pending sync means reconcile is already queued; coalescing intentional at lab scale |
+| 2026-03-19 | connected_prefixes serde(default) → empty Vec | existing configs work; empty vec means all next-hops excluded with tracing::warn |
 
 ## Notes
 
@@ -104,8 +108,8 @@ Phase 4: FIB and Packet Forwarding — **In Progress** (Plan 01 complete)
 
 ## Last Session
 
-- **Stopped at:** Completed 04-01-PLAN.md
-- **Timestamp:** 2026-03-19T08:02:00Z
+- **Stopped at:** Completed 04-02-PLAN.md
+- **Timestamp:** 2026-03-19T08:33:49Z
 
 ---
 *Last updated: 2026-03-19*
