@@ -44,9 +44,9 @@ created: 2026-03-19
 | 02-01-04 | 01 | 1 | RTE-09 | unit | `cargo test --lib bgp::update::tests::community` | ❌ W0 | ⬜ pending |
 | 02-01-05 | 01 | 1 | TST-03 | unit | `cargo test --lib bgp::update::tests::truncated bgp::update::tests::zero_len` | ❌ W0 | ⬜ pending |
 | 02-02-01 | 02 | 2 | RTE-05 | unit | `cargo test --lib rib::` | ❌ W0 | ⬜ pending |
-| 02-02-02 | 02 | 2 | RTE-06,RTE-07 | unit | `cargo test --lib decision::` | ❌ W0 | ⬜ pending |
-| 02-02-03 | 02 | 2 | TST-02 | unit | `cargo test --lib decision::tests` | ❌ W0 | ⬜ pending |
-| 02-03-01 | 03 | 3 | RTE-08 | unit | `cargo test --lib rib::manager::tests::update_packing` | ❌ W0 | ⬜ pending |
+| 02-03-01 | 03 | 3 | RTE-06,RTE-07 | unit | `cargo test --lib decision::` | ❌ W0 | ⬜ pending |
+| 02-03-02 | 03 | 3 | TST-02 | unit | `cargo test --lib decision::tests` | ❌ W0 | ⬜ pending |
+| 02-04-01 | 04 | 4 | RTE-08 | unit | `cargo test --lib rib::manager::tests::update_packing` | ❌ W0 | ⬜ pending |
 
 *Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
 
