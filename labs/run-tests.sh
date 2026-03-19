@@ -249,6 +249,13 @@ else
     fail "TST-06: OpenRouter kernel FIB has iBGP-learned prefix 10.103.0.0/24"
 fi
 
+# Test 4e: End-to-end ping forwarding (frr-1 → frr-2 prefix via OpenRouter)
+if docker exec clab-${TOPOLOGY_NAME}-frr-1 ping -c 3 -W 2 10.101.0.1 > /dev/null 2>&1; then
+    pass "TST-06: Ping from frr-1 to frr-2 prefix 10.101.0.1 succeeds (end-to-end forwarding)"
+else
+    fail "TST-06: Ping from frr-1 to frr-2 prefix 10.101.0.1 succeeds (end-to-end forwarding)"
+fi
+
 echo ""
 
 # ── Section 5: TST-07 — ISP Topology Smoke Test ──────────────────────────────

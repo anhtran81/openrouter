@@ -90,7 +90,7 @@ sudo docker exec clab-openrouter-isp-frr-2 vtysh -c "show bgp summary"
 
 Check OpenRouter Loc-RIB via gRPC:
 ```bash
-grpcurl -plaintext localhost:50051 openrouter.ManagementService/GetOperationalState
+grpcurl -plaintext localhost:50051 openrouter.v1.ManagementService/Get
 ```
 
 ## Run Automated Tests
@@ -138,11 +138,11 @@ Use `grpcurl` or any gRPC client against `localhost:50051`:
 grpcurl -plaintext localhost:50051 list
 
 # Query operational state (Loc-RIB routes)
-grpcurl -plaintext localhost:50051 openrouter.ManagementService/GetOperationalState
+grpcurl -plaintext localhost:50051 openrouter.v1.ManagementService/Get
 
 # Apply configuration update
 grpcurl -plaintext -d '{"router_id": "192.168.0.1", "local_as": 65000}' \
-  localhost:50051 openrouter.ManagementService/ApplyConfig
+  localhost:50051 openrouter.v1.ManagementService/EditConfig
 ```
 
 Without `management_addr` in the config, the gRPC server is disabled and TST-04 gRPC assertions
