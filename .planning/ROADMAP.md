@@ -145,7 +145,11 @@ Plans:
 **Goal:** Eliminate the iBGP full-mesh requirement by operating as a route reflector — reflecting routes between clients and non-clients with correct loop prevention attributes.
 **Requirements:** RR-01, RR-02, RR-03, RR-04, RR-05, RR-06
 **Depends on:** Phase 6
-**Plans:** ~2 plans
+**Plans:** 2 plans
+
+Plans:
+- [ ] 07-01-PLAN.md — RFC 4456 code: PathAttribute variants, config fields, UPDATE parser/encoder, loop prevention, reflection logic, ORIGINATOR_ID decision tiebreaker
+- [ ] 07-02-PLAN.md — Containerlab topology extension: add frr-rr RR client, openrouter.toml cluster_id
 **Key deliverables:**
 - Route reflector role configurable per-peer: distinguish RR clients from non-clients
 - ORIGINATOR_ID (type 9): added on first reflection, set to BGP ID of route originator (RR-02)
