@@ -3,20 +3,20 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
 status: unknown
-stopped_at: Completed 08-02-PLAN.md
-last_updated: "2026-03-19T10:46:00.000Z"
+stopped_at: Completed 08-03-PLAN.md
+last_updated: "2026-03-19T10:50:25.540Z"
 progress:
   total_phases: 9
-  completed_phases: 7
+  completed_phases: 8
   total_plans: 22
-  completed_plans: 21
+  completed_plans: 22
 ---
 
 # Project State: OpenRouter
 
 ## Current Phase
 
-Phase 8: NETCONF/YANG Management Interface — **In Progress** (Plans 01 + 02 complete, Plan 03 pending)
+Phase 8: NETCONF/YANG Management Interface — **Complete** (Plans 01 + 02 + 03 complete)
 
 ## Progress
 
@@ -134,6 +134,9 @@ Phase 8: NETCONF/YANG Management Interface — **In Progress** (Plans 01 + 02 co
 | 2026-03-19 | handle_soft_reconfig rebuilds PolicyDb before replay | Prevents stale policy applying to replayed Adj-RIB-In routes (Pitfall 3); config swap + PolicyDb rebuild must be first action |
 | 2026-03-19 | Snapshot via all_routes_cloned() before LocRib::clear() | Avoids borrow conflict between adj_rib_in (read) and loc_rib (mutate) during soft-reconfig replay |
 | 2026-03-19 | select_and_install_best_for_prefix as private helper | Encapsulates per-prefix policy re-application + decision process; reuses existing pipeline without code duplication |
+| 2026-03-19 | management module added to main.rs binary mod tree | Was in lib.rs only; router.rs in binary crate could not import ManagementServer without it |
+| 2026-03-19 | management_addr: Option<String> not Option<SocketAddr> | Simpler serde without custom deserializer; parsed at runtime in Router::run() |
+| 2026-03-19 | GetOperationalState queries Loc-RIB via GetLocRib oneshot | Keeps RibManager as single data owner; no shared state needed for management queries |
 
 ## Notes
 
@@ -144,7 +147,7 @@ Phase 8: NETCONF/YANG Management Interface — **In Progress** (Plans 01 + 02 co
 
 ## Last Session
 
-- **Stopped at:** Completed 08-02-PLAN.md
+- **Stopped at:** Completed 08-03-PLAN.md
 - **Timestamp:** 2026-03-19T10:46:00Z
 
 ---

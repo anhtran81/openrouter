@@ -74,7 +74,7 @@
 
 - [x] **MGT-01**: Router provides NETCONF interface for configuration (RFC 6241)
 - [x] **MGT-02**: Router uses YANG data model for configuration schema (RFC 7950)
-- [ ] **MGT-03**: NETCONF supports get-config and edit-config operations
+- [x] **MGT-03**: NETCONF supports get-config and edit-config operations
 - [x] **MGT-04**: Configuration changes apply without session teardown (soft reconfiguration)
 
 ### Testing (TST)
