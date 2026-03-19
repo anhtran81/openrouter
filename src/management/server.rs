@@ -1,0 +1,156 @@
+pub mod openrouter_v1 {
+    tonic::include_proto!("openrouter.v1");
+}
+
+use openrouter_v1::management_service_server::ManagementService;
+use openrouter_v1::{
+    GetConfigRequest, GetConfigResponse, EditConfigRequest, EditConfigResponse,
+    GetRequest, GetResponse,
+};
+use tonic::{Request, Response, Status};
+use tokio::sync::mpsc;
+use crate::management::commands::{ManagementCommand, OperationalState as OpsState};
+
+pub struct ManagementServer {
+    management_tx: mpsc::Sender<ManagementCommand>,
+}
+
+impl ManagementServer {
+    pub fn new(management_tx: mpsc::Sender<ManagementCommand>) -> Self {
+        Self { management_tx }
+    }
+}
+
+#[tonic::async_trait]
+impl ManagementService for ManagementServer {
+    async fn get_config(
+        &self,
+        _request: Request<GetConfigRequest>,
+    ) -> Result<Response<GetConfigResponse>, Status> {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        self.management_tx
+            .send(ManagementCommand::GetConfig { reply_tx })
+            .await
+            .map_err(|_| Status::internal("management channel closed"))?;
+        let config = reply_rx.await
+            .map_err(|_| Status::internal("no response from router"))?;
+        Ok(Response::new(GetConfigResponse {
+            config: Some(router_config_to_proto(config)),
+        }))
+    }
+
+    async fn edit_config(
+        &self,
+        request: Request<EditConfigRequest>,
+    ) -> Result<Response<EditConfigResponse>, Status> {
+        let proto_config = request.into_inner().config
+            .ok_or_else(|| Status::invalid_argument("config field required"))?;
+        let new_config = router_config_from_proto(proto_config)
+            .map_err(|e| Status::invalid_argument(format!("invalid config: {e}")))?;
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        self.management_tx
+            .send(ManagementCommand::EditConfig { new_config, reply_tx })
+            .await
+            .map_err(|_| Status::internal("management channel closed"))?;
+        match reply_rx.await.map_err(|_| Status::internal("no response"))? {
+            Ok(()) => Ok(Response::new(EditConfigResponse { success: true, error: String::new() })),
+            Err(e) => Ok(Response::new(EditConfigResponse { success: false, error: e })),
+        }
+    }
+
+    async fn get(
+        &self,
+        _request: Request<GetRequest>,
+    ) -> Result<Response<GetResponse>, Status> {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        self.management_tx
+            .send(ManagementCommand::GetOperationalState { reply_tx })
+            .await
+            .map_err(|_| Status::internal("management channel closed"))?;
+        let ops = reply_rx.await
+            .map_err(|_| Status::internal("no response from router"))?;
+        Ok(Response::new(ops_state_to_proto_response(ops)))
+    }
+}
+
+// ── Conversion helpers (RouterConfig ↔ proto) ────────────────────────────────
+
+pub fn router_config_to_proto(config: crate::config::types::RouterConfig) -> openrouter_v1::RouterConfigProto {
+    use openrouter_v1::PeerConfigProto;
+    openrouter_v1::RouterConfigProto {
+        router_id: config.router_id.to_string(),
+        local_as: config.local_as,
+        hold_time: config.hold_time,
+        cluster_id: config.cluster_id.map(|id| id.to_string()).unwrap_or_default(),
+        peers: config.peers.into_iter().map(|p| PeerConfigProto {
+            address: p.address.to_string(),
+            remote_as: p.remote_as,
+            hold_time: p.hold_time,
+            inbound_route_map: p.inbound_route_map.unwrap_or_default(),
+            outbound_route_map: p.outbound_route_map.unwrap_or_default(),
+            local_address: p.local_address.map(|a| a.to_string()).unwrap_or_default(),
+            rr_client: p.rr_client,
+        }).collect(),
+    }
+}
+
+pub fn router_config_from_proto(proto: openrouter_v1::RouterConfigProto) -> Result<crate::config::types::RouterConfig, String> {
+    use crate::config::types::PeerConfig;
+    let router_id = proto.router_id.parse::<std::net::Ipv4Addr>()
+        .map_err(|e| format!("invalid router_id: {e}"))?;
+    let cluster_id = if proto.cluster_id.is_empty() {
+        None
+    } else {
+        Some(proto.cluster_id.parse::<std::net::Ipv4Addr>()
+            .map_err(|e| format!("invalid cluster_id: {e}"))?)
+    };
+    let peers = proto.peers.into_iter().map(|p| -> Result<PeerConfig, String> {
+        Ok(PeerConfig {
+            address: p.address.parse().map_err(|e| format!("invalid peer address: {e}"))?,
+            remote_as: p.remote_as,
+            hold_time: p.hold_time,
+            inbound_route_map: if p.inbound_route_map.is_empty() { None } else { Some(p.inbound_route_map) },
+            outbound_route_map: if p.outbound_route_map.is_empty() { None } else { Some(p.outbound_route_map) },
+            local_address: if p.local_address.is_empty() { None } else {
+                Some(p.local_address.parse().map_err(|e| format!("invalid local_address: {e}"))?)
+            },
+            rr_client: p.rr_client,
+        })
+    }).collect::<Result<Vec<_>, _>>()?;
+    Ok(crate::config::types::RouterConfig {
+        router_id,
+        local_as: proto.local_as,
+        hold_time: proto.hold_time,
+        peers,
+        prefix_lists: vec![],    // prefix_lists not in proto for v1 (set via TOML only)
+        route_maps: vec![],       // route_maps not in proto for v1 (set via TOML only)
+        connected_prefixes: vec![],
+        cluster_id,
+    })
+}
+
+fn ops_state_to_proto_response(ops: OpsState) -> GetResponse {
+    use openrouter_v1::{BgpNeighborSummary, RibEntry, OperationalState};
+    GetResponse {
+        state: Some(OperationalState {
+            neighbors: ops.neighbors.into_iter().map(|(addr, state, prefixes)| {
+                BgpNeighborSummary { peer_address: addr, state, prefixes_received: prefixes }
+            }).collect(),
+            loc_rib: ops.loc_rib.into_iter().map(|(prefix, next_hop, as_path)| {
+                RibEntry { prefix, next_hop, as_path, local_pref: 0 }
+            }).collect(),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc;
+
+    #[test]
+    fn management_server_constructs_without_panic() {
+        let (tx, _rx) = mpsc::channel(8);
+        let _server = ManagementServer::new(tx);
+    }
+}

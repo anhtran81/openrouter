@@ -2,6 +2,7 @@ pub mod bgp;
 pub mod fib;
 pub mod config;
 pub mod decision;
+pub mod management;
 pub mod policy;
 pub mod rib;
 pub mod session;

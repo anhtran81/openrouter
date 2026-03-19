@@ -1,0 +1,24 @@
+use tokio::sync::oneshot;
+use crate::config::types::RouterConfig;
+
+/// Operational state snapshot for gRPC Get response.
+#[derive(Debug, Clone, Default)]
+pub struct OperationalState {
+    /// (peer_addr_string, session_state_string, prefixes_received)
+    pub neighbors: Vec<(String, String, u64)>,
+    /// Loc-RIB entries as (prefix_string, next_hop_string, as_path_string)
+    pub loc_rib: Vec<(String, String, String)>,
+}
+
+pub enum ManagementCommand {
+    GetConfig {
+        reply_tx: oneshot::Sender<RouterConfig>,
+    },
+    EditConfig {
+        new_config: RouterConfig,
+        reply_tx: oneshot::Sender<Result<(), String>>,
+    },
+    GetOperationalState {
+        reply_tx: oneshot::Sender<OperationalState>,
+    },
+}
