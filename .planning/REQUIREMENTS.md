@@ -26,8 +26,8 @@
 - [x] **RTE-03**: Router handles optional attributes (MED, COMMUNITY, AGGREGATOR)
 - [x] **RTE-04**: Router implements RFC 7606 error handling (treat-as-withdraw, not session reset)
 - [x] **RTE-05**: Router maintains three-table RIB (Adj-RIB-In, Loc-RIB, Adj-RIB-Out)
-- [ ] **RTE-06**: Router implements full 9-step BGP path selection algorithm (RFC 4271 §9.1)
-- [ ] **RTE-07**: Router correctly compares MED only within same neighboring AS
+- [x] **RTE-06**: Router implements full 9-step BGP path selection algorithm (RFC 4271 §9.1)
+- [x] **RTE-07**: Router correctly compares MED only within same neighboring AS
 - [ ] **RTE-08**: Router generates UPDATE messages with proper NLRI packing
 - [x] **RTE-09**: Router handles BGP communities (RFC 1997) — match, set, propagate
 
@@ -80,7 +80,7 @@
 ### Testing (TST)
 
 - [x] **TST-01**: Unit tests cover BGP FSM state transitions exhaustively
-- [ ] **TST-02**: Unit tests cover path selection algorithm (all 9 steps)
+- [x] **TST-02**: Unit tests cover path selection algorithm (all 9 steps)
 - [x] **TST-03**: Unit tests cover UPDATE message parsing including malformed attributes
 - [ ] **TST-04**: Integration tests validate eBGP session with FRR in Containerlab
 - [ ] **TST-05**: Integration tests validate iBGP + route reflector topology

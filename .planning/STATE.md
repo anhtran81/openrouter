@@ -3,20 +3,20 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
 status: unknown
-stopped_at: Completed 02-01-PLAN.md
-last_updated: "2026-03-19T07:17:38.830Z"
+stopped_at: Completed 02-02-PLAN.md
+last_updated: "2026-03-19T07:22:47.351Z"
 progress:
   total_phases: 9
   completed_phases: 1
   total_plans: 8
-  completed_plans: 6
+  completed_plans: 7
 ---
 
 # Project State: OpenRouter
 
 ## Current Phase
 
-Phase 2: UPDATE Parsing and RIB Pipeline — **In Progress** (Plans 01-02 complete)
+Phase 2: UPDATE Parsing and RIB Pipeline — **In Progress** (Plans 01-03 complete)
 
 ## Progress
 
@@ -32,6 +32,7 @@ Phase 2: UPDATE Parsing and RIB Pipeline — **In Progress** (Plans 01-02 comple
 - [x] Phase 1 executed
 - [x] Phase 2 Plan 01 executed (UPDATE wire parser + PathAttribute types, RFC 7606 error handling, 19 new tests)
 - [x] Phase 2 Plan 02 executed (RIB tables: AdjRibIn, LocRib, AdjRibOut with 28 unit tests)
+- [x] Phase 2 Plan 03 executed (BGP decision process: compare_routes + select_best, RFC 4271 §9.1.2 nine-step algorithm, 18 unit tests)
 
 ## Phase Status
 
@@ -72,6 +73,8 @@ Phase 2: UPDATE Parsing and RIB Pipeline — **In Progress** (Plans 01-02 comple
 | 2026-03-19 | 4-byte ASN format assumed for all AS_PATH parsing | peer_has_4byte_asn=true always; 2-byte AS_PATH not supported in Phase 2 |
 | 2026-03-19 | HashMap<(Ipv4Addr, u8), Route> for AdjRibIn inner table | Avoids iptrie API uncertainty from research; correct at lab scale |
 | 2026-03-19 | HashMap<Ipv4Network, Route> for LocRib | Ipv4Network is Hash+Eq in ipnetwork 0.20; direct use as key avoids reconstruction |
+| 2026-03-19 | Option<Ordering> chain for compare_routes | Each step returns None (tie) or Some(ord); .or_else() composes all 9 steps cleanly, each independently readable |
+| 2026-03-19 | Missing MED treated as 0 in step_med | No-MED route beats MED=100 route from same AS — explicit plan requirement |
 
 ## Notes
 
@@ -82,8 +85,8 @@ Phase 2: UPDATE Parsing and RIB Pipeline — **In Progress** (Plans 01-02 comple
 
 ## Last Session
 
-- **Stopped at:** Completed 02-02-PLAN.md
-- **Timestamp:** 2026-03-19T07:16:45Z
+- **Stopped at:** Completed 02-03-PLAN.md
+- **Timestamp:** 2026-03-19T07:21:56Z
 
 ---
 *Last updated: 2026-03-19*
