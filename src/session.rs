@@ -1,0 +1,352 @@
+use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Duration;
+use futures::{SinkExt, StreamExt};
+use tokio::net::TcpStream;
+use tokio_util::codec::Framed;
+
+use crate::bgp::codec::{BgpCodec, BgpCodecError};
+use crate::bgp::fsm::{Action, Event, Fsm, State};
+use crate::bgp::messages::{BgpMessage, NotificationMessage, OpenMessage};
+use crate::config::types::{PeerConfig, RouterConfig};
+
+// ============================================================================
+// Channel message types
+// ============================================================================
+
+#[derive(Debug)]
+pub enum PeerCommand {
+    Shutdown,
+    /// Placeholder for Phase 2 UPDATE sending
+    SendUpdate(OpenMessage),
+}
+
+#[derive(Debug)]
+pub enum PeerEvent {
+    SessionEstablished {
+        peer_addr: SocketAddr,
+        negotiated_hold_time: Duration,
+        peer_open: OpenMessage,
+    },
+    SessionDown {
+        peer_addr: SocketAddr,
+        reason: crate::bgp::fsm::SessionDownReason,
+    },
+    /// Opaque in Phase 1 — Phase 2 will parse UPDATE path attributes
+    UpdateReceived {
+        peer_addr: SocketAddr,
+        payload: Vec<u8>,
+    },
+}
+
+// ============================================================================
+// Helper: map incoming BGP message to FSM event
+// ============================================================================
+
+fn msg_to_event(msg: BgpMessage) -> Event {
+    match msg {
+        BgpMessage::Open(open) => Event::BgpOpen(open),
+        BgpMessage::Keepalive => Event::KeepaliveMsg,
+        BgpMessage::Update(_payload) => Event::UpdateMsg,
+        BgpMessage::Notification(notif) => Event::NotifyMsg(notif),
+    }
+}
+
+// ============================================================================
+// Action executor
+// ============================================================================
+
+/// Execute a Vec<Action> produced by the FSM.
+///
+/// Returns Err(()) if the session should terminate (CloseTcpConnection received).
+async fn execute_actions(
+    actions: Vec<Action>,
+    framed: &mut Framed<TcpStream, BgpCodec>,
+    hold_timer: &mut Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    keepalive_timer: &mut Option<tokio::time::Interval>,
+    send_hold_timer: &mut Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    connect_retry_timer: &mut Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    peer_tx: &tokio::sync::mpsc::Sender<PeerEvent>,
+    peer_addr: &Ipv4Addr,
+    negotiated_hold_time: Duration,
+) -> Result<(), ()> {
+    let mut should_close = false;
+
+    for action in actions {
+        match action {
+            Action::SendMessage(msg) => {
+                // CRITICAL: SendMessage always precedes CloseTcpConnection in the FSM
+                // action vec, so NOTIFICATION is sent before TCP close.
+                framed.send(msg).await.ok();
+                // After sending any message, reset send_hold_timer if active
+                if let Some(ref mut t) = send_hold_timer {
+                    t.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(8 * 60));
+                }
+            }
+            Action::StartHoldTimer(dur) => {
+                *hold_timer = Some(Box::pin(tokio::time::sleep(dur)));
+            }
+            Action::ResetHoldTimer => {
+                if !negotiated_hold_time.is_zero() {
+                    *hold_timer = Some(Box::pin(tokio::time::sleep(negotiated_hold_time)));
+                }
+            }
+            Action::CancelHoldTimer => {
+                *hold_timer = None;
+            }
+            Action::StartKeepaliveTimer(dur) => {
+                *keepalive_timer = Some(tokio::time::interval(dur));
+            }
+            Action::ResetKeepaliveTimer => {
+                // Interval ticks on its own schedule; no explicit reset needed.
+            }
+            Action::CancelKeepaliveTimer => {
+                *keepalive_timer = None;
+            }
+            Action::StartSendHoldTimer(dur) => {
+                *send_hold_timer = Some(Box::pin(tokio::time::sleep(dur)));
+            }
+            Action::ResetSendHoldTimer => {
+                if let Some(ref mut t) = send_hold_timer {
+                    t.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(8 * 60));
+                }
+            }
+            Action::CancelTimers => {
+                *hold_timer = None;
+                *keepalive_timer = None;
+                *send_hold_timer = None;
+                *connect_retry_timer = None;
+            }
+            Action::CloseTcpConnection => {
+                // Deferred to end of batch — ensures SendMessage(Notification) runs first.
+                should_close = true;
+            }
+            Action::StartConnectRetryTimer => {
+                *connect_retry_timer = Some(Box::pin(tokio::time::sleep(Duration::from_secs(30))));
+            }
+            Action::CancelConnectRetryTimer => {
+                *connect_retry_timer = None;
+            }
+            Action::InitiateTcpConnect(_addr) => {
+                // Reconnect is handled by PeerManager's retry loop; ignored here.
+            }
+            Action::ReportSessionEstablished {
+                negotiated_hold_time: hold,
+                peer_open,
+            } => {
+                let sock_addr = SocketAddr::new((*peer_addr).into(), 179);
+                peer_tx
+                    .send(PeerEvent::SessionEstablished {
+                        peer_addr: sock_addr,
+                        negotiated_hold_time: hold,
+                        peer_open,
+                    })
+                    .await
+                    .ok();
+            }
+            Action::ReportSessionDown(reason) => {
+                let sock_addr = SocketAddr::new((*peer_addr).into(), 179);
+                peer_tx
+                    .send(PeerEvent::SessionDown {
+                        peer_addr: sock_addr,
+                        reason,
+                    })
+                    .await
+                    .ok();
+            }
+        }
+    }
+
+    if should_close {
+        use tokio::io::AsyncWriteExt;
+        framed.get_mut().shutdown().await.ok();
+        return Err(());
+    }
+
+    Ok(())
+}
+
+// ============================================================================
+// Peer session task — Framed select! loop driving FSM
+// ============================================================================
+
+/// Drives a single BGP peer session from TCP connection to teardown.
+///
+/// All TCP I/O goes through `Framed<TcpStream, BgpCodec>` — no direct
+/// TcpStream::read calls are made, making the select! loop cancel-safe because
+/// Framed owns its internal BytesMut buffer.
+pub async fn peer_session_task(
+    config: PeerConfig,
+    router_config: RouterConfig,
+    stream: TcpStream,
+    is_outgoing: bool,
+    peer_tx: tokio::sync::mpsc::Sender<PeerEvent>,
+    mut cmd_rx: tokio::sync::mpsc::Receiver<PeerCommand>,
+) {
+    let peer_socket = SocketAddr::new(config.address.into(), 179);
+    let mut framed = Framed::new(stream, BgpCodec);
+    let mut fsm = Fsm::new(
+        router_config.local_as,
+        router_config.router_id,
+        Duration::from_secs(router_config.hold_time),
+        peer_socket,
+    );
+
+    // Timer slots — None means "not running"
+    let mut connect_retry_timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
+    let mut hold_timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
+    let mut keepalive_timer: Option<tokio::time::Interval> = None;
+    let mut send_hold_timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
+
+    // Fire the initial FSM event
+    let initial_actions = if is_outgoing {
+        fsm.handle(Event::AutomaticStart)
+    } else {
+        fsm.handle(Event::TcpConnectionEstablished { is_outgoing: false })
+    };
+
+    let negotiated = fsm.negotiated_hold_time;
+    if execute_actions(
+        initial_actions,
+        &mut framed,
+        &mut hold_timer,
+        &mut keepalive_timer,
+        &mut send_hold_timer,
+        &mut connect_retry_timer,
+        &peer_tx,
+        &config.address,
+        negotiated,
+    )
+    .await
+    .is_err()
+    {
+        return;
+    }
+
+    // -------------------------------------------------------------------------
+    // Main select! loop
+    // -------------------------------------------------------------------------
+    loop {
+        let neg_hold = fsm.negotiated_hold_time;
+
+        tokio::select! {
+            // -----------------------------------------------------------------
+            // Incoming BGP messages — cancel-safe (Framed owns its BytesMut buffer)
+            // -----------------------------------------------------------------
+            result = framed.next() => {
+                match result {
+                    Some(Ok(msg)) => {
+                        let event = msg_to_event(msg);
+                        let actions = fsm.handle(event);
+                        let neg = fsm.negotiated_hold_time;
+                        if execute_actions(actions, &mut framed, &mut hold_timer,
+                            &mut keepalive_timer, &mut send_hold_timer,
+                            &mut connect_retry_timer, &peer_tx, &config.address, neg)
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Some(Err(_e)) => {
+                        let notif = NotificationMessage { error_code: 1, error_subcode: 0, data: vec![] };
+                        let actions = fsm.handle(Event::BgpHeaderError(notif));
+                        execute_actions(actions, &mut framed, &mut hold_timer,
+                            &mut keepalive_timer, &mut send_hold_timer,
+                            &mut connect_retry_timer, &peer_tx, &config.address, neg_hold)
+                            .await
+                            .ok();
+                        break;
+                    }
+                    None => break, // TCP EOF
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // Hold timer expiry
+            // -----------------------------------------------------------------
+            _ = async {
+                if let Some(ref mut t) = hold_timer { t.as_mut().await }
+                else { std::future::pending().await }
+            } => {
+                hold_timer = None;
+                let actions = fsm.handle(Event::HoldTimerExpired);
+                execute_actions(actions, &mut framed, &mut hold_timer,
+                    &mut keepalive_timer, &mut send_hold_timer,
+                    &mut connect_retry_timer, &peer_tx, &config.address, neg_hold)
+                    .await
+                    .ok();
+                if matches!(fsm.state, State::Idle) { break; }
+            }
+
+            // -----------------------------------------------------------------
+            // Keepalive timer tick
+            // -----------------------------------------------------------------
+            _ = async {
+                match keepalive_timer.as_mut() {
+                    Some(t) => { t.tick().await; }
+                    None => { std::future::pending::<()>().await; }
+                }
+            } => {
+                let actions = fsm.handle(Event::KeepaliveTimerExpired);
+                execute_actions(actions, &mut framed, &mut hold_timer,
+                    &mut keepalive_timer, &mut send_hold_timer,
+                    &mut connect_retry_timer, &peer_tx, &config.address, neg_hold)
+                    .await
+                    .ok();
+            }
+
+            // -----------------------------------------------------------------
+            // SendHoldTimer expiry (RFC 9687)
+            // -----------------------------------------------------------------
+            _ = async {
+                if let Some(ref mut t) = send_hold_timer { t.as_mut().await }
+                else { std::future::pending().await }
+            } => {
+                send_hold_timer = None;
+                let actions = fsm.handle(Event::SendHoldTimerExpired);
+                execute_actions(actions, &mut framed, &mut hold_timer,
+                    &mut keepalive_timer, &mut send_hold_timer,
+                    &mut connect_retry_timer, &peer_tx, &config.address, neg_hold)
+                    .await
+                    .ok();
+                break;
+            }
+
+            // -----------------------------------------------------------------
+            // ConnectRetry timer
+            // -----------------------------------------------------------------
+            _ = async {
+                if let Some(ref mut t) = connect_retry_timer { t.as_mut().await }
+                else { std::future::pending().await }
+            } => {
+                connect_retry_timer = None;
+                let actions = fsm.handle(Event::ConnectRetryTimerExpired);
+                execute_actions(actions, &mut framed, &mut hold_timer,
+                    &mut keepalive_timer, &mut send_hold_timer,
+                    &mut connect_retry_timer, &peer_tx, &config.address, neg_hold)
+                    .await
+                    .ok();
+            }
+
+            // -----------------------------------------------------------------
+            // Admin commands
+            // -----------------------------------------------------------------
+            cmd = cmd_rx.recv() => {
+                match cmd {
+                    Some(PeerCommand::Shutdown) | None => {
+                        let actions = fsm.handle(Event::ManualStop);
+                        execute_actions(actions, &mut framed, &mut hold_timer,
+                            &mut keepalive_timer, &mut send_hold_timer,
+                            &mut connect_retry_timer, &peer_tx, &config.address, neg_hold)
+                            .await
+                            .ok();
+                        break;
+                    }
+                    Some(PeerCommand::SendUpdate(_update)) => {
+                        // Phase 2: send UPDATE message; Phase 1: no-op
+                    }
+                }
+            }
+        }
+    }
+}
