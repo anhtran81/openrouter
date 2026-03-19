@@ -1,0 +1,145 @@
+# Requirements: OpenRouter
+
+**Defined:** 2026-03-19
+**Core Value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology.
+
+## v1 Requirements
+
+### BGP Session (SES)
+
+- [ ] **SES-01**: Router establishes BGP session with FRR peer (full FSM: Idle → Established)
+- [ ] **SES-02**: Router handles all 4 BGP message types (OPEN, UPDATE, KEEPALIVE, NOTIFICATION)
+- [ ] **SES-03**: Router negotiates capabilities in OPEN message (RFC 5492)
+- [ ] **SES-04**: Router advertises and handles 4-byte ASN capability (RFC 6793)
+- [ ] **SES-05**: Router negotiates hold timer to minimum of both peers' values
+- [ ] **SES-06**: Router sends KEEPALIVE at 1/3 negotiated hold time
+- [ ] **SES-07**: Router tears down session with NOTIFICATION on hold timer expiry
+- [ ] **SES-08**: Router handles connection collision detection (RFC 4271 §6.8)
+- [ ] **SES-09**: Router implements SendHoldTimer (RFC 9687)
+- [ ] **SES-10**: Router supports multiple simultaneous BGP peers
+- [ ] **SES-11**: Router uses cancel-safe message framing (tokio_util::codec::Framed)
+
+### Route Processing (RTE)
+
+- [ ] **RTE-01**: Router parses UPDATE messages with all mandatory path attributes (ORIGIN, AS_PATH, NEXT_HOP)
+- [ ] **RTE-02**: Router handles well-known discretionary attributes (LOCAL_PREF, ATOMIC_AGGREGATE)
+- [ ] **RTE-03**: Router handles optional attributes (MED, COMMUNITY, AGGREGATOR)
+- [ ] **RTE-04**: Router implements RFC 7606 error handling (treat-as-withdraw, not session reset)
+- [ ] **RTE-05**: Router maintains three-table RIB (Adj-RIB-In, Loc-RIB, Adj-RIB-Out)
+- [ ] **RTE-06**: Router implements full 9-step BGP path selection algorithm (RFC 4271 §9.1)
+- [ ] **RTE-07**: Router correctly compares MED only within same neighboring AS
+- [ ] **RTE-08**: Router generates UPDATE messages with proper NLRI packing
+- [ ] **RTE-09**: Router handles BGP communities (RFC 1997) — match, set, propagate
+
+### Policy (POL)
+
+- [ ] **POL-01**: Router supports prefix list filtering (inbound and outbound)
+- [ ] **POL-02**: Router supports route maps with match/set clauses
+- [ ] **POL-03**: Router enforces RFC 8212 (no implicit eBGP route acceptance without policy)
+- [ ] **POL-04**: Route maps can match on prefix-list, community, AS path
+- [ ] **POL-05**: Route maps can set local-pref, community, next-hop, MED
+
+### Forwarding (FWD)
+
+- [ ] **FWD-01**: Router programs learned routes into Linux kernel FIB via netlink
+- [ ] **FWD-02**: Router removes withdrawn routes from kernel FIB
+- [ ] **FWD-03**: Router validates next-hop reachability before FIB installation
+- [ ] **FWD-04**: Router forwards packets end-to-end through the kernel based on installed routes
+- [ ] **FWD-05**: Router logs FIB installation failures with reason
+
+### eBGP (EBG)
+
+- [ ] **EBG-01**: Router peers with external AS neighbors
+- [ ] **EBG-02**: Router prepends own AS to AS_PATH on eBGP advertisements
+- [ ] **EBG-03**: Router sets NEXT_HOP to own interface address for eBGP peers
+- [ ] **EBG-04**: Router exchanges routes with multiple eBGP peers simultaneously
+
+### iBGP (IBG)
+
+- [ ] **IBG-01**: Router peers with internal AS neighbors
+- [ ] **IBG-02**: Router does not prepend AS_PATH for iBGP advertisements
+- [ ] **IBG-03**: Router implements next-hop-self for iBGP peers
+- [ ] **IBG-04**: Router propagates LOCAL_PREF within the AS
+
+### Route Reflector (RR)
+
+- [ ] **RR-01**: Router operates as a route reflector (RFC 4456)
+- [ ] **RR-02**: Router adds ORIGINATOR_ID attribute when reflecting routes
+- [ ] **RR-03**: Router prepends own CLUSTER_ID to CLUSTER_LIST when reflecting
+- [ ] **RR-04**: Router drops routes where ORIGINATOR_ID matches own BGP ID (loop prevention)
+- [ ] **RR-05**: Router drops routes where own CLUSTER_ID is in CLUSTER_LIST (loop prevention)
+- [ ] **RR-06**: Router reflects routes between RR clients and non-clients correctly
+
+### Management (MGT)
+
+- [ ] **MGT-01**: Router provides NETCONF interface for configuration (RFC 6241)
+- [ ] **MGT-02**: Router uses YANG data model for configuration schema (RFC 7950)
+- [ ] **MGT-03**: NETCONF supports get-config and edit-config operations
+- [ ] **MGT-04**: Configuration changes apply without session teardown (soft reconfiguration)
+
+### Testing (TST)
+
+- [ ] **TST-01**: Unit tests cover BGP FSM state transitions exhaustively
+- [ ] **TST-02**: Unit tests cover path selection algorithm (all 9 steps)
+- [ ] **TST-03**: Unit tests cover UPDATE message parsing including malformed attributes
+- [ ] **TST-04**: Integration tests validate eBGP session with FRR in Containerlab
+- [ ] **TST-05**: Integration tests validate iBGP + route reflector topology
+- [ ] **TST-06**: Integration tests validate end-to-end packet forwarding
+- [ ] **TST-07**: Containerlab topology simulates a small ISP (multiple ASes, eBGP + iBGP)
+
+## v2 Requirements
+
+### Protocol Extensions
+
+- **EXT-01**: Large BGP communities (RFC 8092)
+- **EXT-02**: AS path access lists with regex matching
+- **EXT-03**: TCP MD5 session authentication (RFC 2385)
+- **EXT-04**: GTSM / TTL security (RFC 5082)
+- **EXT-05**: BGP multipath / ECMP
+- **EXT-06**: Structured BGP event log (machine-readable JSON)
+- **EXT-07**: Soft reconfiguration (replay Adj-RIB-In through new policy)
+
+### New Protocols
+
+- **PROTO-01**: OSPF/IS-IS interior gateway protocol
+- **PROTO-02**: MPLS / Segment Routing
+- **PROTO-03**: IPv6 / Multiprotocol BGP (RFC 4760)
+- **PROTO-04**: BFD for sub-second failure detection (RFC 5880)
+- **PROTO-05**: RPKI / ROA validation (RFC 8210)
+
+## Out of Scope
+
+| Feature | Reason |
+|---------|--------|
+| BGP Graceful Restart (RFC 4724) | Documented interop issues, harmful in BFD scenarios, not needed for learning |
+| BMP (RFC 7854) | Separate protocol with own session management; structured log covers the need |
+| BGP Confederations (RFC 5065) | Route reflectors cover the same problem; more common in practice |
+| CLI / vtysh-style interface | NETCONF/YANG is the management plane; CLI adds scope without teaching routing |
+| SNMP | Effectively deprecated for new implementations |
+| BGP Flowspec (RFC 5575) | Different use case (DDoS mitigation); massive scope |
+| Hardware / ASIC acceleration | Software-only by design |
+| IPv6 / MP-BGP in v1 | Doubles test surface; focus IPv4 unicast first |
+
+## Traceability
+
+| Requirement | Phase | Status |
+|-------------|-------|--------|
+| SES-01..11 | Phase 1 | Pending |
+| RTE-01..09 | Phase 2 | Pending |
+| POL-01..05 | Phase 2 | Pending |
+| FWD-01..05 | Phase 3 | Pending |
+| EBG-01..04 | Phase 3 | Pending |
+| IBG-01..04 | Phase 4 | Pending |
+| RR-01..06 | Phase 4 | Pending |
+| MGT-01..04 | Phase 5 | Pending |
+| TST-01..03 | Phase 1-2 | Pending |
+| TST-04..07 | Phase 6 | Pending |
+
+**Coverage:**
+- v1 requirements: 50 total
+- Mapped to phases: 50
+- Unmapped: 0
+
+---
+*Requirements defined: 2026-03-19*
+*Last updated: 2026-03-19 after initial definition*
