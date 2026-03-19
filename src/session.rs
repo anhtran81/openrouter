@@ -208,7 +208,11 @@ impl SessionState {
 
     fn route_source(&self) -> RouteSource {
         if self.peer_is_ibgp {
-            RouteSource::Ibgp { remote_as: self.remote_as }
+            let peer_addr = self.peer_info.as_ref().map(|pi| match pi.peer_addr.ip() {
+                std::net::IpAddr::V4(ip) => ip,
+                _ => std::net::Ipv4Addr::UNSPECIFIED,
+            }).unwrap_or(std::net::Ipv4Addr::UNSPECIFIED);
+            RouteSource::Ibgp { remote_as: self.remote_as, peer_addr }
         } else {
             RouteSource::Ebgp { remote_as: self.remote_as }
         }

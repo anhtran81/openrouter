@@ -302,6 +302,21 @@ pub fn parse_update(payload: &[u8], _peer_is_ibgp: bool) -> Result<ParsedUpdate,
             attr_type::ATOMIC_AGGREGATE => parse_atomic_aggregate(value)?,
             attr_type::AGGREGATOR      => parse_aggregator(value)?,
             attr_type::COMMUNITY       => parse_community(value)?,
+            attr_type::ORIGINATOR_ID   => {
+                if value.len() != 4 {
+                    return Err(UpdateParseError::AttributeDiscard);
+                }
+                PathAttribute::OriginatorId(Ipv4Addr::new(value[0], value[1], value[2], value[3]))
+            }
+            attr_type::CLUSTER_LIST    => {
+                if value.len() % 4 != 0 {
+                    return Err(UpdateParseError::AttributeDiscard);
+                }
+                let ids: Vec<Ipv4Addr> = value.chunks(4)
+                    .map(|c| Ipv4Addr::new(c[0], c[1], c[2], c[3]))
+                    .collect();
+                PathAttribute::ClusterList(ids)
+            }
             _ => {
                 // Unknown attribute: apply RFC 7606 §3 rules
                 let is_optional   = flags.contains(AttrFlags::OPTIONAL);
@@ -417,6 +432,15 @@ fn encode_attribute(attr: &PathAttribute) -> Vec<u8> {
                 attr_type::COMMUNITY,
                 &value,
             )
+        }
+        PathAttribute::OriginatorId(addr) => {
+            let mut out = vec![AttrFlags::OPTIONAL.bits(), attr_type::ORIGINATOR_ID, 4];
+            out.extend_from_slice(&addr.octets());
+            out
+        }
+        PathAttribute::ClusterList(ids) => {
+            let value: Vec<u8> = ids.iter().flat_map(|id| id.octets()).collect();
+            encode_attr_tlv(AttrFlags::OPTIONAL.bits(), attr_type::CLUSTER_LIST, &value)
         }
         PathAttribute::Unknown { flags, type_code, value } => {
             encode_attr_tlv(*flags, *type_code, value)

@@ -105,7 +105,7 @@ mod tests {
         Route {
             prefix: make_prefix(),
             attributes: attrs,
-            source: RouteSource::Ibgp { remote_as: 65000 },
+            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
             peer_info: make_peer_info(bgp_id, peer_ip),
             received_at,
         }

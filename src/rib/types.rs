@@ -7,7 +7,7 @@ use crate::bgp::attributes::{PathAttribute, AsPath, AsPathSegment, Origin};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteSource {
     Ebgp { remote_as: u32 },
-    Ibgp { remote_as: u32 },
+    Ibgp { remote_as: u32, peer_addr: Ipv4Addr },
 }
 
 impl RouteSource {
@@ -139,11 +139,15 @@ mod tests {
         }
     }
 
+    fn ibgp_source() -> RouteSource {
+        RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED }
+    }
+
     fn make_ibgp_route(attrs: Vec<PathAttribute>) -> Route {
         Route {
             prefix: make_prefix(),
             attributes: attrs,
-            source: RouteSource::Ibgp { remote_as: 65000 },
+            source: ibgp_source(),
             peer_info: make_peer_info(),
             received_at: Instant::now(),
         }
@@ -198,7 +202,7 @@ mod tests {
     #[test]
     fn route_source_is_ebgp() {
         assert!(RouteSource::Ebgp { remote_as: 65001 }.is_ebgp());
-        assert!(!RouteSource::Ibgp { remote_as: 65000 }.is_ebgp());
+        assert!(!RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED }.is_ebgp());
     }
 
     #[test]

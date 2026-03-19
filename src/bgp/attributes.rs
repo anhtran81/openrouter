@@ -21,6 +21,8 @@ pub mod attr_type {
     pub const ATOMIC_AGGREGATE: u8 = 6;
     pub const AGGREGATOR: u8      = 7;
     pub const COMMUNITY: u8       = 8;
+    pub const ORIGINATOR_ID: u8   = 9;
+    pub const CLUSTER_LIST: u8    = 10;
 }
 
 pub mod community {
@@ -60,7 +62,7 @@ impl AsPath {
     }
 }
 
-/// All path attribute variants defined in RFC 4271 and RFC 1997.
+/// All path attribute variants defined in RFC 4271, RFC 1997, and RFC 4456.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PathAttribute {
     Origin(Origin),
@@ -71,6 +73,10 @@ pub enum PathAttribute {
     AtomicAggregate,
     Aggregator { asn: u32, addr: Ipv4Addr },
     Community(Vec<u32>),
+    /// RFC 4456 §8: ORIGINATOR_ID — BGP ID of the original route originator within the AS.
+    OriginatorId(Ipv4Addr),
+    /// RFC 4456 §8: CLUSTER_LIST — list of CLUSTER_ID values that the route has traversed.
+    ClusterList(Vec<Ipv4Addr>),
     /// Unknown attribute — preserved for optional-transitive forwarding.
     Unknown { flags: u8, type_code: u8, value: Vec<u8> },
 }
@@ -138,6 +144,12 @@ mod tests {
         assert!(Origin::Igp < Origin::Egp);
         assert!(Origin::Egp < Origin::Incomplete);
     }
+
+    #[test]
+    fn originator_id_type_code_is_9() { assert_eq!(attr_type::ORIGINATOR_ID, 9u8); }
+
+    #[test]
+    fn cluster_list_type_code_is_10() { assert_eq!(attr_type::CLUSTER_LIST, 10u8); }
 
     #[test]
     fn community_constants_are_correct() {

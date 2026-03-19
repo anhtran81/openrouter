@@ -104,7 +104,7 @@ mod tests {
         Route {
             prefix: "10.0.0.0/24".parse().unwrap(),
             attributes: vec![],
-            source: RouteSource::Ibgp { remote_as: 65000 },
+            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: std::net::Ipv4Addr::UNSPECIFIED },
             peer_info: make_peer_info(),
             received_at: Instant::now(),
         }
@@ -224,6 +224,7 @@ mod tests {
             }],
             route_maps: vec![],
             connected_prefixes: vec![],
+            cluster_id: None,
         };
         let db = PolicyDb::from_config(&config);
         assert!(db.prefix_lists.contains_key("MY-LIST"));
@@ -243,6 +244,7 @@ mod tests {
                 entries: vec![],
             }],
             connected_prefixes: vec![],
+            cluster_id: None,
         };
         let db = PolicyDb::from_config(&config);
         assert!(db.route_maps.contains_key("MY-MAP"));

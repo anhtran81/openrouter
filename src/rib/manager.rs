@@ -461,6 +461,7 @@ mod tests {
             prefix_lists: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
+            cluster_id: None,
         }
     }
 
@@ -478,11 +479,13 @@ mod tests {
                     inbound_route_map: None,
                     outbound_route_map: None,
                     local_address: None,
+                    rr_client: false,
                 },
             ],
             prefix_lists: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
+            cluster_id: None,
         }
     }
 
@@ -500,6 +503,7 @@ mod tests {
                     inbound_route_map: Some("PERMIT-ALL".to_string()),
                     outbound_route_map: None,
                     local_address: None,
+                    rr_client: false,
                 },
             ],
             prefix_lists: vec![],
@@ -515,6 +519,7 @@ mod tests {
                 },
             ],
             connected_prefixes: vec![],
+            cluster_id: None,
         }
     }
 
@@ -532,6 +537,7 @@ mod tests {
                     inbound_route_map: Some("DENY-ALL".to_string()),
                     outbound_route_map: None,
                     local_address: None,
+                    rr_client: false,
                 },
             ],
             prefix_lists: vec![],
@@ -547,6 +553,7 @@ mod tests {
                 },
             ],
             connected_prefixes: vec![],
+            cluster_id: None,
         }
     }
 
@@ -612,7 +619,7 @@ mod tests {
             peer_a(),
             update,
             make_peer_info(peer_a()),
-            RouteSource::Ibgp { remote_as: 65000 },
+            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
         );
         // adj_rib_in should have 1 entry for this prefix
         let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
@@ -659,7 +666,7 @@ mod tests {
             peer_a(),
             update,
             make_peer_info(peer_a()),
-            RouteSource::Ibgp { remote_as: 65000 },
+            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
         );
         let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
         assert_eq!(routes.len(), 1, "iBGP route with no policy must pass through");
@@ -728,6 +735,7 @@ mod tests {
                     inbound_route_map: None,
                     outbound_route_map: None,
                     local_address: None,
+                    rr_client: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with outbound permit-all
@@ -736,6 +744,7 @@ mod tests {
                     inbound_route_map: None,
                     outbound_route_map: Some("OUT-PERMIT".to_string()),
                     local_address: None,
+                    rr_client: false,
                 },
             ],
             prefix_lists: vec![],
@@ -751,6 +760,7 @@ mod tests {
                 },
             ],
             connected_prefixes: vec![],
+            cluster_id: None,
         }
     }
 
@@ -766,7 +776,7 @@ mod tests {
             peer_a(),
             update,
             make_peer_info(peer_a()),
-            RouteSource::Ibgp { remote_as: 65000 },
+            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
         );
     }
 
@@ -787,6 +797,7 @@ mod tests {
                     inbound_route_map: None,
                     outbound_route_map: None,
                     local_address: Some("10.0.0.3".parse().unwrap()),
+                    rr_client: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP (route source, permit-all in)
@@ -795,6 +806,7 @@ mod tests {
                     inbound_route_map: Some("PERMIT-ALL".to_string()),
                     outbound_route_map: None,
                     local_address: None,
+                    rr_client: false,
                 },
             ],
             prefix_lists: vec![],
@@ -810,6 +822,7 @@ mod tests {
                 },
             ],
             connected_prefixes: vec![],
+            cluster_id: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -854,6 +867,7 @@ mod tests {
                     inbound_route_map: None,
                     outbound_route_map: None,
                     local_address: None,
+                    rr_client: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP, no outbound policy
@@ -862,11 +876,13 @@ mod tests {
                     inbound_route_map: None,
                     outbound_route_map: None, // no outbound policy → RFC 8212 reject
                     local_address: None,
+                    rr_client: false,
                 },
             ],
             prefix_lists: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
+            cluster_id: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -925,7 +941,7 @@ mod tests {
             peer_a(),
             update,
             make_peer_info(peer_a()),
-            RouteSource::Ibgp { remote_as: 65000 },
+            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
         );
         assert_eq!(mgr.adj_rib_in.routes_for_prefix(&prefix).len(), 1);
         // Now peer_a goes down
@@ -950,6 +966,7 @@ mod tests {
                     inbound_route_map: None,
                     outbound_route_map: None,
                     local_address: None,
+                    rr_client: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -958,11 +975,13 @@ mod tests {
                     inbound_route_map: None,
                     outbound_route_map: None,
                     local_address: None,
+                    rr_client: false,
                 },
             ],
             prefix_lists: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
+            cluster_id: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -978,8 +997,8 @@ mod tests {
             attributes: vec![PathAttribute::Origin(Origin::Egp)],
             nlri: vec![prefix],
         };
-        mgr.handle_update(peer_a(), update_a, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000 });
-        mgr.handle_update(peer_b(), update_b, make_peer_info(peer_b()), RouteSource::Ibgp { remote_as: 65000 });
+        mgr.handle_update(peer_a(), update_a, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
+        mgr.handle_update(peer_b(), update_b, make_peer_info(peer_b()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
         assert_eq!(mgr.adj_rib_in.routes_for_prefix(&prefix).len(), 2);
         // Bring down peer_a
         mgr.handle_peer_down(peer_a());
@@ -1008,6 +1027,7 @@ mod tests {
                     inbound_route_map: None,
                     outbound_route_map: None,
                     local_address: None,
+                    rr_client: false,
                 },
             ],
             prefix_lists: vec![],
@@ -1015,6 +1035,7 @@ mod tests {
             connected_prefixes: vec![
                 Ipv4Network::new("10.0.0.0".parse().unwrap(), 24).unwrap(),
             ],
+            cluster_id: None,
         }
     }
 
@@ -1035,7 +1056,7 @@ mod tests {
             ],
             nlri: vec![prefix],
         };
-        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000 });
+        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
 
         // FibCommand::Sync should be queued
         let cmd = fib_rx.try_recv().expect("FibCommand::Sync must be sent after handle_update");
@@ -1062,7 +1083,7 @@ mod tests {
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
         };
-        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000 });
+        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
 
         let cmd = fib_rx.try_recv().expect("FibCommand::Sync must be sent");
         match cmd {
@@ -1087,6 +1108,7 @@ mod tests {
                     inbound_route_map: None,
                     outbound_route_map: None,
                     local_address: None,
+                    rr_client: false,
                 },
             ],
             prefix_lists: vec![],
@@ -1094,6 +1116,7 @@ mod tests {
             connected_prefixes: vec![
                 Ipv4Network::new("10.0.0.0".parse().unwrap(), 30).unwrap(), // only 10.0.0.0-3
             ],
+            cluster_id: None,
         };
         let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
         let (rib_tx, rib_rx) = mpsc::channel(16);
@@ -1109,7 +1132,7 @@ mod tests {
             ],
             nlri: vec![prefix],
         };
-        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000 });
+        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
 
         let cmd = fib_rx.try_recv().expect("FibCommand::Sync must be sent");
         match cmd {
@@ -1134,6 +1157,7 @@ mod tests {
                     inbound_route_map: None,
                     outbound_route_map: None,
                     local_address: None,
+                    rr_client: false,
                 },
             ],
             prefix_lists: vec![],
@@ -1141,6 +1165,7 @@ mod tests {
             connected_prefixes: vec![
                 Ipv4Network::new("192.168.1.0".parse().unwrap(), 30).unwrap(), // 192.168.1.0-3
             ],
+            cluster_id: None,
         };
         let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
         let (rib_tx, rib_rx) = mpsc::channel(16);
@@ -1156,7 +1181,7 @@ mod tests {
             ],
             nlri: vec![prefix],
         };
-        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000 });
+        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
 
         let cmd = fib_rx.try_recv().expect("FibCommand::Sync must be sent");
         match cmd {
@@ -1185,7 +1210,7 @@ mod tests {
             ],
             nlri: vec![prefix],
         };
-        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000 });
+        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
         // Drain first sync from handle_update
         let _ = fib_rx.try_recv().expect("first sync after handle_update");
 
@@ -1215,7 +1240,7 @@ mod tests {
             nlri: vec![prefix],
         };
         // Must not panic
-        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000 });
+        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
         mgr.handle_peer_down(peer_a());
         drop(rib_tx);
     }
@@ -1501,7 +1526,7 @@ mod tests {
         let route = Route {
             prefix: Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap(),
             attributes: vec![PathAttribute::LocalPref(200)],
-            source: RouteSource::Ibgp { remote_as: 65000 },
+            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
         };
@@ -1517,7 +1542,7 @@ mod tests {
         let route = Route {
             prefix: Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap(),
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
-            source: RouteSource::Ibgp { remote_as: 65000 },
+            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
         };
@@ -1618,6 +1643,7 @@ mod tests {
                     inbound_route_map: None,
                     outbound_route_map: None,
                     local_address: Some("10.0.0.10".parse().unwrap()),
+                    rr_client: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -1626,11 +1652,13 @@ mod tests {
                     inbound_route_map: None,
                     outbound_route_map: None,
                     local_address: Some("10.0.0.10".parse().unwrap()),
+                    rr_client: false,
                 },
             ],
             prefix_lists: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
+            cluster_id: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -1653,7 +1681,7 @@ mod tests {
             peer_a(),
             update,
             make_peer_info(peer_a()),
-            RouteSource::Ibgp { remote_as: 65000 },
+            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
         );
 
         // peer_b is iBGP — iBGP-learned route must NOT appear in adj_rib_out for peer_b
@@ -1680,6 +1708,7 @@ mod tests {
                     inbound_route_map: None,
                     outbound_route_map: None,
                     local_address: Some("10.0.0.10".parse().unwrap()),
+                    rr_client: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with permit-all out
@@ -1688,6 +1717,7 @@ mod tests {
                     inbound_route_map: None,
                     outbound_route_map: Some("PERMIT-ALL".to_string()),
                     local_address: Some("10.0.0.6".parse().unwrap()),
+                    rr_client: false,
                 },
             ],
             prefix_lists: vec![],
@@ -1703,6 +1733,7 @@ mod tests {
                 },
             ],
             connected_prefixes: vec![],
+            cluster_id: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -1723,7 +1754,7 @@ mod tests {
             peer_a(),
             update,
             make_peer_info(peer_a()),
-            RouteSource::Ibgp { remote_as: 65000 },
+            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
         );
 
         // peer_b is eBGP with permit-all out → iBGP-learned route IS included
@@ -1748,6 +1779,7 @@ mod tests {
                     inbound_route_map: Some("PERMIT-ALL".to_string()),
                     outbound_route_map: None,
                     local_address: Some("10.0.0.2".parse().unwrap()),
+                    rr_client: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP (outbound target)
@@ -1756,6 +1788,7 @@ mod tests {
                     inbound_route_map: None,
                     outbound_route_map: None,
                     local_address: Some("10.0.0.10".parse().unwrap()),
+                    rr_client: false,
                 },
             ],
             prefix_lists: vec![],
@@ -1771,6 +1804,7 @@ mod tests {
                 },
             ],
             connected_prefixes: vec![],
+            cluster_id: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);

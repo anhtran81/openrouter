@@ -16,6 +16,9 @@ pub struct RouterConfig {
     pub route_maps: Vec<RouteMap>,
     #[serde(default)]
     pub connected_prefixes: Vec<Ipv4Network>, // for next-hop reachability validation
+    /// RFC 4456: CLUSTER_ID for this route reflector. Defaults to router_id when absent.
+    #[serde(default)]
+    pub cluster_id: Option<Ipv4Addr>,
 }
 
 fn default_hold_time() -> u64 {
@@ -34,6 +37,9 @@ pub struct PeerConfig {
     pub outbound_route_map: Option<String>,
     #[serde(default)]
     pub local_address: Option<Ipv4Addr>, // own interface IP for this peering link; used as NEXT_HOP for eBGP outbound
+    /// RFC 4456: whether this peer is a route reflector client.
+    #[serde(default)]
+    pub rr_client: bool,
 }
 
 // ── Policy types ──────────────────────────────────────────────────────────────
@@ -252,6 +258,36 @@ remote_as = 65001
         let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize without policy fields");
         assert_eq!(config.peers[0].inbound_route_map, None);
         assert_eq!(config.peers[0].outbound_route_map, None);
+    }
+
+    // ── RR config tests ──────────────────────────────────────────────────────
+
+    #[test]
+    fn rr_client_defaults_to_false() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert!(!c.peers[0].rr_client);
+    }
+
+    #[test]
+    fn rr_client_deserializes_true() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001\nrr_client=true";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert!(c.peers[0].rr_client);
+    }
+
+    #[test]
+    fn cluster_id_defaults_to_none() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert!(c.cluster_id.is_none());
+    }
+
+    #[test]
+    fn cluster_id_deserializes() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\ncluster_id=\"10.0.0.5\"";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert_eq!(c.cluster_id, Some("10.0.0.5".parse().unwrap()));
     }
 
     // ── Existing tests ───────────────────────────────────────────────────────
