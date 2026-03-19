@@ -1,0 +1,277 @@
+use std::net::Ipv4Addr;
+use crate::bgp::capabilities::{Capability, CapabilityError, encode_capabilities, parse_capabilities};
+
+pub const BGP_MARKER: [u8; 16] = [0xFF; 16];
+pub const BGP_HEADER_LEN: usize = 19;
+pub const BGP_MAX_MSG_LEN: usize = 4096;
+pub const AS_TRANS: u16 = 23456;
+
+/// BGP message type codes (RFC 4271 §4.1)
+const MSG_TYPE_OPEN: u8 = 1;
+const MSG_TYPE_UPDATE: u8 = 2;
+const MSG_TYPE_KEEPALIVE: u8 = 3;
+const MSG_TYPE_NOTIFICATION: u8 = 4;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum BgpMessage {
+    Open(OpenMessage),
+    Update(Vec<u8>),             // opaque in Phase 1 — Phase 2 will parse UPDATE body
+    Keepalive,
+    Notification(NotificationMessage),
+}
+
+impl BgpMessage {
+    /// Encode a BGP message to bytes (header + payload).
+    pub fn encode(&self) -> Vec<u8> {
+        let (msg_type, payload) = match self {
+            BgpMessage::Open(msg) => (MSG_TYPE_OPEN, msg.encode()),
+            BgpMessage::Update(data) => (MSG_TYPE_UPDATE, data.clone()),
+            BgpMessage::Keepalive => (MSG_TYPE_KEEPALIVE, vec![]),
+            BgpMessage::Notification(msg) => (MSG_TYPE_NOTIFICATION, msg.encode()),
+        };
+        let total_len = BGP_HEADER_LEN + payload.len();
+        let mut buf = Vec::with_capacity(total_len);
+        buf.extend_from_slice(&BGP_MARKER);
+        buf.extend_from_slice(&(total_len as u16).to_be_bytes());
+        buf.push(msg_type);
+        buf.extend_from_slice(&payload);
+        buf
+    }
+
+    /// Decode a BGP message from a type byte and payload slice.
+    /// Called by BgpCodec after the header has been parsed.
+    pub fn decode(msg_type: u8, payload: &[u8]) -> Result<Self, BgpMessageError> {
+        match msg_type {
+            MSG_TYPE_OPEN => Ok(BgpMessage::Open(OpenMessage::decode(payload)?)),
+            MSG_TYPE_UPDATE => Ok(BgpMessage::Update(payload.to_vec())),
+            MSG_TYPE_KEEPALIVE => Ok(BgpMessage::Keepalive),
+            MSG_TYPE_NOTIFICATION => Ok(BgpMessage::Notification(NotificationMessage::decode(payload)?)),
+            unknown => Err(BgpMessageError::UnknownType(unknown)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenMessage {
+    pub version: u8,       // must be 4
+    pub my_as: u16,        // 2-byte wire field; use AS_TRANS if local_as > 65535
+    pub hold_time: u16,    // seconds
+    pub bgp_id: Ipv4Addr,  // router identifier
+    pub capabilities: Vec<Capability>,
+}
+
+impl OpenMessage {
+    pub fn new(
+        local_as: u32,
+        hold_time: u16,
+        bgp_id: Ipv4Addr,
+        capabilities: Vec<Capability>,
+    ) -> Self {
+        Self {
+            version: 4,
+            my_as: if local_as > 65535 { AS_TRANS } else { local_as as u16 },
+            hold_time,
+            bgp_id,
+            capabilities,
+        }
+    }
+
+    /// Encode to bytes (payload after header).
+    /// Wire format (RFC 4271 §4.2):
+    ///   1 byte version
+    ///   2 bytes my_as
+    ///   2 bytes hold_time
+    ///   4 bytes bgp_id
+    ///   1 byte opt_params_len
+    ///   N bytes optional parameters
+    pub fn encode(&self) -> Vec<u8> {
+        let opt_params = encode_capabilities(&self.capabilities);
+        let mut buf = Vec::with_capacity(10 + opt_params.len());
+        buf.push(self.version);
+        buf.extend_from_slice(&self.my_as.to_be_bytes());
+        buf.extend_from_slice(&self.hold_time.to_be_bytes());
+        buf.extend_from_slice(&self.bgp_id.octets());
+        buf.push(opt_params.len() as u8);
+        buf.extend_from_slice(&opt_params);
+        buf
+    }
+
+    /// Decode from payload bytes (after header).
+    pub fn decode(data: &[u8]) -> Result<Self, BgpMessageError> {
+        // Minimum OPEN payload: 1 (version) + 2 (my_as) + 2 (hold_time) + 4 (bgp_id) + 1 (opt_len) = 10
+        if data.len() < 10 {
+            return Err(BgpMessageError::Truncated);
+        }
+        let version = data[0];
+        if version != 4 {
+            return Err(BgpMessageError::UnsupportedVersion(version));
+        }
+        let my_as = u16::from_be_bytes([data[1], data[2]]);
+        let hold_time = u16::from_be_bytes([data[3], data[4]]);
+        // RFC 4271: hold time of 1 or 2 is invalid
+        if hold_time == 1 || hold_time == 2 {
+            return Err(BgpMessageError::InvalidHoldTime(hold_time));
+        }
+        let bgp_id = Ipv4Addr::new(data[5], data[6], data[7], data[8]);
+        let opt_params_len = data[9] as usize;
+        if data.len() < 10 + opt_params_len {
+            return Err(BgpMessageError::Truncated);
+        }
+        let opt_params = &data[10..10 + opt_params_len];
+        let capabilities = parse_capabilities(opt_params)?;
+        Ok(OpenMessage {
+            version,
+            my_as,
+            hold_time,
+            bgp_id,
+            capabilities,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NotificationMessage {
+    pub error_code: u8,
+    pub error_subcode: u8,
+    pub data: Vec<u8>,
+}
+
+impl NotificationMessage {
+    /// Error code 4 = Hold Timer Expired (RFC 4271 §4.5)
+    pub fn hold_timer_expired() -> Self {
+        Self { error_code: 4, error_subcode: 0, data: vec![] }
+    }
+
+    /// Error code 8 = Send Hold Timer Expired (RFC 9687 §5.1)
+    pub fn send_hold_timer_expired() -> Self {
+        Self { error_code: 8, error_subcode: 0, data: vec![] }
+    }
+
+    /// Error code 6, subcode 4 = Administrative Reset (RFC 4271 Cease)
+    pub fn cease() -> Self {
+        Self { error_code: 6, error_subcode: 4, data: vec![] }
+    }
+
+    /// Error code 5, subcode N = FSM error with RFC 6608 subcode
+    pub fn fsm_error(subcode: u8) -> Self {
+        Self { error_code: 5, error_subcode: subcode, data: vec![] }
+    }
+
+    /// Encode to bytes (payload after header).
+    /// Wire format: 1 byte error_code, 1 byte error_subcode, N bytes data
+    pub fn encode(&self) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(2 + self.data.len());
+        buf.push(self.error_code);
+        buf.push(self.error_subcode);
+        buf.extend_from_slice(&self.data);
+        buf
+    }
+
+    /// Decode from payload bytes (after header).
+    pub fn decode(data: &[u8]) -> Result<Self, BgpMessageError> {
+        if data.len() < 2 {
+            return Err(BgpMessageError::Truncated);
+        }
+        Ok(NotificationMessage {
+            error_code: data[0],
+            error_subcode: data[1],
+            data: data[2..].to_vec(),
+        })
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum BgpMessageError {
+    #[error("truncated message")]
+    Truncated,
+    #[error("unsupported BGP version: {0}")]
+    UnsupportedVersion(u8),
+    #[error("invalid hold time: {0}")]
+    InvalidHoldTime(u16),
+    #[error("unknown message type: {0}")]
+    UnknownType(u8),
+    #[error("capabilities parse error")]
+    CapabilitiesError(#[from] CapabilityError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keepalive_encodes_to_19_bytes() {
+        let encoded = BgpMessage::Keepalive.encode();
+        assert_eq!(encoded.len(), 19, "KEEPALIVE message must be exactly 19 bytes (header only)");
+    }
+
+    #[test]
+    fn open_roundtrip() {
+        let bgp_id: Ipv4Addr = "10.0.0.2".parse().unwrap();
+        let caps = vec![Capability::FourOctetAsn(65000), Capability::RouteRefresh];
+        let original = OpenMessage::new(65000, 90, bgp_id, caps);
+        let msg = BgpMessage::Open(original.clone());
+
+        // Encode
+        let encoded = msg.encode();
+        assert!(encoded.len() >= BGP_HEADER_LEN);
+        assert_eq!(&encoded[..16], &BGP_MARKER);
+
+        // Decode
+        let msg_type = encoded[18];
+        let payload = &encoded[BGP_HEADER_LEN..];
+        let decoded = BgpMessage::decode(msg_type, payload).expect("should decode");
+
+        match decoded {
+            BgpMessage::Open(open) => {
+                assert_eq!(open.version, 4);
+                assert_eq!(open.my_as, 65000);
+                assert_eq!(open.hold_time, 90);
+                assert_eq!(open.bgp_id, bgp_id);
+                assert_eq!(open.capabilities, original.capabilities);
+            }
+            _ => panic!("expected Open message"),
+        }
+    }
+
+    #[test]
+    fn notification_roundtrip() {
+        let original = NotificationMessage::hold_timer_expired();
+        let msg = BgpMessage::Notification(original.clone());
+
+        let encoded = msg.encode();
+        let msg_type = encoded[18];
+        let payload = &encoded[BGP_HEADER_LEN..];
+        let decoded = BgpMessage::decode(msg_type, payload).expect("should decode");
+
+        match decoded {
+            BgpMessage::Notification(notif) => {
+                assert_eq!(notif.error_code, 4);
+                assert_eq!(notif.error_subcode, 0);
+                assert!(notif.data.is_empty());
+            }
+            _ => panic!("expected Notification message"),
+        }
+    }
+
+    #[test]
+    fn as_trans_used_for_large_as() {
+        let bgp_id: Ipv4Addr = "10.0.0.1".parse().unwrap();
+        let open = OpenMessage::new(131072, 90, bgp_id, vec![]);
+        assert_eq!(
+            open.my_as, 23456,
+            "local_as > 65535 should use AS_TRANS (23456) in my_as field"
+        );
+    }
+
+    #[test]
+    fn keepalive_header_is_correct() {
+        let encoded = BgpMessage::Keepalive.encode();
+        // Marker
+        assert_eq!(&encoded[..16], &BGP_MARKER);
+        // Length = 19
+        let len = u16::from_be_bytes([encoded[16], encoded[17]]);
+        assert_eq!(len, 19);
+        // Type = 3
+        assert_eq!(encoded[18], 3);
+    }
+}
