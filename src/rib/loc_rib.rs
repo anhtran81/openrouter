@@ -33,6 +33,12 @@ impl LocRib {
     pub fn all_routes(&self) -> impl Iterator<Item = (&Ipv4Network, &Route)> + '_ {
         self.table.iter()
     }
+
+    /// Remove all routes from the Loc-RIB.
+    /// Used by soft-reconfig to wipe the table before replaying routes through new policy.
+    pub fn clear(&mut self) {
+        self.table.clear();
+    }
 }
 
 #[cfg(test)]

@@ -25,6 +25,11 @@ pub enum RibCommand {
         peer: SocketAddr,
         sender: mpsc::Sender<crate::session::PeerCommand>,
     },
+    /// Apply a new RouterConfig without tearing down BGP sessions.
+    /// Replays all Adj-RIB-In routes through the new policy to rebuild Loc-RIB.
+    SoftReconfig {
+        new_config: RouterConfig,
+    },
 }
 
 pub struct RibManager {
@@ -123,6 +128,9 @@ impl RibManager {
                     // Immediately send current Loc-RIB content to the newly connected peer
                     self.populate_adj_rib_out();
                     self.send_outbound_updates();
+                }
+                RibCommand::SoftReconfig { new_config } => {
+                    self.handle_soft_reconfig(new_config);
                 }
             }
         }
@@ -320,6 +328,63 @@ impl RibManager {
         self.send_outbound_updates();
         // Sync FIB with updated Loc-RIB
         self.trigger_fib_sync();
+    }
+
+    /// Apply a new RouterConfig without tearing down BGP sessions (MGT-04 soft-reconfig).
+    ///
+    /// Sequence:
+    ///   1. Replace config and rebuild PolicyDb — MUST happen first so replay uses new policy.
+    ///   2. Snapshot all Adj-RIB-In routes (owned clones — no borrow conflict during replay).
+    ///   3. Clear Loc-RIB — will be fully rebuilt by replaying through new policy.
+    ///   4. For each prefix, re-run selection across all stored candidates with new policy.
+    ///   5. Rebuild Adj-RIB-Out and push updates to peers.
+    ///   6. Sync FIB.
+    fn handle_soft_reconfig(&mut self, new_config: RouterConfig) {
+        // MUST rebuild PolicyDb first — otherwise old policy applies during replay (Pitfall 3).
+        self.config = new_config;
+        self.policy_db = PolicyDb::from_config(&self.config);
+
+        // Collect the set of distinct prefixes stored across all peers in Adj-RIB-In.
+        // We work per-prefix, re-running the decision process across all current candidates.
+        let all_routes = self.adj_rib_in.all_routes_cloned();
+        let prefixes: std::collections::HashSet<Ipv4Network> =
+            all_routes.iter().map(|(_, prefix, _)| *prefix).collect();
+
+        // Clear Loc-RIB — it will be rebuilt from scratch by select_and_install_best_for_prefix.
+        self.loc_rib.clear();
+
+        // Re-run the decision process for every prefix that has stored routes.
+        for prefix in prefixes {
+            self.select_and_install_best_for_prefix(prefix);
+        }
+
+        // Rebuild Adj-RIB-Out with new policy and push updates to peers.
+        self.populate_adj_rib_out();
+        self.send_outbound_updates();
+        self.trigger_fib_sync();
+    }
+
+    /// Re-run the decision process for a single prefix against all current Adj-RIB-In candidates.
+    /// Applies inbound policy for each candidate under the current policy_db; installs winner into Loc-RIB.
+    fn select_and_install_best_for_prefix(&mut self, prefix: Ipv4Network) {
+        let candidates: Vec<(SocketAddr, Route)> = self.adj_rib_in
+            .routes_for_prefix(&prefix)
+            .into_iter()
+            .map(|(peer, route)| (peer, route.clone()))
+            .collect();
+
+        let accepted: Vec<Route> = candidates
+            .into_iter()
+            .filter_map(|(peer_addr, route)| {
+                let peer_policy = self.peer_policy_config(peer_addr);
+                policy::apply_inbound(&route, &peer_policy, &self.policy_db)
+            })
+            .collect();
+
+        match select_best(&accepted) {
+            Some(best) => self.loc_rib.insert_best(prefix, best.clone()),
+            None => self.loc_rib.remove(&prefix),
+        }
     }
 
     /// Encode Adj-RIB-Out routes and dispatch PeerCommand::SendUpdate to each peer's session task.
@@ -2161,5 +2226,148 @@ mod tests {
         let result = apply_ebgp_outbound_attrs(route, 65000, local_addr);
         let has_cl = result.attributes.iter().any(|a| matches!(a, PathAttribute::ClusterList(_)));
         assert!(!has_cl, "CLUSTER_LIST must be stripped from eBGP outbound");
+    }
+}
+
+#[cfg(test)]
+mod soft_reconfig_tests {
+    use super::*;
+    use std::net::SocketAddr;
+    use ipnetwork::Ipv4Network;
+    use crate::rib::types::{Route, RouteSource, PeerInfo};
+    use crate::bgp::attributes::{PathAttribute, Origin, AsPath, AsPathSegment};
+    use crate::config::types::{RouterConfig, PeerConfig, RouteMap, RouteMapEntry, PolicyAction};
+    use std::time::Instant;
+    use tokio::sync::mpsc;
+
+    fn peer_addr() -> SocketAddr {
+        "10.0.0.2:179".parse().unwrap()
+    }
+
+    fn prefix() -> Ipv4Network {
+        "10.1.0.0/24".parse().unwrap()
+    }
+
+    fn make_deny_all_config() -> RouterConfig {
+        RouterConfig {
+            router_id: "10.0.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![PeerConfig {
+                address: "10.0.0.2".parse().unwrap(),
+                remote_as: 65001,
+                hold_time: 90,
+                inbound_route_map: Some("DENY-ALL".into()),
+                outbound_route_map: None,
+                local_address: None,
+                rr_client: false,
+            }],
+            prefix_lists: vec![],
+            route_maps: vec![RouteMap {
+                name: "DENY-ALL".into(),
+                entries: vec![RouteMapEntry {
+                    seq: 10,
+                    action: PolicyAction::Deny,
+                    match_clauses: vec![],
+                    set_actions: vec![],
+                }],
+            }],
+            connected_prefixes: vec![],
+            cluster_id: None,
+        }
+    }
+
+    fn make_permit_all_config() -> RouterConfig {
+        RouterConfig {
+            router_id: "10.0.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![PeerConfig {
+                address: "10.0.0.2".parse().unwrap(),
+                remote_as: 65001,
+                hold_time: 90,
+                inbound_route_map: Some("PERMIT-ALL".into()),
+                outbound_route_map: None,
+                local_address: None,
+                rr_client: false,
+            }],
+            prefix_lists: vec![],
+            route_maps: vec![RouteMap {
+                name: "PERMIT-ALL".into(),
+                entries: vec![RouteMapEntry {
+                    seq: 10,
+                    action: PolicyAction::Permit,
+                    match_clauses: vec![],
+                    set_actions: vec![],
+                }],
+            }],
+            connected_prefixes: vec![],
+            cluster_id: None,
+        }
+    }
+
+    fn make_route() -> Route {
+        Route {
+            prefix: prefix(),
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
+                PathAttribute::NextHop("10.0.0.2".parse().unwrap()),
+            ],
+            source: RouteSource::Ebgp { remote_as: 65001 },
+            peer_info: PeerInfo {
+                peer_addr: peer_addr(),
+                bgp_id: "10.0.0.2".parse().unwrap(),
+                remote_as: 65001,
+            },
+            received_at: Instant::now(),
+        }
+    }
+
+    fn new_rib_manager(config: RouterConfig) -> RibManager {
+        let (_tx, rx) = mpsc::channel::<RibCommand>(8);
+        RibManager::new(rx, config)
+    }
+
+    #[test]
+    fn soft_reconfig_deny_to_permit_adds_route_to_loc_rib() {
+        let mut mgr = new_rib_manager(make_deny_all_config());
+        // Insert route directly into adj_rib_in (bypasses policy — simulates stored state)
+        mgr.adj_rib_in.insert(peer_addr(), prefix(), make_route());
+        // Loc-RIB empty because DENY-ALL was applied at UpdateReceived time
+        assert!(mgr.loc_rib.best_for_prefix(&prefix()).is_none());
+        // Switch to PERMIT-ALL via soft reconfig
+        mgr.handle_soft_reconfig(make_permit_all_config());
+        // Route should now be in Loc-RIB
+        assert!(mgr.loc_rib.best_for_prefix(&prefix()).is_some(),
+            "route should appear in loc_rib after soft_reconfig to PERMIT-ALL");
+    }
+
+    #[test]
+    fn soft_reconfig_permit_to_deny_removes_route_from_loc_rib() {
+        let mut mgr = new_rib_manager(make_permit_all_config());
+        mgr.adj_rib_in.insert(peer_addr(), prefix(), make_route());
+        // Manually install in loc_rib (simulating it was accepted previously)
+        mgr.loc_rib.insert_best(prefix(), make_route());
+        assert!(mgr.loc_rib.best_for_prefix(&prefix()).is_some());
+        // Switch to DENY-ALL
+        mgr.handle_soft_reconfig(make_deny_all_config());
+        assert!(mgr.loc_rib.best_for_prefix(&prefix()).is_none(),
+            "route should be removed from loc_rib after soft_reconfig to DENY-ALL");
+    }
+
+    #[test]
+    fn soft_reconfig_rebuilds_policy_db_before_replay() {
+        // If PolicyDb were NOT rebuilt first, the old DENY policy would still apply.
+        // This test catches Pitfall 3 (stale PolicyDb).
+        let mut mgr = new_rib_manager(make_deny_all_config());
+        mgr.adj_rib_in.insert(peer_addr(), prefix(), make_route());
+        mgr.handle_soft_reconfig(make_permit_all_config());
+        // Policy was updated; route now accepted
+        assert!(mgr.loc_rib.best_for_prefix(&prefix()).is_some());
+        // Verify by running another soft_reconfig with same PERMIT config — route stays
+        mgr.handle_soft_reconfig(make_permit_all_config());
+        assert!(mgr.loc_rib.best_for_prefix(&prefix()).is_some(),
+            "route should persist after second PERMIT-ALL reconfig");
     }
 }
