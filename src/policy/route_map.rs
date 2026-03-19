@@ -1,1 +1,373 @@
-// stub — populated in Task 3
+use std::collections::HashMap;
+use crate::config::types::{MatchClause, SetAction, RouteMapEntry, PrefixListEntry, PolicyAction};
+use crate::policy::prefix_list::evaluate_prefix_list;
+use crate::rib::types::Route;
+use crate::bgp::attributes::PathAttribute;
+
+/// Evaluate all match clauses for `entry` against `route`.
+/// Returns true if ALL clauses match (AND logic), or entry has no clauses (unconditional match).
+fn entry_matches_route(
+    entry: &RouteMapEntry,
+    prefix_lists: &HashMap<String, Vec<PrefixListEntry>>,
+    route: &Route,
+) -> bool {
+    for clause in &entry.match_clauses {
+        let matched = match clause {
+            MatchClause::PrefixList { name } => {
+                match prefix_lists.get(name) {
+                    Some(entries) => evaluate_prefix_list(entries, &route.prefix) == Some(PolicyAction::Permit),
+                    None => false,
+                }
+            }
+            MatchClause::Community { value } => {
+                route.attributes.iter().any(|attr| {
+                    matches!(attr, PathAttribute::Community(cvs) if cvs.contains(value))
+                })
+            }
+            MatchClause::AsPathContains { substring } => {
+                match route.as_path() {
+                    Some(path) => {
+                        // Serialize AS_SEQUENCE segments as space-separated ASNs for substring match
+                        let serialized: String = path.0.iter().filter_map(|seg| {
+                            match seg {
+                                crate::bgp::attributes::AsPathSegment::Sequence(asns) => {
+                                    Some(asns.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(" "))
+                                }
+                                _ => None,
+                            }
+                        }).collect::<Vec<_>>().join(" ");
+                        serialized.contains(substring.as_str())
+                    }
+                    None => false,
+                }
+            }
+        };
+        if !matched { return false; }
+    }
+    true
+}
+
+/// Apply all set actions from `entry` to a mutable clone of `route.attributes`.
+fn apply_set_actions(attrs: &mut Vec<PathAttribute>, actions: &[SetAction]) {
+    for action in actions {
+        match action {
+            SetAction::LocalPref { value } => {
+                attrs.retain(|a| !matches!(a, PathAttribute::LocalPref(_)));
+                attrs.push(PathAttribute::LocalPref(*value));
+            }
+            SetAction::Med { value } => {
+                attrs.retain(|a| !matches!(a, PathAttribute::Med(_)));
+                attrs.push(PathAttribute::Med(*value));
+            }
+            SetAction::NextHop { addr } => {
+                attrs.retain(|a| !matches!(a, PathAttribute::NextHop(_)));
+                attrs.push(PathAttribute::NextHop(*addr));
+            }
+            SetAction::CommunityReplace { values } => {
+                attrs.retain(|a| !matches!(a, PathAttribute::Community(_)));
+                attrs.push(PathAttribute::Community(values.clone()));
+            }
+            SetAction::CommunityAdd { values } => {
+                if let Some(PathAttribute::Community(existing)) = attrs.iter_mut()
+                    .find(|a| matches!(a, PathAttribute::Community(_)))
+                {
+                    for v in values {
+                        if !existing.contains(v) { existing.push(*v); }
+                    }
+                } else {
+                    attrs.push(PathAttribute::Community(values.clone()));
+                }
+            }
+            SetAction::CommunityRemove { values } => {
+                if let Some(PathAttribute::Community(existing)) = attrs.iter_mut()
+                    .find(|a| matches!(a, PathAttribute::Community(_)))
+                {
+                    existing.retain(|v| !values.contains(v));
+                }
+            }
+        }
+    }
+}
+
+/// Evaluate a route map against a route.
+/// Entries sorted by seq ascending. First match wins.
+/// Permit → apply set actions on clone, return Some(modified_route).
+/// Deny → return None.
+/// No match → return None (implicit deny).
+pub fn evaluate_route_map(
+    entries: &[RouteMapEntry],
+    prefix_lists: &HashMap<String, Vec<PrefixListEntry>>,
+    route: &Route,
+) -> Option<Route> {
+    let mut sorted: Vec<&RouteMapEntry> = entries.iter().collect();
+    sorted.sort_by_key(|e| e.seq);
+    for entry in sorted {
+        if entry_matches_route(entry, prefix_lists, route) {
+            match entry.action {
+                PolicyAction::Deny => return None,
+                PolicyAction::Permit => {
+                    let mut modified = route.clone();
+                    apply_set_actions(&mut modified.attributes, &entry.set_actions);
+                    return Some(modified);
+                }
+            }
+        }
+    }
+    None  // implicit deny
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::str::FromStr;
+    use std::time::Instant;
+    use crate::bgp::attributes::{AsPath, AsPathSegment, PathAttribute};
+    use crate::config::types::{MatchClause, PolicyAction, PrefixListEntry, RouteMapEntry, SetAction};
+    use crate::rib::types::{PeerInfo, Route, RouteSource};
+
+    fn make_peer_info() -> PeerInfo {
+        PeerInfo {
+            peer_addr: SocketAddr::from_str("10.0.0.1:179").unwrap(),
+            bgp_id: Ipv4Addr::new(10, 0, 0, 1),
+            remote_as: 65001,
+        }
+    }
+
+    fn make_route(prefix_str: &str, attrs: Vec<PathAttribute>) -> Route {
+        Route {
+            prefix: prefix_str.parse().unwrap(),
+            attributes: attrs,
+            source: RouteSource::Ebgp { remote_as: 65001 },
+            peer_info: make_peer_info(),
+            received_at: Instant::now(),
+        }
+    }
+
+    fn make_entry(seq: u32, action: PolicyAction, match_clauses: Vec<MatchClause>, set_actions: Vec<SetAction>) -> RouteMapEntry {
+        RouteMapEntry { seq, action, match_clauses, set_actions }
+    }
+
+    fn empty_prefix_lists() -> HashMap<String, Vec<PrefixListEntry>> {
+        HashMap::new()
+    }
+
+    // ── Route map evaluation ────────────────────────────────────────────────
+
+    // Test: empty route map → returns None (implicit deny)
+    #[test]
+    fn empty_route_map_returns_none() {
+        let route = make_route("10.0.0.0/24", vec![]);
+        assert!(evaluate_route_map(&[], &empty_prefix_lists(), &route).is_none());
+    }
+
+    // Test: single permit entry with no match clauses (matches everything) → returns Some(route clone)
+    #[test]
+    fn permit_entry_no_clauses_returns_route_clone() {
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![], vec![])];
+        let route = make_route("10.0.0.0/24", vec![]);
+        let result = evaluate_route_map(&entries, &empty_prefix_lists(), &route);
+        assert!(result.is_some());
+    }
+
+    // Test: single deny entry with no match clauses → returns None
+    #[test]
+    fn deny_entry_no_clauses_returns_none() {
+        let entries = vec![make_entry(10, PolicyAction::Deny, vec![], vec![])];
+        let route = make_route("10.0.0.0/24", vec![]);
+        assert!(evaluate_route_map(&entries, &empty_prefix_lists(), &route).is_none());
+    }
+
+    // Test: permit entry seq=20 before deny entry seq=10 — evaluated in seq order: seq=10 deny fires first → None
+    #[test]
+    fn seq_order_deny_fires_before_permit() {
+        let entries = vec![
+            make_entry(20, PolicyAction::Permit, vec![], vec![]),
+            make_entry(10, PolicyAction::Deny, vec![], vec![]),
+        ];
+        let route = make_route("10.0.0.0/24", vec![]);
+        assert!(evaluate_route_map(&entries, &empty_prefix_lists(), &route).is_none());
+    }
+
+    // Test: MatchClause::PrefixList — route prefix in permitted list → entry matches
+    #[test]
+    fn match_clause_prefix_list_matches() {
+        let pl_entry = PrefixListEntry {
+            seq: 10,
+            action: PolicyAction::Permit,
+            prefix: "10.0.0.0/8".parse().unwrap(),
+            ge: Some(16),
+            le: Some(24),
+        };
+        let mut prefix_lists = HashMap::new();
+        prefix_lists.insert("MY-LIST".to_string(), vec![pl_entry]);
+
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![
+            MatchClause::PrefixList { name: "MY-LIST".to_string() },
+        ], vec![])];
+
+        let route = make_route("10.1.0.0/24", vec![]);
+        let result = evaluate_route_map(&entries, &prefix_lists, &route);
+        assert!(result.is_some());
+    }
+
+    // Test: MatchClause::PrefixList — route prefix not in list → entry skipped
+    #[test]
+    fn match_clause_prefix_list_not_matching_skips_entry() {
+        let pl_entry = PrefixListEntry {
+            seq: 10,
+            action: PolicyAction::Permit,
+            prefix: "10.0.0.0/8".parse().unwrap(),
+            ge: Some(16),
+            le: Some(24),
+        };
+        let mut prefix_lists = HashMap::new();
+        prefix_lists.insert("MY-LIST".to_string(), vec![pl_entry]);
+
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![
+            MatchClause::PrefixList { name: "MY-LIST".to_string() },
+        ], vec![])];
+
+        // This prefix is not in the 10.0.0.0/8 range
+        let route = make_route("192.168.0.0/24", vec![]);
+        assert!(evaluate_route_map(&entries, &prefix_lists, &route).is_none());
+    }
+
+    // Test: MatchClause::Community — route carries community 65001:100 → entry matches
+    #[test]
+    fn match_clause_community_matches() {
+        let community_value: u32 = (65001 << 16) | 100;
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![
+            MatchClause::Community { value: community_value },
+        ], vec![])];
+        let route = make_route("10.0.0.0/24", vec![PathAttribute::Community(vec![community_value])]);
+        assert!(evaluate_route_map(&entries, &empty_prefix_lists(), &route).is_some());
+    }
+
+    // Test: MatchClause::AsPathContains — route AS_PATH contains "65001" substring → entry matches
+    #[test]
+    fn match_clause_as_path_contains_matches() {
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![
+            MatchClause::AsPathContains { substring: "65001".to_string() },
+        ], vec![])];
+        let route = make_route("10.0.0.0/24", vec![
+            PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001, 65002])])),
+        ]);
+        assert!(evaluate_route_map(&entries, &empty_prefix_lists(), &route).is_some());
+    }
+
+    // Test: multiple match clauses in same entry — all must pass (AND logic); one failing skips entry
+    #[test]
+    fn multiple_match_clauses_and_logic_one_failing_skips_entry() {
+        let community_value: u32 = (65001 << 16) | 100;
+        // Route has community but no matching AS path
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![
+            MatchClause::Community { value: community_value },
+            MatchClause::AsPathContains { substring: "65999".to_string() }, // won't match
+        ], vec![])];
+        let route = make_route("10.0.0.0/24", vec![
+            PathAttribute::Community(vec![community_value]),
+            PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
+        ]);
+        // Community matches but AsPathContains doesn't → entry skipped → implicit deny
+        assert!(evaluate_route_map(&entries, &empty_prefix_lists(), &route).is_none());
+    }
+
+    // ── Set actions ─────────────────────────────────────────────────────────
+
+    // Test: SetAction::LocalPref — sets PathAttribute::LocalPref(value) in cloned route
+    #[test]
+    fn set_action_local_pref_applied_to_clone() {
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![], vec![
+            SetAction::LocalPref { value: 200 },
+        ])];
+        let route = make_route("10.0.0.0/24", vec![]);
+        let result = evaluate_route_map(&entries, &empty_prefix_lists(), &route).unwrap();
+        assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::LocalPref(200))));
+    }
+
+    // Test: SetAction::Med — sets PathAttribute::Med(value) in cloned route
+    #[test]
+    fn set_action_med_applied_to_clone() {
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![], vec![
+            SetAction::Med { value: 100 },
+        ])];
+        let route = make_route("10.0.0.0/24", vec![]);
+        let result = evaluate_route_map(&entries, &empty_prefix_lists(), &route).unwrap();
+        assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::Med(100))));
+    }
+
+    // Test: SetAction::NextHop — sets PathAttribute::NextHop(addr) in cloned route
+    #[test]
+    fn set_action_next_hop_applied_to_clone() {
+        let nh = Ipv4Addr::new(192, 168, 1, 1);
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![], vec![
+            SetAction::NextHop { addr: nh },
+        ])];
+        let route = make_route("10.0.0.0/24", vec![]);
+        let result = evaluate_route_map(&entries, &empty_prefix_lists(), &route).unwrap();
+        assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::NextHop(x) if *x == nh)));
+    }
+
+    // Test: SetAction::CommunityReplace — removes existing Community, sets new one
+    #[test]
+    fn set_action_community_replace() {
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![], vec![
+            SetAction::CommunityReplace { values: vec![100, 200] },
+        ])];
+        let route = make_route("10.0.0.0/24", vec![PathAttribute::Community(vec![999])]);
+        let result = evaluate_route_map(&entries, &empty_prefix_lists(), &route).unwrap();
+        let communities: Vec<&Vec<u32>> = result.attributes.iter()
+            .filter_map(|a| if let PathAttribute::Community(v) = a { Some(v) } else { None })
+            .collect();
+        assert_eq!(communities.len(), 1);
+        assert_eq!(communities[0], &vec![100u32, 200u32]);
+    }
+
+    // Test: SetAction::CommunityAdd — merges new values into existing Community without duplicates
+    #[test]
+    fn set_action_community_add_no_duplicates() {
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![], vec![
+            SetAction::CommunityAdd { values: vec![200, 300] },
+        ])];
+        let route = make_route("10.0.0.0/24", vec![PathAttribute::Community(vec![100, 200])]);
+        let result = evaluate_route_map(&entries, &empty_prefix_lists(), &route).unwrap();
+        let communities: Vec<&Vec<u32>> = result.attributes.iter()
+            .filter_map(|a| if let PathAttribute::Community(v) = a { Some(v) } else { None })
+            .collect();
+        assert_eq!(communities.len(), 1);
+        let mut sorted = communities[0].clone();
+        sorted.sort();
+        assert_eq!(sorted, vec![100u32, 200u32, 300u32]);
+    }
+
+    // Test: SetAction::CommunityRemove — removes specified values from existing Community
+    #[test]
+    fn set_action_community_remove() {
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![], vec![
+            SetAction::CommunityRemove { values: vec![200] },
+        ])];
+        let route = make_route("10.0.0.0/24", vec![PathAttribute::Community(vec![100, 200, 300])]);
+        let result = evaluate_route_map(&entries, &empty_prefix_lists(), &route).unwrap();
+        let communities: Vec<&Vec<u32>> = result.attributes.iter()
+            .filter_map(|a| if let PathAttribute::Community(v) = a { Some(v) } else { None })
+            .collect();
+        assert_eq!(communities.len(), 1);
+        assert_eq!(communities[0], &vec![100u32, 300u32]);
+    }
+
+    // Test: set actions apply to clone; original route attributes unchanged
+    #[test]
+    fn set_actions_apply_to_clone_original_unchanged() {
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![], vec![
+            SetAction::LocalPref { value: 300 },
+        ])];
+        let route = make_route("10.0.0.0/24", vec![PathAttribute::LocalPref(100)]);
+        let result = evaluate_route_map(&entries, &empty_prefix_lists(), &route).unwrap();
+        // Original unchanged
+        assert!(route.attributes.iter().any(|a| matches!(a, PathAttribute::LocalPref(100))));
+        // Clone has new value
+        assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::LocalPref(300))));
+    }
+}
