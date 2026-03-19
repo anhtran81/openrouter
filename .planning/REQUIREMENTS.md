@@ -8,16 +8,16 @@
 ### BGP Session (SES)
 
 - [ ] **SES-01**: Router establishes BGP session with FRR peer (full FSM: Idle → Established)
-- [ ] **SES-02**: Router handles all 4 BGP message types (OPEN, UPDATE, KEEPALIVE, NOTIFICATION)
-- [ ] **SES-03**: Router negotiates capabilities in OPEN message (RFC 5492)
-- [ ] **SES-04**: Router advertises and handles 4-byte ASN capability (RFC 6793)
+- [x] **SES-02**: Router handles all 4 BGP message types (OPEN, UPDATE, KEEPALIVE, NOTIFICATION)
+- [x] **SES-03**: Router negotiates capabilities in OPEN message (RFC 5492)
+- [x] **SES-04**: Router advertises and handles 4-byte ASN capability (RFC 6793)
 - [ ] **SES-05**: Router negotiates hold timer to minimum of both peers' values
 - [ ] **SES-06**: Router sends KEEPALIVE at 1/3 negotiated hold time
 - [ ] **SES-07**: Router tears down session with NOTIFICATION on hold timer expiry
 - [ ] **SES-08**: Router handles connection collision detection (RFC 4271 §6.8)
 - [ ] **SES-09**: Router implements SendHoldTimer (RFC 9687)
 - [ ] **SES-10**: Router supports multiple simultaneous BGP peers
-- [ ] **SES-11**: Router uses cancel-safe message framing (tokio_util::codec::Framed)
+- [x] **SES-11**: Router uses cancel-safe message framing (tokio_util::codec::Framed)
 
 ### Route Processing (RTE)
 

@@ -1,21 +1,24 @@
 # Project State: OpenRouter
 
 ## Current Phase
-Phase 1: BGP Types, Codec, and FSM — **Not Started**
+Phase 1: BGP Types, Codec, and FSM — **In Progress** (Plan 1 of 3 complete)
 
 ## Progress
 - [x] PROJECT.md created
 - [x] Research completed (Stack, Features, Architecture, Pitfalls)
 - [x] REQUIREMENTS.md defined (55 v1 requirements)
 - [x] ROADMAP.md created (9 phases)
-- [ ] Phase 1 planned
+- [x] Phase 1 planned
+- [x] Phase 1 Plan 01 executed (BGP wire types, BgpCodec, capabilities)
+- [ ] Phase 1 Plan 02 (BGP FSM)
+- [ ] Phase 1 Plan 03 (Session task + Peer Manager)
 - [ ] Phase 1 executed
 
 ## Phase Status
 
 | Phase | Status | Started | Completed |
 |-------|--------|---------|-----------|
-| 1 - BGP Types, Codec, and FSM | Not Started | — | — |
+| 1 - BGP Types, Codec, and FSM | In Progress | 2026-03-19 | — |
 | 2 - UPDATE Parsing and RIB Pipeline | Not Started | — | — |
 | 3 - Policy Engine | Not Started | — | — |
 | 4 - FIB and Packet Forwarding | Not Started | — | — |
@@ -34,11 +37,19 @@ Phase 1: BGP Types, Codec, and FSM — **Not Started**
 | 2026-03-19 | Software-only on commodity hardware | Keeps scope to code |
 | 2026-03-19 | 9-phase fine granularity | Split at natural seams: UPDATE/Policy, FIB/eBGP, iBGP/RR |
 | 2026-03-19 | NETCONF/YANG deferred to Phase 8 | Highest-risk component, needs stable BGP data structures first |
+| 2026-03-19 | Single binary crate with lib.rs (not workspace) | Keeps it simple; lib.rs needed for cargo test --lib |
+| 2026-03-19 | anyhow pinned to 1.x (plan said 2.x) | anyhow v2 does not exist on crates.io; 1.x is current stable |
+| 2026-03-19 | UPDATE opaque Vec<u8> in Phase 1 | Phase 2 will parse UPDATE path attributes |
 
 ## Notes
 - Phase 8 (NETCONF/YANG) flagged for deeper research — no off-the-shelf Rust NETCONF server
 - FRR enforces RFC 8212 by default — policy engine (Phase 3) must be complete before useful eBGP testing
 - Holo routing suite (holo-routing/holo) is the primary Rust reference implementation
+- Rust toolchain installed during Plan 01 execution (was not pre-installed)
+
+## Last Session
+- **Stopped at:** Completed Phase 1 Plan 01 (01-01-PLAN.md)
+- **Timestamp:** 2026-03-19T06:14:13Z
 
 ---
 *Last updated: 2026-03-19*
