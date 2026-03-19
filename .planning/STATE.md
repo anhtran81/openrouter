@@ -1,7 +1,7 @@
 # Project State: OpenRouter
 
 ## Current Phase
-Phase 1: BGP Types, Codec, and FSM — **In Progress** (Plan 2 of 3 complete)
+Phase 2: UPDATE Parsing and RIB Pipeline — **Not Started** (Phase 1 complete)
 
 ## Progress
 - [x] PROJECT.md created
@@ -11,14 +11,14 @@ Phase 1: BGP Types, Codec, and FSM — **In Progress** (Plan 2 of 3 complete)
 - [x] Phase 1 planned
 - [x] Phase 1 Plan 01 executed (BGP wire types, BgpCodec, capabilities)
 - [x] Phase 1 Plan 02 executed (BGP FSM — pure state machine with 21 tests)
-- [ ] Phase 1 Plan 03 (Session task + Peer Manager)
-- [ ] Phase 1 executed
+- [x] Phase 1 Plan 03 executed (Session task + Peer Manager + collision detection)
+- [x] Phase 1 executed
 
 ## Phase Status
 
 | Phase | Status | Started | Completed |
 |-------|--------|---------|-----------|
-| 1 - BGP Types, Codec, and FSM | In Progress | 2026-03-19 | — |
+| 1 - BGP Types, Codec, and FSM | Complete | 2026-03-19 | 2026-03-19 |
 | 2 - UPDATE Parsing and RIB Pipeline | Not Started | — | — |
 | 3 - Policy Engine | Not Started | — | — |
 | 4 - FIB and Packet Forwarding | Not Started | — | — |
@@ -43,6 +43,9 @@ Phase 1: BGP Types, Codec, and FSM — **In Progress** (Plan 2 of 3 complete)
 | 2026-03-19 | FSM clones state at top of handle() | Avoids Rust borrow conflicts in exhaustive match on (State, Event) |
 | 2026-03-19 | ManualStop in Idle is a no-op | No TCP connection exists, so no messages or cleanup needed |
 | 2026-03-19 | TcpConnectionFails in OpenSent → Active | Preserves retry possibility per RFC 4271 (not → Idle) |
+| 2026-03-19 | futures = 0.3 added for StreamExt/SinkExt on Framed | tokio-util 0.7 Framed implements Stream via futures-core but .next() requires external StreamExt |
+| 2026-03-19 | CloseTcpConnection deferred to end of action batch | FSM already orders Notification before Close; deferred close guarantees async send completes first |
+| 2026-03-19 | InitiateTcpConnect no-op in session task | PeerManager retry loop owns reconnect; session task does not self-reconnect |
 
 ## Notes
 - Phase 8 (NETCONF/YANG) flagged for deeper research — no off-the-shelf Rust NETCONF server
@@ -51,8 +54,8 @@ Phase 1: BGP Types, Codec, and FSM — **In Progress** (Plan 2 of 3 complete)
 - Rust toolchain installed during Plan 01 execution (was not pre-installed)
 
 ## Last Session
-- **Stopped at:** Completed Phase 1 Plan 02 (01-02-PLAN.md)
-- **Timestamp:** 2026-03-19T06:19:15Z
+- **Stopped at:** Completed Phase 1 Plan 03 (01-03-PLAN.md) — Phase 1 complete
+- **Timestamp:** 2026-03-19T06:27:53Z
 
 ---
 *Last updated: 2026-03-19*

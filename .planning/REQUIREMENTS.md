@@ -14,9 +14,9 @@
 - [x] **SES-05**: Router negotiates hold timer to minimum of both peers' values
 - [x] **SES-06**: Router sends KEEPALIVE at 1/3 negotiated hold time
 - [x] **SES-07**: Router tears down session with NOTIFICATION on hold timer expiry
-- [ ] **SES-08**: Router handles connection collision detection (RFC 4271 §6.8)
+- [x] **SES-08**: Router handles connection collision detection (RFC 4271 §6.8)
 - [x] **SES-09**: Router implements SendHoldTimer (RFC 9687)
-- [ ] **SES-10**: Router supports multiple simultaneous BGP peers
+- [x] **SES-10**: Router supports multiple simultaneous BGP peers
 - [x] **SES-11**: Router uses cancel-safe message framing (tokio_util::codec::Framed)
 
 ### Route Processing (RTE)

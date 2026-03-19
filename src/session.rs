@@ -4,7 +4,7 @@ use futures::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
 use tokio_util::codec::Framed;
 
-use crate::bgp::codec::{BgpCodec, BgpCodecError};
+use crate::bgp::codec::BgpCodec;
 use crate::bgp::fsm::{Action, Event, Fsm, State};
 use crate::bgp::messages::{BgpMessage, NotificationMessage, OpenMessage};
 use crate::config::types::{PeerConfig, RouterConfig};

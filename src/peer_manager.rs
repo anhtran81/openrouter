@@ -93,7 +93,7 @@ impl PeerManager {
         };
         tracing::info!("PeerManager listening on port 179");
 
-        let (internal_tx, mut internal_rx) = mpsc::channel::<PeerEvent>(64);
+        let (_internal_tx, mut internal_rx) = mpsc::channel::<PeerEvent>(64);
 
         loop {
             tokio::select! {
