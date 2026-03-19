@@ -15,7 +15,7 @@ Program best-path routes from Loc-RIB into the Linux kernel FIB via Netlink (RTM
 
 ### Claude's Discretion
 All implementation choices are at Claude's discretion — pure infrastructure phase. Key constraints from research:
-- Use `rtnetlink` 0.14 crate for async Netlink communication
+- Use `rtnetlink` 0.20 crate for async Netlink communication (corrected from 0.14 per RESEARCH.md — 0.20 is current stable)
 - FIB sync task as separate Tokio actor (singleton) — owns the Netlink handle
 - Reconcile-based sync: maintain last-pushed FIB state, diff against current Loc-RIB, issue only necessary adds/deletes
 - FIB behind a trait (`FibSink`) so tests can use `MockFib` — no real Netlink in unit tests
