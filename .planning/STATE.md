@@ -3,20 +3,20 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: — BGP Router in ISP Lab Topology
 status: unknown
-stopped_at: Completed 02-02-PLAN.md
-last_updated: "2026-03-19T07:22:47.351Z"
+stopped_at: Completed 02-04-PLAN.md
+last_updated: "2026-03-19T07:29:55.355Z"
 progress:
   total_phases: 9
-  completed_phases: 1
+  completed_phases: 2
   total_plans: 8
-  completed_plans: 7
+  completed_plans: 8
 ---
 
 # Project State: OpenRouter
 
 ## Current Phase
 
-Phase 2: UPDATE Parsing and RIB Pipeline — **In Progress** (Plans 01-03 complete)
+Phase 2: UPDATE Parsing and RIB Pipeline — **Complete** (Plans 01-04 complete)
 
 ## Progress
 
@@ -33,13 +33,15 @@ Phase 2: UPDATE Parsing and RIB Pipeline — **In Progress** (Plans 01-03 comple
 - [x] Phase 2 Plan 01 executed (UPDATE wire parser + PathAttribute types, RFC 7606 error handling, 19 new tests)
 - [x] Phase 2 Plan 02 executed (RIB tables: AdjRibIn, LocRib, AdjRibOut with 28 unit tests)
 - [x] Phase 2 Plan 03 executed (BGP decision process: compare_routes + select_best, RFC 4271 §9.1.2 nine-step algorithm, 18 unit tests)
+- [x] Phase 2 Plan 04 executed (RibManager Tokio actor + session.rs UPDATE pipeline wiring, 6 new tests, full RFC 7606 error handling)
+- [x] Phase 2 executed
 
 ## Phase Status
 
 | Phase | Status | Started | Completed |
 |-------|--------|---------|-----------|
 | 1 - BGP Types, Codec, and FSM | Complete | 2026-03-19 | 2026-03-19 |
-| 2 - UPDATE Parsing and RIB Pipeline | In Progress | 2026-03-19 | — |
+| 2 - UPDATE Parsing and RIB Pipeline | Complete | 2026-03-19 | 2026-03-19 |
 | 3 - Policy Engine | Not Started | — | — |
 | 4 - FIB and Packet Forwarding | Not Started | — | — |
 | 5 - eBGP Peering | Not Started | — | — |
@@ -75,6 +77,10 @@ Phase 2: UPDATE Parsing and RIB Pipeline — **In Progress** (Plans 01-03 comple
 | 2026-03-19 | HashMap<Ipv4Network, Route> for LocRib | Ipv4Network is Hash+Eq in ipnetwork 0.20; direct use as key avoids reconstruction |
 | 2026-03-19 | Option<Ordering> chain for compare_routes | Each step returns None (tie) or Some(ord); .or_else() composes all 9 steps cleanly, each independently readable |
 | 2026-03-19 | Missing MED treated as 0 in step_med | No-MED route beats MED=100 route from same AS — explicit plan requirement |
+| 2026-03-19 | RibManager synchronous inner handlers | handle_update/handle_peer_down are sync methods enabling unit testing without Tokio runtime |
+| 2026-03-19 | pack_updates uses encode_update() as fingerprint | Deterministic attribute grouping for NLRI packing without manual serialization |
+| 2026-03-19 | SessionState struct in session.rs | Tracks peer_is_ibgp and PeerInfo set from ReportSessionEstablished action for UPDATE routing |
+| 2026-03-19 | rib_tx: None in peer_manager.rs for now | Phase 3 Router will wire the RibManager channel to peer_session_task calls |
 
 ## Notes
 
@@ -85,8 +91,8 @@ Phase 2: UPDATE Parsing and RIB Pipeline — **In Progress** (Plans 01-03 comple
 
 ## Last Session
 
-- **Stopped at:** Completed 02-03-PLAN.md
-- **Timestamp:** 2026-03-19T07:21:56Z
+- **Stopped at:** Completed 02-04-PLAN.md
+- **Timestamp:** 2026-03-19T07:29:55Z
 
 ---
 *Last updated: 2026-03-19*

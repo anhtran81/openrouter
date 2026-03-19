@@ -28,7 +28,7 @@
 - [x] **RTE-05**: Router maintains three-table RIB (Adj-RIB-In, Loc-RIB, Adj-RIB-Out)
 - [x] **RTE-06**: Router implements full 9-step BGP path selection algorithm (RFC 4271 §9.1)
 - [x] **RTE-07**: Router correctly compares MED only within same neighboring AS
-- [ ] **RTE-08**: Router generates UPDATE messages with proper NLRI packing
+- [x] **RTE-08**: Router generates UPDATE messages with proper NLRI packing
 - [x] **RTE-09**: Router handles BGP communities (RFC 1997) — match, set, propagate
 
 ### Policy (POL)
