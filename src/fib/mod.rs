@@ -1,7 +1,6 @@
 pub mod task;
 
-// netlink.rs will be created in Plan 02 — declare module but defer implementation
-// pub mod netlink;
+pub mod netlink;
 
 use async_trait::async_trait;
 

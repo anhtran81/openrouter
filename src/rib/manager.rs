@@ -276,6 +276,7 @@ mod tests {
             peers: vec![],
             prefix_lists: vec![],
             route_maps: vec![],
+            connected_prefixes: vec![],
         }
     }
 
@@ -296,6 +297,7 @@ mod tests {
             ],
             prefix_lists: vec![],
             route_maps: vec![],
+            connected_prefixes: vec![],
         }
     }
 
@@ -326,6 +328,7 @@ mod tests {
                     }],
                 },
             ],
+            connected_prefixes: vec![],
         }
     }
 
@@ -356,6 +359,7 @@ mod tests {
                     }],
                 },
             ],
+            connected_prefixes: vec![],
         }
     }
 
@@ -557,6 +561,7 @@ mod tests {
                     }],
                 },
             ],
+            connected_prefixes: vec![],
         }
     }
 
@@ -620,6 +625,7 @@ mod tests {
             ],
             prefix_lists: vec![],
             route_maps: vec![],
+            connected_prefixes: vec![],
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -713,6 +719,7 @@ mod tests {
             ],
             prefix_lists: vec![],
             route_maps: vec![],
+            connected_prefixes: vec![],
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);

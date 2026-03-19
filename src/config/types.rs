@@ -14,6 +14,8 @@ pub struct RouterConfig {
     pub prefix_lists: Vec<PrefixList>,
     #[serde(default)]
     pub route_maps: Vec<RouteMap>,
+    #[serde(default)]
+    pub connected_prefixes: Vec<Ipv4Network>, // for next-hop reachability validation
 }
 
 fn default_hold_time() -> u64 {
