@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use crate::rib::types::Route;
+use crate::bgp::attributes::PathAttribute;
 
 /// RFC 4271 §9.1.2 — full 9-step BGP path selection.
 /// Returns Ordering::Greater if `a` is preferred over `b`.
@@ -69,9 +70,19 @@ fn step_oldest_route(a: &Route, b: &Route) -> Option<Ordering> {
 }
 
 fn step_bgp_id(a: &Route, b: &Route) -> Option<Ordering> {
-    let id_a = u32::from_be_bytes(a.peer_info.bgp_id.octets());
-    let id_b = u32::from_be_bytes(b.peer_info.bgp_id.octets());
+    let id_a = effective_bgp_id(a);
+    let id_b = effective_bgp_id(b);
     if id_a != id_b { Some(id_b.cmp(&id_a)) } else { None } // lower wins → reverse
+}
+
+/// RFC 4456 §8: use ORIGINATOR_ID when present, else peer BGP ID.
+fn effective_bgp_id(route: &Route) -> u32 {
+    for attr in &route.attributes {
+        if let PathAttribute::OriginatorId(id) = attr {
+            return u32::from_be_bytes(id.octets());
+        }
+    }
+    u32::from_be_bytes(route.peer_info.bgp_id.octets())
 }
 
 fn step_peer_ip(a: &Route, b: &Route) -> Option<Ordering> {
@@ -357,6 +368,33 @@ mod tests {
             vec![],
             default_bgp_id(), Ipv4Addr::new(10, 0, 0, 2), t,
         );
+        assert_eq!(compare_routes(&a, &b), Ordering::Greater);
+    }
+
+    // ========== Step 8: BGP ID / ORIGINATOR_ID tiebreaker ==========
+
+    #[test]
+    fn step8_originator_id_used_when_present() {
+        let t = now();
+        // route_a has OriginatorId 10.0.0.3 (low), bgp_id 10.0.0.9 (high)
+        // route_b has no OriginatorId, bgp_id 10.0.0.5
+        // effective: a=10.0.0.3 wins over b=10.0.0.5 (lower wins)
+        let a = make_ibgp_route(
+            vec![PathAttribute::OriginatorId(Ipv4Addr::new(10,0,0,3))],
+            Ipv4Addr::new(10,0,0,9), default_peer_ip(), t,
+        );
+        let b = make_ibgp_route(
+            vec![],
+            Ipv4Addr::new(10,0,0,5), default_peer_ip(), t,
+        );
+        assert_eq!(compare_routes(&a, &b), Ordering::Greater);
+    }
+
+    #[test]
+    fn step8_bgp_id_used_when_no_originator_id() {
+        let t = now();
+        let a = make_ibgp_route(vec![], Ipv4Addr::new(10,0,0,1), default_peer_ip(), t);
+        let b = make_ibgp_route(vec![], Ipv4Addr::new(10,0,0,2), default_peer_ip(), t);
         assert_eq!(compare_routes(&a, &b), Ordering::Greater);
     }
 

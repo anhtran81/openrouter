@@ -739,6 +739,71 @@ mod tests {
     }
 
     // ─────────────────────────────────────────────────────────────────────
+    // Tests: RFC 4456 ORIGINATOR_ID (type 9) and CLUSTER_LIST (type 10)
+    // ─────────────────────────────────────────────────────────────────────
+    #[test]
+    fn parse_originator_id_type9() {
+        let body = build_update_body(&[
+            &attr_tlv(0x80, 9, &[10, 0, 0, 1]),
+        ], &[]);
+        let result = parse_update(&body, false).unwrap();
+        assert!(result.attributes.iter().any(|a| matches!(a,
+            PathAttribute::OriginatorId(addr) if *addr == Ipv4Addr::new(10,0,0,1)
+        )));
+    }
+
+    #[test]
+    fn parse_originator_id_wrong_length_discards() {
+        let body = build_update_body(&[&attr_tlv(0x80, 9, &[10, 0, 0])], &[]);
+        assert_eq!(parse_update(&body, false), Err(UpdateParseError::AttributeDiscard));
+    }
+
+    #[test]
+    fn parse_cluster_list_two_ids() {
+        let value = [10u8,0,0,1, 10,0,0,2];
+        let body = build_update_body(&[&attr_tlv(0x80, 10, &value)], &[]);
+        let result = parse_update(&body, false).unwrap();
+        assert!(result.attributes.iter().any(|a| matches!(a,
+            PathAttribute::ClusterList(ids) if ids.len() == 2
+        )));
+    }
+
+    #[test]
+    fn parse_cluster_list_not_multiple_of_4_discards() {
+        let body = build_update_body(&[&attr_tlv(0x80, 10, &[10,0,0])], &[]);
+        assert_eq!(parse_update(&body, false), Err(UpdateParseError::AttributeDiscard));
+    }
+
+    #[test]
+    fn encode_originator_id_round_trips() {
+        let orig = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::OriginatorId("10.0.0.5".parse().unwrap())],
+            nlri: vec![],
+        };
+        let bytes = encode_update(&orig);
+        let parsed = parse_update(&bytes, false).unwrap();
+        assert!(parsed.attributes.iter().any(|a| matches!(a,
+            PathAttribute::OriginatorId(a) if *a == "10.0.0.5".parse::<Ipv4Addr>().unwrap()
+        )));
+    }
+
+    #[test]
+    fn encode_cluster_list_round_trips() {
+        let ids = vec!["10.0.0.1".parse::<Ipv4Addr>().unwrap(), "10.0.0.2".parse().unwrap()];
+        let orig = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::ClusterList(ids.clone())],
+            nlri: vec![],
+        };
+        let bytes = encode_update(&orig);
+        let parsed = parse_update(&bytes, false).unwrap();
+        assert!(parsed.attributes.iter().any(|a| matches!(a,
+            PathAttribute::ClusterList(l) if l == &ids
+        )));
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
     // Test 13: round-trip encode/parse
     // ─────────────────────────────────────────────────────────────────────
     #[test]
