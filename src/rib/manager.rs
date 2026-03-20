@@ -2253,6 +2253,72 @@ mod tests {
         let has_cl = result.attributes.iter().any(|a| matches!(a, PathAttribute::ClusterList(_)));
         assert!(!has_cl, "CLUSTER_LIST must be stripped from eBGP outbound");
     }
+
+    // ── ATOMIC_AGGREGATE and AGGREGATOR pass-through tests ──────────────────
+
+    #[test]
+    fn atomic_aggregate_passes_through() {
+        // RFC 4271 §5.1.6: ATOMIC_AGGREGATE is not stripped by apply_ebgp_outbound_attrs
+        let route = make_minimal_route(vec![
+            PathAttribute::Origin(Origin::Igp),
+            PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
+            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+            PathAttribute::AtomicAggregate,
+        ]);
+        let result = apply_ebgp_outbound_attrs(route, 65000, "10.0.0.2".parse().unwrap());
+        assert!(
+            result.attributes.iter().any(|a| matches!(a, PathAttribute::AtomicAggregate)),
+            "AtomicAggregate must survive apply_ebgp_outbound_attrs"
+        );
+    }
+
+    #[test]
+    fn aggregator_passes_through() {
+        // RFC 4271 §5.1.7: AGGREGATOR is not stripped by apply_ebgp_outbound_attrs
+        let route = make_minimal_route(vec![
+            PathAttribute::Origin(Origin::Igp),
+            PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
+            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+            PathAttribute::Aggregator { asn: 65001, addr: "10.0.0.1".parse().unwrap() },
+        ]);
+        let result = apply_ebgp_outbound_attrs(route, 65000, "10.0.0.2".parse().unwrap());
+        assert!(
+            result.attributes.iter().any(|a| matches!(a, PathAttribute::Aggregator { asn: 65001, .. })),
+            "Aggregator must survive apply_ebgp_outbound_attrs with asn=65001"
+        );
+    }
+
+    #[test]
+    fn atomic_aggregate_passes_through_ibgp() {
+        // ATOMIC_AGGREGATE is not stripped by apply_ibgp_outbound_attrs either
+        let route = make_minimal_route(vec![
+            PathAttribute::Origin(Origin::Igp),
+            PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
+            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+            PathAttribute::AtomicAggregate,
+        ]);
+        let result = apply_ibgp_outbound_attrs(route, "10.0.0.2".parse().unwrap());
+        assert!(
+            result.attributes.iter().any(|a| matches!(a, PathAttribute::AtomicAggregate)),
+            "AtomicAggregate must survive apply_ibgp_outbound_attrs"
+        );
+    }
+
+    #[test]
+    fn aggregator_passes_through_ibgp() {
+        // AGGREGATOR is not stripped by apply_ibgp_outbound_attrs
+        let route = make_minimal_route(vec![
+            PathAttribute::Origin(Origin::Igp),
+            PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
+            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+            PathAttribute::Aggregator { asn: 65001, addr: "10.0.0.1".parse().unwrap() },
+        ]);
+        let result = apply_ibgp_outbound_attrs(route, "10.0.0.2".parse().unwrap());
+        assert!(
+            result.attributes.iter().any(|a| matches!(a, PathAttribute::Aggregator { asn: 65001, .. })),
+            "Aggregator must survive apply_ibgp_outbound_attrs with asn=65001"
+        );
+    }
 }
 
 #[cfg(test)]
