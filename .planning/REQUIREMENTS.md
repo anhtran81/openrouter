@@ -25,8 +25,8 @@ Requirements for BGP production readiness. Each maps to roadmap phases.
 - [x] **SESS-03**: Router strips AS4_PATH/AS4_AGGREGATOR from Adj-RIB-Out to 4-byte peers
 - [x] **SESS-04**: Router tracks negotiated capabilities per session (route refresh, 4-byte ASN)
 - [x] **SESS-05**: Router exposes negotiated hold time via gRPC GetOperationalState
-- [ ] **SESS-06**: User can configure per-peer connect-retry interval
-- [ ] **SESS-07**: Router compares MED across different ASes when always-compare-med is enabled
+- [x] **SESS-06**: User can configure per-peer connect-retry interval
+- [x] **SESS-07**: Router compares MED across different ASes when always-compare-med is enabled
 
 ### Route Refresh & Timing
 
@@ -100,8 +100,8 @@ Deferred to future release. Tracked but not in current roadmap.
 | SESS-03 | Phase 10 | Complete |
 | SESS-04 | Phase 11 | Complete |
 | SESS-05 | Phase 11 | Complete |
-| SESS-06 | Phase 11 | Pending |
-| SESS-07 | Phase 11 | Pending |
+| SESS-06 | Phase 11 | Complete |
+| SESS-07 | Phase 11 | Complete |
 | RFRSH-01 | Phase 12 | Pending |
 | RFRSH-02 | Phase 12 | Pending |
 | RFRSH-03 | Phase 12 | Pending |

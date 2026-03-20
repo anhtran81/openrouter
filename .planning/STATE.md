@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v1.1
 milestone_name: BGP Production Readiness
 status: unknown
-stopped_at: "Completed 11-01-PLAN.md: Capability tracking and session state"
-last_updated: "2026-03-20T02:49:38.543Z"
+stopped_at: "Completed 11-02-PLAN.md: Configurable connect-retry interval and always-compare-med"
+last_updated: "2026-03-20T02:59:27.438Z"
 progress:
   total_phases: 3
-  completed_phases: 1
+  completed_phases: 2
   total_plans: 5
-  completed_plans: 4
+  completed_plans: 5
 ---
 
 # Project State: OpenRouter
@@ -43,6 +43,7 @@ Plan: 1 of 2
 | Phase 10 P02 | 131 | 1 tasks | 2 files |
 | Phase 10 P03 | 8 | 2 tasks | 11 files |
 | Phase 11 P01 | 20min | 2 tasks | 14 files |
+| Phase 11 P02 | 7min | 2 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -59,6 +60,8 @@ Plan: 1 of 2
 - [Phase 10]: reconstruct_as4_path rebuilds AS_PATH as single AS_SEQUENCE (RFC 6793 simplification — correct for interop)
 - [Phase 11]: peer_capabilities in RibManager is strictly for outbound encoding — NOT Route Refresh gating (Phase 12)
 - [Phase 11]: PeerRuntimeState struct replaces bare String in router coordinator for hold time tracking alongside session state
+- [Phase 11]: connect_retry_interval threaded as Duration to execute_actions — computed once at peer_session_task top, avoids repeated conversion
+- [Phase 11]: always_compare_med stored as bool on RouterConfig — single router-level toggle matching RFC 4271 section 9.1.2.2 step d semantics; management/server.rs uses hardcoded defaults (30s, false) as these fields are TOML-only for v1
 
 ### Pending Todos
 
@@ -71,6 +74,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-20T02:49:38.538Z
-Stopped at: Completed 11-01-PLAN.md: Capability tracking and session state
+Last session: 2026-03-20T02:59:27.430Z
+Stopped at: Completed 11-02-PLAN.md: Configurable connect-retry interval and always-compare-med
 Resume file: None

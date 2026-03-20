@@ -160,7 +160,7 @@ Plans:
   2. A peer that did not advertise Route Refresh capability (code 2) in its OPEN does not receive ROUTE-REFRESH messages from the router
   3. Per-peer connect-retry interval is configurable and the router uses the configured value when reconnecting after a session drop
   4. When always-compare-med is enabled, the router selects the correct best path across routes from different ASes based on MED comparison
-**Plans:** 1/2 plans executed
+**Plans:** 2/2 plans complete
 
 Plans:
 - [ ] 11-01-PLAN.md — Expand PeerInfo capabilities + fix hardcoded peer_is_4byte + gRPC hold time
@@ -194,7 +194,7 @@ Plans:
 - [x] **Phase 8: NETCONF/YANG Management Interface** — gRPC management, soft-reconfig
 - [x] **Phase 9: Integration Lab Validation** — Full ISP topology, automated test suite
 - [x] **Phase 10: Attribute Completeness** — Fix unknown attr forwarding, Extended/Large Communities, AS4 interop (completed 2026-03-20)
-- [ ] **Phase 11: Capability Tracking and Session State** — Per-session negotiated state, hold time, connect-retry, MED
+- [x] **Phase 11: Capability Tracking and Session State** — Per-session negotiated state, hold time, connect-retry, MED (completed 2026-03-20)
 - [ ] **Phase 12: Route Refresh, MRAI, Policy, and Interop Validation** — Route Refresh lifecycle, MRAI, community policy, BIRD validation
 
 ## Progress
@@ -211,7 +211,7 @@ Plans:
 | 8. NETCONF/YANG Management Interface | v1.0 | 3/3 | Complete | 2026-03-19 |
 | 9. Integration Lab Validation | v1.0 | 2/2 | Complete | 2026-03-19 |
 | 10. Attribute Completeness | 3/3 | Complete    | 2026-03-20 | - |
-| 11. Capability Tracking and Session State | 1/2 | In Progress|  | - |
+| 11. Capability Tracking and Session State | 2/2 | Complete   | 2026-03-20 | - |
 | 12. Route Refresh, MRAI, Policy, and Interop Validation | v1.1 | 0/TBD | Not started | - |
 
 ---
