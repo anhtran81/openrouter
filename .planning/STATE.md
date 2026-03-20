@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v1.1
 milestone_name: BGP Production Readiness
 status: unknown
-stopped_at: "Completed 12-01-PLAN.md: Route Refresh lifecycle, BoRR/EoRR/End-of-RIB, gRPC SoftReconfigIn"
-last_updated: "2026-03-20T05:51:54.313Z"
+stopped_at: "Completed 12-04-PLAN.md: BIRD interop topology, bird.conf, INTOP integration tests (Task 3 checkpoint: human-verify for live Containerlab)"
+last_updated: "2026-03-20T05:55:47.075Z"
 progress:
   total_phases: 3
   completed_phases: 2
   total_plans: 9
-  completed_plans: 7
+  completed_plans: 8
 ---
 
 # Project State: OpenRouter
@@ -45,6 +45,7 @@ Plan: 1 of 4
 | Phase 11 P01 | 20min | 2 tasks | 14 files |
 | Phase 11 P02 | 7min | 2 tasks | 7 files |
 | Phase 12 P01 | 30min | 2 tasks | 7 files |
+| Phase 12 P04 | 10min | 2 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -66,6 +67,8 @@ Plan: 1 of 4
 - [Phase 12]: RouteRefreshMessage encode order: AFI (2 bytes big-endian), subtype (1 byte), SAFI (1 byte) — matches RFC 2918 wire format
 - [Phase 12]: End-of-RIB sent as empty ParsedUpdate via encode_update — consistent with RFC 4724 section 2
 - [Phase 12]: SoftReconfigIn gRPC parses peer_address and appends :179 if no port — user-friendly API convention
+- [Phase 12]: BIRD 2.x (ghcr.io/srl-labs/bird:2.13) added to Containerlab on eth5/10.0.0.16-17 as AS65005 eBGP peer for strict RFC attribute validation
+- [Phase 12]: BIRD exports only 10.105.0.0/24 (blackhole static) to isolate BIRD-originated routes in INTOP integration tests
 
 ### Pending Todos
 
@@ -78,6 +81,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-20T05:51:54.307Z
-Stopped at: Completed 12-01-PLAN.md: Route Refresh lifecycle, BoRR/EoRR/End-of-RIB, gRPC SoftReconfigIn
+Last session: 2026-03-20T05:55:47.066Z
+Stopped at: Completed 12-04-PLAN.md: BIRD interop topology, bird.conf, INTOP integration tests (Task 3 checkpoint: human-verify for live Containerlab)
 Resume file: None

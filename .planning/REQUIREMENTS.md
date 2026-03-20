@@ -47,9 +47,9 @@ Requirements for BGP production readiness. Each maps to roadmap phases.
 
 ### Interop Validation
 
-- [ ] **INTOP-01**: BIRD peer added to Containerlab topology for strict RFC attribute validation
-- [ ] **INTOP-02**: Integration tests verify attribute pass-through with FRR and BIRD peers
-- [ ] **INTOP-03**: Integration tests verify route refresh works with FRR `clear bgp soft`
+- [x] **INTOP-01**: BIRD peer added to Containerlab topology for strict RFC attribute validation
+- [x] **INTOP-02**: Integration tests verify attribute pass-through with FRR and BIRD peers
+- [x] **INTOP-03**: Integration tests verify route refresh works with FRR `clear bgp soft`
 
 ## v2 Requirements
 
@@ -113,9 +113,9 @@ Deferred to future release. Tracked but not in current roadmap.
 | POL-02 | Phase 12 | Pending |
 | POL-03 | Phase 12 | Pending |
 | POL-04 | Phase 12 | Pending |
-| INTOP-01 | Phase 12 | Pending |
-| INTOP-02 | Phase 12 | Pending |
-| INTOP-03 | Phase 12 | Pending |
+| INTOP-01 | Phase 12 | Complete |
+| INTOP-02 | Phase 12 | Complete |
+| INTOP-03 | Phase 12 | Complete |
 
 **Coverage:**
 - v1.1 requirements: 29 total
