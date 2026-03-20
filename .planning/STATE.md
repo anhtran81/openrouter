@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v1.1
 milestone_name: BGP Production Readiness
 status: unknown
-stopped_at: "Completed 12-04-PLAN.md: BIRD interop topology, bird.conf, INTOP integration tests (Task 3 checkpoint: human-verify for live Containerlab)"
-last_updated: "2026-03-20T05:55:47.075Z"
+stopped_at: "Completed 12-02-PLAN.md: MRAI per-peer timer enforcement"
+last_updated: "2026-03-20T06:10:23.679Z"
 progress:
   total_phases: 3
-  completed_phases: 2
+  completed_phases: 3
   total_plans: 9
-  completed_plans: 8
+  completed_plans: 9
 ---
 
 # Project State: OpenRouter
@@ -46,6 +46,7 @@ Plan: 1 of 4
 | Phase 11 P02 | 7min | 2 tasks | 7 files |
 | Phase 12 P01 | 30min | 2 tasks | 7 files |
 | Phase 12 P04 | 10min | 2 tasks | 4 files |
+| Phase 12 P02 | 14min | 1 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -69,6 +70,8 @@ Plan: 1 of 4
 - [Phase 12]: SoftReconfigIn gRPC parses peer_address and appends :179 if no port — user-friendly API convention
 - [Phase 12]: BIRD 2.x (ghcr.io/srl-labs/bird:2.13) added to Containerlab on eth5/10.0.0.16-17 as AS65005 eBGP peer for strict RFC attribute validation
 - [Phase 12]: BIRD exports only 10.105.0.0/24 (blackhole static) to isolate BIRD-originated routes in INTOP integration tests
+- [Phase 12]: mrai_interval: Option<u64> on PeerConfig — None uses RFC 4271 defaults (30s eBGP, 5s iBGP), Some(v) overrides
+- [Phase 12]: Withdrawal bypass MRAI via prev_prefixes snapshot: callers snapshot adj_rib_out before populate, diff determines removed prefixes, send withdrawal UPDATE immediately
 
 ### Pending Todos
 
@@ -81,6 +84,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-20T05:55:47.066Z
-Stopped at: Completed 12-04-PLAN.md: BIRD interop topology, bird.conf, INTOP integration tests (Task 3 checkpoint: human-verify for live Containerlab)
+Last session: 2026-03-20T06:10:23.673Z
+Stopped at: Completed 12-02-PLAN.md: MRAI per-peer timer enforcement
 Resume file: None

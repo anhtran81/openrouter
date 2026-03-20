@@ -35,8 +35,8 @@ Requirements for BGP production readiness. Each maps to roadmap phases.
 - [x] **RFRSH-03**: Router gates ROUTE-REFRESH sends on per-peer capability negotiation
 - [x] **RFRSH-04**: User can trigger soft-reconfig-in via gRPC (sends ROUTE-REFRESH to peer)
 - [x] **RFRSH-05**: Router supports Enhanced Route Refresh BoRR/EoRR markers (RFC 7313)
-- [ ] **RFRSH-06**: Router enforces configurable MRAI per peer (default 30s eBGP, 5s iBGP)
-- [ ] **RFRSH-07**: Router batches pending UPDATE changes and flushes when MRAI timer expires
+- [x] **RFRSH-06**: Router enforces configurable MRAI per peer (default 30s eBGP, 5s iBGP)
+- [x] **RFRSH-07**: Router batches pending UPDATE changes and flushes when MRAI timer expires
 
 ### Policy
 
@@ -107,8 +107,8 @@ Deferred to future release. Tracked but not in current roadmap.
 | RFRSH-03 | Phase 12 | Complete |
 | RFRSH-04 | Phase 12 | Complete |
 | RFRSH-05 | Phase 12 | Complete |
-| RFRSH-06 | Phase 12 | Pending |
-| RFRSH-07 | Phase 12 | Pending |
+| RFRSH-06 | Phase 12 | Complete |
+| RFRSH-07 | Phase 12 | Complete |
 | POL-01 | Phase 12 | Pending |
 | POL-02 | Phase 12 | Pending |
 | POL-03 | Phase 12 | Pending |
