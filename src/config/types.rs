@@ -1,4 +1,6 @@
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+use serde::de::{self, Visitor};
+use std::fmt;
 use std::net::Ipv4Addr;
 use ipnetwork::Ipv4Network;
 
@@ -54,6 +56,61 @@ pub struct PeerConfig {
 
 fn default_connect_retry_interval() -> u64 { 30 }
 
+// ── Extended Community hex newtype ────────────────────────────────────────────
+
+/// TOML deserialization wrapper for an 8-byte Extended Community value.
+/// Accepts a 16-character hex string (e.g. `"00020000fde80064"`) and decodes to `[u8; 8]`.
+#[derive(Debug, Clone)]
+pub struct ExtCommunityHex(pub [u8; 8]);
+
+struct ExtCommunityHexVisitor;
+
+impl<'de> Visitor<'de> for ExtCommunityHexVisitor {
+    type Value = ExtCommunityHex;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("a 16-character hex string representing 8 bytes")
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        if v.len() != 16 {
+            return Err(E::custom(format!(
+                "expected 16 hex chars, got {}",
+                v.len()
+            )));
+        }
+        let mut bytes = [0u8; 8];
+        for (i, byte) in bytes.iter_mut().enumerate() {
+            let chunk = &v[i * 2..i * 2 + 2];
+            *byte = u8::from_str_radix(chunk, 16)
+                .map_err(|_| E::custom(format!("invalid hex byte '{}'", chunk)))?;
+        }
+        Ok(ExtCommunityHex(bytes))
+    }
+}
+
+impl<'de> Deserialize<'de> for ExtCommunityHex {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_str(ExtCommunityHexVisitor)
+    }
+}
+
+// ── Large Community config struct ─────────────────────────────────────────────
+
+/// TOML deserialization struct for a Large Community value (RFC 8092).
+#[derive(Debug, Clone, Deserialize)]
+pub struct LargeCommunityConfig {
+    pub global_admin: u32,
+    pub local_data_1: u32,
+    pub local_data_2: u32,
+}
+
 // ── Policy types ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -84,6 +141,14 @@ pub enum MatchClause {
     PrefixList { name: String },
     Community { value: u32 },
     AsPathContains { substring: String },
+    /// Match on Extended Community type and subtype bytes (RFC 4360).
+    ExtCommunity { type_byte: u8, subtype_byte: u8 },
+    /// Match on Large Community global_admin and optional local_data fields (RFC 8092).
+    LargeCommunity {
+        global_admin: u32,
+        local_data_1: Option<u32>,
+        local_data_2: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -95,6 +160,16 @@ pub enum SetAction {
     CommunityAdd { values: Vec<u32> },
     CommunityRemove { values: Vec<u32> },
     CommunityReplace { values: Vec<u32> },
+    /// Replace entire Extended Community attribute with given values.
+    ExtCommunityReplace { values: Vec<ExtCommunityHex> },
+    /// Add values to the Extended Community attribute (no duplicates).
+    ExtCommunityAdd { values: Vec<ExtCommunityHex> },
+    /// Replace entire Large Community attribute with given values.
+    LargeCommunityReplace { values: Vec<LargeCommunityConfig> },
+    /// Add values to the Large Community attribute (no duplicates).
+    LargeCommunityAdd { values: Vec<LargeCommunityConfig> },
+    /// Remove matching entries from the Large Community attribute.
+    LargeCommunityRemove { values: Vec<LargeCommunityConfig> },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -378,5 +453,95 @@ hold_time = 30
         assert_eq!(peer.address, "10.0.0.2".parse::<Ipv4Addr>().unwrap());
         assert_eq!(peer.remote_as, 65001);
         assert_eq!(peer.hold_time, 30);
+    }
+
+    // ── ExtCommunity / LargeCommunity config type tests ──────────────────────
+
+    #[test]
+    fn ext_community_hex_parses_16_char_hex() {
+        // "00020000fde80064" = [0x00, 0x02, 0x00, 0x00, 0xfd, 0xe8, 0x00, 0x64]
+        let toml = r#"value = "00020000fde80064""#;
+        #[derive(Deserialize)]
+        struct Wrapper { value: ExtCommunityHex }
+        let w: Wrapper = toml::from_str(toml).expect("should deserialize");
+        assert_eq!(w.value.0, [0x00, 0x02, 0x00, 0x00, 0xfd, 0xe8, 0x00, 0x64]);
+    }
+
+    #[test]
+    fn ext_community_hex_wrong_length_returns_error() {
+        // 14 chars — should fail
+        let toml = r#"value = "00020000fde800""#;
+        #[derive(Deserialize)]
+        struct Wrapper { value: ExtCommunityHex }
+        let result = toml::from_str::<Wrapper>(toml);
+        assert!(result.is_err(), "should fail with wrong length");
+    }
+
+    #[test]
+    fn match_clause_ext_community_deserializes() {
+        let toml = r#"type = "ext_community"
+type_byte = 0
+subtype_byte = 2
+"#;
+        let clause: MatchClause = toml::from_str(toml).expect("should deserialize");
+        match clause {
+            MatchClause::ExtCommunity { type_byte, subtype_byte } => {
+                assert_eq!(type_byte, 0);
+                assert_eq!(subtype_byte, 2);
+            }
+            _ => panic!("unexpected variant"),
+        }
+    }
+
+    #[test]
+    fn match_clause_large_community_deserializes_with_optional_fields() {
+        let toml = r#"type = "large_community"
+global_admin = 65000
+"#;
+        let clause: MatchClause = toml::from_str(toml).expect("should deserialize");
+        match clause {
+            MatchClause::LargeCommunity { global_admin, local_data_1, local_data_2 } => {
+                assert_eq!(global_admin, 65000);
+                assert_eq!(local_data_1, None);
+                assert_eq!(local_data_2, None);
+            }
+            _ => panic!("unexpected variant"),
+        }
+    }
+
+    #[test]
+    fn set_action_ext_community_add_deserializes() {
+        let toml = r#"type = "ext_community_add"
+values = ["00020000fde80064"]
+"#;
+        let action: SetAction = toml::from_str(toml).expect("should deserialize");
+        match action {
+            SetAction::ExtCommunityAdd { values } => {
+                assert_eq!(values.len(), 1);
+                assert_eq!(values[0].0, [0x00, 0x02, 0x00, 0x00, 0xfd, 0xe8, 0x00, 0x64]);
+            }
+            _ => panic!("unexpected variant"),
+        }
+    }
+
+    #[test]
+    fn set_action_large_community_add_deserializes() {
+        let toml = r#"type = "large_community_add"
+
+[[values]]
+global_admin = 65000
+local_data_1 = 100
+local_data_2 = 200
+"#;
+        let action: SetAction = toml::from_str(toml).expect("should deserialize");
+        match action {
+            SetAction::LargeCommunityAdd { values } => {
+                assert_eq!(values.len(), 1);
+                assert_eq!(values[0].global_admin, 65000);
+                assert_eq!(values[0].local_data_1, 100);
+                assert_eq!(values[0].local_data_2, 200);
+            }
+            _ => panic!("unexpected variant"),
+        }
     }
 }
