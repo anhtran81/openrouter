@@ -892,6 +892,145 @@ mod tests {
     }
 
     // ─────────────────────────────────────────────────────────────────────
+    // Tests: Extended Communities (RFC 4360, type 16)
+    // ─────────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn parse_ext_community_single() {
+        // Route Target 1:65000 encoded as 8 bytes
+        let value = [0x00u8, 0x02, 0x00, 0x01, 0x00, 0x00, 0xFD, 0xE8];
+        let body = build_update_body(&[&attr_tlv(0xC0, 16, &value)], &[]);
+        let result = parse_update(&body, false).expect("should parse ext community");
+        match &result.attributes[0] {
+            PathAttribute::ExtCommunity(entries) => {
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0], value);
+            }
+            other => panic!("expected ExtCommunity, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_ext_community_multiple() {
+        // 16 bytes = 2 communities
+        let value = [
+            0x00u8, 0x02, 0x00, 0x01, 0x00, 0x00, 0xFD, 0xE8,
+            0x00,   0x02, 0x00, 0x02, 0x00, 0x00, 0xFD, 0xE9,
+        ];
+        let body = build_update_body(&[&attr_tlv(0xC0, 16, &value)], &[]);
+        let result = parse_update(&body, false).expect("should parse ext communities");
+        match &result.attributes[0] {
+            PathAttribute::ExtCommunity(entries) => assert_eq!(entries.len(), 2),
+            other => panic!("expected ExtCommunity, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_ext_community_malformed() {
+        // 7 bytes is not a multiple of 8
+        let value = [0x00u8, 0x02, 0x00, 0x01, 0x00, 0x00, 0xFD];
+        let body = build_update_body(&[&attr_tlv(0xC0, 16, &value)], &[]);
+        assert_eq!(
+            parse_update(&body, false),
+            Err(UpdateParseError::AttributeDiscard)
+        );
+    }
+
+    #[test]
+    fn parse_ext_community_empty() {
+        // 0 bytes is valid — empty ext community list
+        let body = build_update_body(&[&attr_tlv(0xC0, 16, &[])], &[]);
+        let result = parse_update(&body, false).expect("empty ext community should parse");
+        match &result.attributes[0] {
+            PathAttribute::ExtCommunity(entries) => assert_eq!(entries.len(), 0),
+            other => panic!("expected ExtCommunity, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn ext_community_round_trip() {
+        let entry1: [u8; 8] = [0x00, 0x02, 0x00, 0x01, 0x00, 0x00, 0xFD, 0xE8];
+        let entry2: [u8; 8] = [0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0xFD, 0xE9];
+        let original = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::ExtCommunity(vec![entry1, entry2])],
+            nlri: vec![],
+        };
+        let encoded = encode_update(&original);
+        let parsed = parse_update(&encoded, false).expect("round-trip should parse");
+        assert_eq!(parsed.attributes, original.attributes);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Tests: Large Communities (RFC 8092, type 32)
+    // ─────────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn parse_large_community_single() {
+        // global_admin=65000, local_data_1=1, local_data_2=2
+        let mut value = Vec::new();
+        value.extend_from_slice(&65000u32.to_be_bytes());
+        value.extend_from_slice(&1u32.to_be_bytes());
+        value.extend_from_slice(&2u32.to_be_bytes());
+        let body = build_update_body(&[&attr_tlv(0xC0, 32, &value)], &[]);
+        let result = parse_update(&body, false).expect("should parse large community");
+        match &result.attributes[0] {
+            PathAttribute::LargeCommunity(entries) => {
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].global_admin, 65000);
+                assert_eq!(entries[0].local_data_1, 1);
+                assert_eq!(entries[0].local_data_2, 2);
+            }
+            other => panic!("expected LargeCommunity, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_large_community_multiple() {
+        // 24 bytes = 2 communities
+        let mut value = Vec::new();
+        value.extend_from_slice(&65000u32.to_be_bytes());
+        value.extend_from_slice(&1u32.to_be_bytes());
+        value.extend_from_slice(&2u32.to_be_bytes());
+        value.extend_from_slice(&65001u32.to_be_bytes());
+        value.extend_from_slice(&3u32.to_be_bytes());
+        value.extend_from_slice(&4u32.to_be_bytes());
+        let body = build_update_body(&[&attr_tlv(0xC0, 32, &value)], &[]);
+        let result = parse_update(&body, false).expect("should parse 2 large communities");
+        match &result.attributes[0] {
+            PathAttribute::LargeCommunity(entries) => assert_eq!(entries.len(), 2),
+            other => panic!("expected LargeCommunity, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_large_community_malformed() {
+        // 11 bytes is not a multiple of 12
+        let value = [0u8; 11];
+        let body = build_update_body(&[&attr_tlv(0xC0, 32, &value)], &[]);
+        assert_eq!(
+            parse_update(&body, false),
+            Err(UpdateParseError::AttributeDiscard)
+        );
+    }
+
+    #[test]
+    fn large_community_round_trip() {
+        use crate::bgp::attributes::LargeCommunity;
+        let original = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::LargeCommunity(vec![
+                LargeCommunity { global_admin: 65000, local_data_1: 1, local_data_2: 2 },
+                LargeCommunity { global_admin: 65001, local_data_1: 3, local_data_2: 4 },
+            ])],
+            nlri: vec![],
+        };
+        let encoded = encode_update(&original);
+        let parsed = parse_update(&encoded, false).expect("round-trip should parse");
+        assert_eq!(parsed.attributes, original.attributes);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
     // Test 13: round-trip encode/parse
     // ─────────────────────────────────────────────────────────────────────
     #[test]
