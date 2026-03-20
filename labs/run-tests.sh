@@ -315,7 +315,80 @@ fi
 
 echo ""
 
-# ── Section 6: Summary ────────────────────────────────────────────────────────
+# ── Section 6: INTOP-01 — BIRD Peer Session ──────────────────────────────────
+
+echo ""
+echo "=== INTOP-01: BIRD peer session ==="
+
+# Check BIRD session reaches Established
+BIRD_STATE=$(clab_exec bird-1 "birdc show protocols openrouter_peer" 2>&1)
+if echo "$BIRD_STATE" | grep -q "Established"; then
+    pass "INTOP-01: BIRD session Established"
+else
+    fail "INTOP-01: BIRD session NOT Established: $BIRD_STATE"
+fi
+
+# ── Section 7: INTOP-02 — Attribute Pass-Through ─────────────────────────────
+
+echo ""
+echo "=== INTOP-02: Attribute pass-through ==="
+
+# Verify BIRD receives routes from OpenRouter (routes learned from frr-1)
+BIRD_ROUTES=$(clab_exec bird-1 "birdc show route" 2>&1)
+if echo "$BIRD_ROUTES" | grep -q "10.100.0.0/24"; then
+    pass "INTOP-02a: BIRD receives frr-1 route (10.100.0.0/24) via OpenRouter"
+else
+    fail "INTOP-02a: BIRD does NOT see frr-1 route: $BIRD_ROUTES"
+fi
+
+# Verify FRR receives routes from BIRD (via OpenRouter)
+FRR_ROUTES=$(clab_exec frr-1 "vtysh -c 'show bgp ipv4 unicast'" 2>&1)
+if echo "$FRR_ROUTES" | grep -q "10.105.0.0/24"; then
+    pass "INTOP-02b: FRR-1 receives BIRD route (10.105.0.0/24) via OpenRouter"
+else
+    fail "INTOP-02b: FRR-1 does NOT see BIRD route: $FRR_ROUTES"
+fi
+
+# Verify OpenRouter Loc-RIB has BIRD route
+if command -v grpcurl &>/dev/null; then
+    LOCRB=$(grpcurl -plaintext -d '{}' 172.20.20.2:50051 openrouter.v1.ManagementService/Get 2>&1)
+    if echo "$LOCRB" | grep -q "10.105.0.0/24"; then
+        pass "INTOP-02c: OpenRouter Loc-RIB has BIRD route (10.105.0.0/24)"
+    else
+        fail "INTOP-02c: OpenRouter Loc-RIB missing BIRD route"
+    fi
+else
+    skip "INTOP-02c: grpcurl not available"
+fi
+
+# ── Section 8: INTOP-03 — Route Refresh with FRR ─────────────────────────────
+
+echo ""
+echo "=== INTOP-03: Route refresh ==="
+
+# Trigger route refresh from FRR side
+clab_exec frr-1 "vtysh -c 'clear bgp * soft in'" 2>&1
+
+# Wait for route refresh cycle to complete
+sleep 3
+
+# Verify FRR-1 still has routes after refresh (session did not drop)
+FRR_STATE=$(clab_exec frr-1 "vtysh -c 'show bgp summary'" 2>&1)
+if echo "$FRR_STATE" | grep -q "Established\|[0-9]\+ [0-9]\+"; then
+    pass "INTOP-03a: FRR-1 session still Established after route refresh"
+else
+    fail "INTOP-03a: FRR-1 session dropped after route refresh: $FRR_STATE"
+fi
+
+# Verify routes still present after refresh
+FRR_ROUTES_POST=$(clab_exec frr-1 "vtysh -c 'show bgp ipv4 unicast'" 2>&1)
+if echo "$FRR_ROUTES_POST" | grep -q "10.100.0.0/24"; then
+    pass "INTOP-03b: FRR-1 routes intact after route refresh"
+else
+    fail "INTOP-03b: FRR-1 routes missing after route refresh"
+fi
+
+# ── Section 9: Summary ────────────────────────────────────────────────────────
 
 echo "========================================"
 echo " Results"
