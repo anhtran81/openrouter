@@ -24,6 +24,8 @@ pub mod attr_type {
     pub const ORIGINATOR_ID: u8   = 9;
     pub const CLUSTER_LIST: u8    = 10;
     pub const EXT_COMMUNITY: u8   = 16;
+    pub const AS4_PATH: u8        = 17;
+    pub const AS4_AGGREGATOR: u8  = 18;
     pub const LARGE_COMMUNITY: u8 = 32;
 }
 
@@ -91,6 +93,10 @@ pub enum PathAttribute {
     ExtCommunity(Vec<[u8; 8]>),
     /// RFC 8092: Large Communities — each entry is 12 bytes (global_admin + local_data_1 + local_data_2).
     LargeCommunity(Vec<LargeCommunity>),
+    /// RFC 6793: AS4_PATH — carries 4-byte ASNs for 2-byte-only peers.
+    As4Path(AsPath),
+    /// RFC 6793: AS4_AGGREGATOR — carries 4-byte ASN aggregator for 2-byte-only peers.
+    As4Aggregator { asn: u32, addr: Ipv4Addr },
     /// Unknown attribute — preserved for optional-transitive forwarding.
     Unknown { flags: u8, type_code: u8, value: Vec<u8> },
 }

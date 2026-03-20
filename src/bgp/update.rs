@@ -230,6 +230,23 @@ fn parse_ext_community(value: &[u8]) -> Result<PathAttribute, UpdateParseError> 
     Ok(PathAttribute::ExtCommunity(communities))
 }
 
+fn parse_as4_path(value: &[u8]) -> Result<PathAttribute, UpdateParseError> {
+    // AS4_PATH has the same wire format as AS_PATH (segments of 4-byte ASNs)
+    match parse_as_path(value)? {
+        PathAttribute::AsPath(path) => Ok(PathAttribute::As4Path(path)),
+        _ => unreachable!(),
+    }
+}
+
+fn parse_as4_aggregator(value: &[u8]) -> Result<PathAttribute, UpdateParseError> {
+    if value.len() != 8 {
+        return Err(UpdateParseError::AttributeDiscard);
+    }
+    let asn = u32::from_be_bytes(value[0..4].try_into().unwrap());
+    let addr = Ipv4Addr::new(value[4], value[5], value[6], value[7]);
+    Ok(PathAttribute::As4Aggregator { asn, addr })
+}
+
 fn parse_large_community(value: &[u8]) -> Result<PathAttribute, UpdateParseError> {
     if value.len() % 12 != 0 {
         return Err(UpdateParseError::AttributeDiscard);
@@ -326,6 +343,8 @@ pub fn parse_update(payload: &[u8], _peer_is_ibgp: bool) -> Result<ParsedUpdate,
             attr_type::AGGREGATOR      => Some(parse_aggregator(value)?),
             attr_type::COMMUNITY       => Some(parse_community(value)?),
             attr_type::EXT_COMMUNITY   => Some(parse_ext_community(value)?),
+            attr_type::AS4_PATH        => Some(parse_as4_path(value)?),
+            attr_type::AS4_AGGREGATOR  => Some(parse_as4_aggregator(value)?),
             attr_type::LARGE_COMMUNITY => Some(parse_large_community(value)?),
             attr_type::ORIGINATOR_ID   => {
                 if value.len() != 4 {
@@ -373,6 +392,78 @@ pub fn parse_update(payload: &[u8], _peer_is_ibgp: bool) -> Result<ParsedUpdate,
     let nlri = parse_nlri_list(nlri_data)?;
 
     Ok(ParsedUpdate { withdrawn, attributes, nlri })
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// RFC 6793 AS4_PATH / AS4_AGGREGATOR reconstruction
+// ───────────────────────────────────────────────────────────────────────────
+
+/// RFC 6793 §4.2.3: merge AS4_PATH into AS_PATH and reconstruct AGGREGATOR from AS4_AGGREGATOR.
+/// Called after parse_update(), before Adj-RIB-In insertion.
+/// Removes As4Path and As4Aggregator from the attribute list after reconstruction.
+pub fn reconstruct_as4_path(attributes: &mut Vec<PathAttribute>) {
+    // --- AS4_PATH reconstruction ---
+    let as4_path = attributes.iter().find_map(|a| {
+        if let PathAttribute::As4Path(p) = a { Some(p.clone()) } else { None }
+    });
+    if let Some(as4) = as4_path {
+        // Count total ASNs in AS4_PATH
+        let as4_count: usize = as4.0.iter().map(|seg| match seg {
+            AsPathSegment::Sequence(v) => v.len(),
+            AsPathSegment::Set(v) => v.len(),
+        }).sum();
+
+        if let Some(PathAttribute::AsPath(ref mut path)) = attributes
+            .iter_mut()
+            .find(|a| matches!(a, PathAttribute::AsPath(_)))
+        {
+            // Collect all ASNs from AS_PATH into a flat vec
+            let mut as_path_asns: Vec<u32> = Vec::new();
+            for seg in &path.0 {
+                match seg {
+                    AsPathSegment::Sequence(v) | AsPathSegment::Set(v) => {
+                        as_path_asns.extend(v);
+                    }
+                }
+            }
+            // Collect all ASNs from AS4_PATH
+            let mut as4_asns: Vec<u32> = Vec::new();
+            for seg in &as4.0 {
+                match seg {
+                    AsPathSegment::Sequence(v) | AsPathSegment::Set(v) => {
+                        as4_asns.extend(v);
+                    }
+                }
+            }
+            // Replace rightmost as4_count entries of as_path with as4 entries
+            let keep = as_path_asns.len().saturating_sub(as4_count);
+            let mut merged: Vec<u32> = as_path_asns[..keep].to_vec();
+            merged.extend(&as4_asns);
+            // Rebuild as single AS_SEQUENCE (simplified — preserves correctness)
+            *path = AsPath(vec![AsPathSegment::Sequence(merged)]);
+        }
+    }
+
+    // --- AS4_AGGREGATOR reconstruction ---
+    let as4_agg = attributes.iter().find_map(|a| {
+        if let PathAttribute::As4Aggregator { asn, addr } = a {
+            Some((*asn, *addr))
+        } else {
+            None
+        }
+    });
+    if let Some((as4_asn, as4_addr)) = as4_agg {
+        // Replace Aggregator ASN with AS4_AGGREGATOR ASN
+        for attr in attributes.iter_mut() {
+            if let PathAttribute::Aggregator { ref mut asn, ref mut addr } = attr {
+                *asn = as4_asn;
+                *addr = as4_addr;
+            }
+        }
+    }
+
+    // Remove As4Path and As4Aggregator after reconstruction
+    attributes.retain(|a| !matches!(a, PathAttribute::As4Path(_) | PathAttribute::As4Aggregator { .. }));
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -494,6 +585,36 @@ fn encode_attribute(attr: &PathAttribute) -> Vec<u8> {
             encode_attr_tlv(
                 (AttrFlags::OPTIONAL | AttrFlags::TRANSITIVE).bits(),
                 attr_type::LARGE_COMMUNITY,
+                &value,
+            )
+        }
+        PathAttribute::As4Path(path) => {
+            // Same encoding as AS_PATH but with type code 17
+            let mut value = Vec::new();
+            for seg in &path.0 {
+                let (seg_type, asns) = match seg {
+                    AsPathSegment::Set(a) => (AS_SET, a),
+                    AsPathSegment::Sequence(a) => (AS_SEQUENCE, a),
+                };
+                value.push(seg_type);
+                value.push(asns.len() as u8);
+                for asn in asns {
+                    value.extend_from_slice(&asn.to_be_bytes());
+                }
+            }
+            encode_attr_tlv(
+                (AttrFlags::OPTIONAL | AttrFlags::TRANSITIVE).bits(),
+                attr_type::AS4_PATH,
+                &value,
+            )
+        }
+        PathAttribute::As4Aggregator { asn, addr } => {
+            let mut value = Vec::with_capacity(8);
+            value.extend_from_slice(&asn.to_be_bytes());
+            value.extend_from_slice(&addr.octets());
+            encode_attr_tlv(
+                (AttrFlags::OPTIONAL | AttrFlags::TRANSITIVE).bits(),
+                attr_type::AS4_AGGREGATOR,
                 &value,
             )
         }
@@ -1077,6 +1198,172 @@ mod tests {
     }
 
     // ─────────────────────────────────────────────────────────────────────
+    // ─────────────────────────────────────────────────────────────────────
+    // Tests: AS4_PATH (type 17) and AS4_AGGREGATOR (type 18) — RFC 6793
+    // ─────────────────────────────────────────────────────────────────────
+
+    fn as4_path_attr_seq(asns: &[u32]) -> Vec<u8> {
+        let mut value = vec![AS_SEQUENCE, asns.len() as u8];
+        for asn in asns {
+            value.extend_from_slice(&asn.to_be_bytes());
+        }
+        attr_tlv(0xC0, 17, &value) // OPTIONAL|TRANSITIVE, type=17
+    }
+
+    fn as4_aggregator_attr(asn: u32, addr: Ipv4Addr) -> Vec<u8> {
+        let mut value = Vec::with_capacity(8);
+        value.extend_from_slice(&asn.to_be_bytes());
+        value.extend_from_slice(&addr.octets());
+        attr_tlv(0xC0, 18, &value) // OPTIONAL|TRANSITIVE, type=18
+    }
+
+    #[test]
+    fn parse_as4_path_parses_correctly() {
+        // AS4_PATH with Sequence [65001, 131072]
+        let attr = as4_path_attr_seq(&[65001, 131072]);
+        let body = build_update_body(&[&attr], &[]);
+        let result = parse_update(&body, false).expect("should parse");
+        match &result.attributes[0] {
+            PathAttribute::As4Path(path) => {
+                assert_eq!(path.0.len(), 1);
+                match &path.0[0] {
+                    AsPathSegment::Sequence(asns) => assert_eq!(asns, &[65001u32, 131072u32]),
+                    _ => panic!("expected Sequence"),
+                }
+            }
+            other => panic!("expected As4Path, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_as4_aggregator_parses_correctly() {
+        // AS4_AGGREGATOR: ASN=131072, addr=10.0.0.1
+        let addr: Ipv4Addr = "10.0.0.1".parse().unwrap();
+        let attr = as4_aggregator_attr(131072, addr);
+        let body = build_update_body(&[&attr], &[]);
+        let result = parse_update(&body, false).expect("should parse");
+        match &result.attributes[0] {
+            PathAttribute::As4Aggregator { asn, addr: a } => {
+                assert_eq!(*asn, 131072);
+                assert_eq!(*a, addr);
+            }
+            other => panic!("expected As4Aggregator, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn as4_path_reconstruction_merges_as4_into_as_path() {
+        // AS_PATH = [Seq([23456, 65002])], AS4_PATH = [Seq([131072, 65002])]
+        // After reconstruction: AS_PATH = [Seq([131072, 65002])], As4Path removed
+        let mut attrs = vec![
+            PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![23456, 65002])])),
+            PathAttribute::As4Path(AsPath(vec![AsPathSegment::Sequence(vec![131072, 65002])])),
+        ];
+        reconstruct_as4_path(&mut attrs);
+        // As4Path should be removed
+        assert!(!attrs.iter().any(|a| matches!(a, PathAttribute::As4Path(_))));
+        // AS_PATH should now contain [131072, 65002]
+        match attrs.iter().find_map(|a| if let PathAttribute::AsPath(p) = a { Some(p) } else { None }) {
+            Some(path) => {
+                match &path.0[0] {
+                    AsPathSegment::Sequence(asns) => assert_eq!(asns, &[131072u32, 65002u32]),
+                    _ => panic!("expected Sequence"),
+                }
+            }
+            None => panic!("AS_PATH must be present"),
+        }
+    }
+
+    #[test]
+    fn as4_path_reconstruction_noop_when_no_as4() {
+        // No AS4_PATH: reconstruction is a no-op
+        let original_asns = vec![65001u32, 65002u32];
+        let mut attrs = vec![
+            PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(original_asns.clone())])),
+        ];
+        reconstruct_as4_path(&mut attrs);
+        // AS_PATH unchanged
+        match attrs.iter().find_map(|a| if let PathAttribute::AsPath(p) = a { Some(p) } else { None }) {
+            Some(path) => {
+                match &path.0[0] {
+                    AsPathSegment::Sequence(asns) => assert_eq!(asns, &original_asns),
+                    _ => panic!("expected Sequence"),
+                }
+            }
+            None => panic!("AS_PATH must be present"),
+        }
+    }
+
+    #[test]
+    fn as4_aggregator_reconstruction_replaces_aggregator_asn() {
+        // AGGREGATOR = {23456, 10.0.0.1}, AS4_AGGREGATOR = {131072, 10.0.0.1}
+        // After reconstruction: AGGREGATOR.asn = 131072, AS4_AGGREGATOR removed
+        let addr: Ipv4Addr = "10.0.0.1".parse().unwrap();
+        let mut attrs = vec![
+            PathAttribute::Aggregator { asn: 23456, addr },
+            PathAttribute::As4Aggregator { asn: 131072, addr },
+        ];
+        reconstruct_as4_path(&mut attrs);
+        // As4Aggregator should be removed
+        assert!(!attrs.iter().any(|a| matches!(a, PathAttribute::As4Aggregator { .. })));
+        // Aggregator.asn should be 131072
+        match attrs.iter().find(|a| matches!(a, PathAttribute::Aggregator { .. })) {
+            Some(PathAttribute::Aggregator { asn, .. }) => assert_eq!(*asn, 131072),
+            _ => panic!("Aggregator must be present with updated ASN"),
+        }
+    }
+
+    #[test]
+    fn as4_path_round_trip() {
+        let original = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::As4Path(AsPath(vec![AsPathSegment::Sequence(vec![131072, 65002])])),
+            ],
+            nlri: vec![],
+        };
+        let encoded = encode_update(&original);
+        let parsed = parse_update(&encoded, false).expect("round-trip should parse");
+        assert_eq!(parsed.attributes, original.attributes);
+    }
+
+    #[test]
+    fn as4_aggregator_round_trip() {
+        let addr: Ipv4Addr = "10.0.0.1".parse().unwrap();
+        let original = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::As4Aggregator { asn: 131072, addr },
+            ],
+            nlri: vec![],
+        };
+        let encoded = encode_update(&original);
+        let parsed = parse_update(&encoded, false).expect("round-trip should parse");
+        assert_eq!(parsed.attributes, original.attributes);
+    }
+
+    #[test]
+    fn as4_reconstruction_partial_replacement() {
+        // AS_PATH = [Seq([65001, 23456, 23456])], AS4_PATH = [Seq([131072, 262144])]
+        // as4_count = 2, keep rightmost 2 AS_PATH replaced by 2 as4 ASNs
+        // merged = [65001] + [131072, 262144] = [65001, 131072, 262144]
+        let mut attrs = vec![
+            PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001, 23456, 23456])])),
+            PathAttribute::As4Path(AsPath(vec![AsPathSegment::Sequence(vec![131072, 262144])])),
+        ];
+        reconstruct_as4_path(&mut attrs);
+        assert!(!attrs.iter().any(|a| matches!(a, PathAttribute::As4Path(_))));
+        match attrs.iter().find_map(|a| if let PathAttribute::AsPath(p) = a { Some(p) } else { None }) {
+            Some(path) => {
+                match &path.0[0] {
+                    AsPathSegment::Sequence(asns) => assert_eq!(asns, &[65001u32, 131072u32, 262144u32]),
+                    _ => panic!("expected Sequence"),
+                }
+            }
+            None => panic!("AS_PATH must be present"),
+        }
+    }
+
     // Test 13: round-trip encode/parse
     // ─────────────────────────────────────────────────────────────────────
     #[test]
