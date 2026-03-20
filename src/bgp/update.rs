@@ -690,29 +690,108 @@ mod tests {
     }
 
     // ─────────────────────────────────────────────────────────────────────
-    // Test 9: unknown optional-transitive attr → TreatAsWithdraw
+    // Test 9: unknown optional-transitive attr → forwarded with PARTIAL bit set
+    // RFC 4271 §5.1.8: unknown optional-transitive MUST be forwarded with PARTIAL bit
     // ─────────────────────────────────────────────────────────────────────
     #[test]
-    fn parse_unknown_optional_transitive_returns_treat_as_withdraw() {
+    fn unknown_optional_transitive_forwarded() {
         // Flags: OPTIONAL(0x80) | TRANSITIVE(0x40) = 0xC0; type_code = 200 (unknown)
         let unknown = attr_tlv(0xC0, 200, &[0xDE, 0xAD]);
         let attrs: &[&[u8]] = &[&unknown];
         let body = build_update_body(attrs, &[]);
         let result = parse_update(&body, false);
-        assert!(matches!(result, Err(UpdateParseError::TreatAsWithdraw)));
+        let parsed = result.expect("unknown optional-transitive should parse successfully, not error");
+        let found = parsed.attributes.iter().any(|a| matches!(a,
+            PathAttribute::Unknown { type_code: 200, flags, .. }
+            if flags & AttrFlags::PARTIAL.bits() != 0
+        ));
+        assert!(found, "PathAttribute::Unknown with type_code=200 and PARTIAL bit set not found in {:?}", parsed.attributes);
     }
 
     // ─────────────────────────────────────────────────────────────────────
-    // Test 10: unknown optional-non-transitive attr → AttributeDiscard
+    // Test: PARTIAL bit is set (or stays set) on unknown optional-transitive
     // ─────────────────────────────────────────────────────────────────────
     #[test]
-    fn parse_unknown_optional_non_transitive_returns_attribute_discard() {
-        // Flags: OPTIONAL(0x80) only; type_code = 200 (unknown)
+    fn partial_bit_set_on_forwarded() {
+        // Without PARTIAL (flags=0xC0): stored with PARTIAL set (flags=0xE0)
+        let without_partial = attr_tlv(0xC0, 200, &[0xDE, 0xAD]);
+        let body = build_update_body(&[&without_partial], &[]);
+        let parsed = parse_update(&body, false).expect("should parse");
+        let attr = parsed.attributes.iter().find(|a| matches!(a, PathAttribute::Unknown { type_code: 200, .. }))
+            .expect("should contain Unknown attr");
+        if let PathAttribute::Unknown { flags, .. } = attr {
+            assert_eq!(*flags, 0xE0u8, "flags should be 0xE0 (OPTIONAL|TRANSITIVE|PARTIAL)");
+        }
+
+        // With PARTIAL already set (flags=0xE0): idempotent, still 0xE0
+        let with_partial = attr_tlv(0xE0, 200, &[0xDE, 0xAD]);
+        let body2 = build_update_body(&[&with_partial], &[]);
+        let parsed2 = parse_update(&body2, false).expect("should parse with PARTIAL pre-set");
+        let attr2 = parsed2.attributes.iter().find(|a| matches!(a, PathAttribute::Unknown { type_code: 200, .. }))
+            .expect("should contain Unknown attr");
+        if let PathAttribute::Unknown { flags, .. } = attr2 {
+            assert_eq!(*flags, 0xE0u8, "flags should still be 0xE0 when PARTIAL was pre-set");
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Test 10: unknown optional-non-transitive attr → silently skipped
+    // RFC 4271 §5.1.8: unknown optional-non-transitive must be discarded silently
+    // ─────────────────────────────────────────────────────────────────────
+    #[test]
+    fn unknown_optional_non_transitive_silently_skipped() {
+        // Flags: OPTIONAL(0x80) only; type_code = 200 (unknown non-transitive)
+        // Plus a valid ORIGIN to verify parse succeeds and keeps known attrs
         let unknown = attr_tlv(0x80, 200, &[0xBE, 0xEF]);
+        let origin = origin_attr(0); // ORIGIN = IGP
+        let attrs: &[&[u8]] = &[&origin, &unknown];
+        let body = build_update_body(attrs, &[]);
+        let result = parse_update(&body, false);
+        let parsed = result.expect("unknown optional-non-transitive should parse successfully (silently discarded)");
+        // Only ORIGIN should be present; unknown non-transitive silently dropped
+        assert!(parsed.attributes.iter().any(|a| matches!(a, PathAttribute::Origin(Origin::Igp))),
+            "ORIGIN should be present");
+        assert!(!parsed.attributes.iter().any(|a| matches!(a, PathAttribute::Unknown { type_code: 200, .. })),
+            "Unknown optional-non-transitive should NOT be in attributes");
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Test: unknown well-known (TRANSITIVE only, not OPTIONAL) → TreatAsWithdraw
+    // ─────────────────────────────────────────────────────────────────────
+    #[test]
+    fn unknown_well_known_returns_treat_as_withdraw() {
+        // Flags: TRANSITIVE(0x40) only (not OPTIONAL) = well-known; type_code = 200 (unknown)
+        let unknown = attr_tlv(0x40, 200, &[0xAB, 0xCD]);
         let attrs: &[&[u8]] = &[&unknown];
         let body = build_update_body(attrs, &[]);
         let result = parse_update(&body, false);
-        assert!(matches!(result, Err(UpdateParseError::AttributeDiscard)));
+        assert!(matches!(result, Err(UpdateParseError::TreatAsWithdraw)),
+            "Well-known unknown attribute should return TreatAsWithdraw");
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Test: unknown optional-transitive round-trip through encode/parse
+    // ─────────────────────────────────────────────────────────────────────
+    #[test]
+    fn unknown_optional_transitive_round_trip() {
+        let original = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Unknown {
+                    flags: 0xE0, // OPTIONAL | TRANSITIVE | PARTIAL
+                    type_code: 200,
+                    value: vec![0xDE, 0xAD],
+                },
+            ],
+            nlri: vec![],
+        };
+        let encoded = encode_update(&original);
+        let parsed = parse_update(&encoded, false).expect("round-trip should parse");
+        let found = parsed.attributes.iter().any(|a| matches!(a,
+            PathAttribute::Unknown { type_code: 200, flags: 0xE0, value }
+            if value == &[0xDE, 0xAD]
+        ));
+        assert!(found, "Unknown attr should survive round-trip with same type_code, value, and PARTIAL bit");
     }
 
     // ─────────────────────────────────────────────────────────────────────
