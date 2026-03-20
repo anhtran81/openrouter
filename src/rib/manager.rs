@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use ipnetwork::Ipv4Network;
 use crate::bgp::attributes::{PathAttribute, AsPath, AsPathSegment};
 use crate::bgp::update::{ParsedUpdate, encode_update, reconstruct_as4_path};
@@ -61,6 +63,11 @@ pub struct RibManager {
     config: RouterConfig,
     policy_db: PolicyDb,
     fib_tx: Option<mpsc::Sender<FibCommand>>,
+    /// RFC 4271 §9.2.1.1 MRAI: true = outbound announcements pending for this peer.
+    /// Withdrawals bypass MRAI and are sent immediately (never set this for withdrawals).
+    mrai_pending: HashMap<SocketAddr, bool>,
+    /// Timestamp of the last outbound flush for each peer. Initialized to Instant::now() on PeerUp.
+    mrai_last_flush: HashMap<SocketAddr, Instant>,
 }
 
 impl RibManager {
@@ -76,6 +83,8 @@ impl RibManager {
             config,
             policy_db,
             fib_tx: None,
+            mrai_pending: HashMap::new(),
+            mrai_last_flush: HashMap::new(),
         }
     }
 
@@ -135,38 +144,146 @@ impl RibManager {
         }
     }
 
+    /// RFC 4271 §9.2.1.1: compute effective MRAI for a peer.
+    /// Returns configured value if set, else 30s for eBGP peers and 5s for iBGP peers.
+    fn effective_mrai(&self, peer_addr: &SocketAddr) -> Duration {
+        let peer_ip = match peer_addr.ip() {
+            std::net::IpAddr::V4(ip) => ip,
+            _ => return Duration::from_secs(30), // conservative default
+        };
+        match self.config.peers.iter().find(|p| p.address == peer_ip) {
+            Some(cfg) => {
+                if let Some(secs) = cfg.mrai_interval {
+                    return Duration::from_secs(secs);
+                }
+                // RFC default: 30s eBGP, 5s iBGP
+                if cfg.remote_as == self.config.local_as {
+                    Duration::from_secs(5)  // iBGP
+                } else {
+                    Duration::from_secs(30) // eBGP
+                }
+            }
+            None => Duration::from_secs(30), // unknown peer: use eBGP default
+        }
+    }
+
+    /// Return the earliest pending MRAI deadline, if any peers have pending announcements.
+    /// Used by the run() tokio::select! loop to know when to wake for a timer flush.
+    fn next_mrai_deadline(&self) -> Option<Instant> {
+        self.mrai_pending
+            .iter()
+            .filter(|(_, &pending)| pending)
+            .filter_map(|(peer_addr, _)| {
+                let last = self.mrai_last_flush.get(peer_addr)?;
+                let mrai = self.effective_mrai(peer_addr);
+                Some(*last + mrai)
+            })
+            .min()
+    }
+
+    /// Flush pending outbound announcements for all peers whose MRAI timer has expired.
+    /// Called from the tokio::select! timer branch in run().
+    fn flush_mrai_pending(&mut self) {
+        let now = Instant::now();
+        let pending_peers: Vec<SocketAddr> = self.mrai_pending
+            .iter()
+            .filter(|(_, &p)| p)
+            .map(|(addr, _)| *addr)
+            .collect();
+
+        for peer_addr in pending_peers {
+            let last = match self.mrai_last_flush.get(&peer_addr) {
+                Some(t) => *t,
+                None => continue,
+            };
+            let mrai = self.effective_mrai(&peer_addr);
+            if now >= last + mrai {
+                // Timer expired — send buffered announcements now
+                self.send_announcements_to_peer(peer_addr);
+                self.mrai_pending.insert(peer_addr, false);
+                self.mrai_last_flush.insert(peer_addr, now);
+            }
+        }
+    }
+
+    /// Send current Adj-RIB-Out announcements to a single peer (MRAI flush helper).
+    fn send_announcements_to_peer(&self, peer_addr: SocketAddr) {
+        let sender = match self.peer_senders.get(&peer_addr) {
+            Some(s) => s,
+            None => return,
+        };
+        let routes = match self.adj_rib_out.get_routes(peer_addr) {
+            Some(r) => r,
+            None => return,
+        };
+        if routes.is_empty() {
+            return;
+        }
+        let route_pairs: Vec<(Ipv4Network, &Route)> = routes.iter()
+            .map(|r| (r.prefix, r))
+            .collect();
+        let update_bufs = pack_updates(&route_pairs);
+        for buf in update_bufs {
+            let msg = crate::bgp::messages::BgpMessage::Update(buf);
+            let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(msg));
+        }
+    }
+
     pub async fn run(mut self) {
-        while let Some(cmd) = self.rx.recv().await {
-            match cmd {
-                RibCommand::UpdateReceived { peer, update, peer_info, route_source } => {
-                    self.handle_update(peer, update, peer_info, route_source);
+        loop {
+            // Compute the next MRAI deadline (if any peers have pending announcements).
+            // Sleep for up to 1 hour when no MRAI timers are pending (effectively blocking).
+            let sleep_fut = match self.next_mrai_deadline() {
+                Some(deadline) => tokio::time::sleep_until(deadline),
+                None => tokio::time::sleep(Duration::from_secs(3600)),
+            };
+            tokio::pin!(sleep_fut);
+
+            tokio::select! {
+                cmd = self.rx.recv() => {
+                    match cmd {
+                        Some(cmd) => match cmd {
+                            RibCommand::UpdateReceived { peer, update, peer_info, route_source } => {
+                                self.handle_update(peer, update, peer_info, route_source);
+                            }
+                            RibCommand::PeerDown { peer } => {
+                                self.handle_peer_down(peer);
+                            }
+                            RibCommand::PeerUp { peer, sender, peer_info } => {
+                                self.peer_senders.insert(peer, sender);
+                                self.peer_capabilities.insert(peer, peer_info);
+                                // Initialize MRAI state: allow immediate first send on PeerUp.
+                                self.mrai_last_flush.insert(peer, Instant::now() - Duration::from_secs(3600));
+                                self.mrai_pending.insert(peer, false);
+                                // Immediately send current Loc-RIB content to the newly connected peer
+                                let prev_prefixes = self.snapshot_adj_rib_out_prefixes();
+                                self.populate_adj_rib_out();
+                                self.send_outbound_updates(&prev_prefixes);
+                            }
+                            RibCommand::SoftReconfig { new_config } => {
+                                self.handle_soft_reconfig(new_config);
+                            }
+                            RibCommand::GetLocRib { reply_tx } => {
+                                let entries: Vec<(Ipv4Network, crate::rib::types::Route)> = self.loc_rib
+                                    .all_routes()
+                                    .map(|(prefix, route)| (*prefix, route.clone()))
+                                    .collect();
+                                let _ = reply_tx.send(entries);
+                            }
+                            RibCommand::RouteRefreshReceived { peer } => {
+                                self.handle_route_refresh_received(peer);
+                            }
+                            RibCommand::SoftReconfigIn { peer_addr, reply_tx } => {
+                                let result = self.handle_soft_reconfig_in(peer_addr);
+                                let _ = reply_tx.send(result);
+                            }
+                        }
+                        None => break, // channel closed — RibManager shuts down
+                    }
                 }
-                RibCommand::PeerDown { peer } => {
-                    self.handle_peer_down(peer);
-                }
-                RibCommand::PeerUp { peer, sender, peer_info } => {
-                    self.peer_senders.insert(peer, sender);
-                    self.peer_capabilities.insert(peer, peer_info);
-                    // Immediately send current Loc-RIB content to the newly connected peer
-                    self.populate_adj_rib_out();
-                    self.send_outbound_updates();
-                }
-                RibCommand::SoftReconfig { new_config } => {
-                    self.handle_soft_reconfig(new_config);
-                }
-                RibCommand::GetLocRib { reply_tx } => {
-                    let entries: Vec<(Ipv4Network, crate::rib::types::Route)> = self.loc_rib
-                        .all_routes()
-                        .map(|(prefix, route)| (*prefix, route.clone()))
-                        .collect();
-                    let _ = reply_tx.send(entries);
-                }
-                RibCommand::RouteRefreshReceived { peer } => {
-                    self.handle_route_refresh_received(peer);
-                }
-                RibCommand::SoftReconfigIn { peer_addr, reply_tx } => {
-                    let result = self.handle_soft_reconfig_in(peer_addr);
-                    let _ = reply_tx.send(result);
+                _ = &mut sleep_fut => {
+                    // MRAI timer expired — flush pending announcements for eligible peers
+                    self.flush_mrai_pending();
                 }
             }
         }
@@ -335,10 +452,12 @@ impl RibManager {
                 self.loc_rib.insert_best(*prefix, best.clone());
             }
         }
+        // Snapshot current Adj-RIB-Out prefix sets before rebuilding (for withdrawal detection)
+        let prev_prefixes = self.snapshot_adj_rib_out_prefixes();
         // Rebuild Adj-RIB-Out from updated Loc-RIB
         self.populate_adj_rib_out();
-        // Dispatch outbound UPDATEs to all peer session tasks
-        self.send_outbound_updates();
+        // Dispatch outbound UPDATEs to all peer session tasks (withdrawals bypass MRAI)
+        self.send_outbound_updates(&prev_prefixes);
         // Sync FIB with updated Loc-RIB
         self.trigger_fib_sync();
     }
@@ -354,6 +473,9 @@ impl RibManager {
         self.adj_rib_out.remove_peer(peer);
         self.peer_senders.remove(&peer);
         self.peer_capabilities.remove(&peer);
+        // Clean up MRAI state for downed peer
+        self.mrai_pending.remove(&peer);
+        self.mrai_last_flush.remove(&peer);
         for prefix in affected {
             let candidates: Vec<Route> = self.adj_rib_in
                 .routes_for_prefix(&prefix)
@@ -365,10 +487,12 @@ impl RibManager {
                 None => self.loc_rib.remove(&prefix),
             }
         }
+        // Snapshot current Adj-RIB-Out prefix sets before rebuilding (for withdrawal detection)
+        let prev_prefixes = self.snapshot_adj_rib_out_prefixes();
         // Rebuild Adj-RIB-Out for remaining connected peers
         self.populate_adj_rib_out();
-        // Dispatch outbound UPDATEs to all peer session tasks
-        self.send_outbound_updates();
+        // Dispatch outbound UPDATEs to all peer session tasks (withdrawals bypass MRAI)
+        self.send_outbound_updates(&prev_prefixes);
         // Sync FIB with updated Loc-RIB
         self.trigger_fib_sync();
     }
@@ -401,9 +525,11 @@ impl RibManager {
             self.select_and_install_best_for_prefix(prefix);
         }
 
+        // Snapshot current Adj-RIB-Out prefix sets before rebuilding (for withdrawal detection)
+        let prev_prefixes = self.snapshot_adj_rib_out_prefixes();
         // Rebuild Adj-RIB-Out with new policy and push updates to peers.
         self.populate_adj_rib_out();
-        self.send_outbound_updates();
+        self.send_outbound_updates(&prev_prefixes);
         self.trigger_fib_sync();
     }
 
@@ -519,25 +645,100 @@ impl RibManager {
         Ok(())
     }
 
+    /// Snapshot the set of prefixes currently in Adj-RIB-Out for each peer.
+    /// Used to compute withdrawals after populating Adj-RIB-Out from Loc-RIB.
+    fn snapshot_adj_rib_out_prefixes(&self) -> HashMap<SocketAddr, std::collections::HashSet<Ipv4Network>> {
+        let mut snapshot = HashMap::new();
+        for peer_addr in self.peer_senders.keys() {
+            let prefixes: std::collections::HashSet<Ipv4Network> = self.adj_rib_out
+                .get_routes(*peer_addr)
+                .map(|routes| routes.iter().map(|r| r.prefix).collect())
+                .unwrap_or_default();
+            snapshot.insert(*peer_addr, prefixes);
+        }
+        snapshot
+    }
+
     /// Encode Adj-RIB-Out routes and dispatch PeerCommand::SendUpdate to each peer's session task.
     /// Called after every Loc-RIB change (handle_update, handle_peer_down) and on PeerUp.
-    /// Uses try_send — if channel is full, update coalesces on the next Loc-RIB change.
-    fn send_outbound_updates(&self) {
-        for (peer_addr, sender) in &self.peer_senders {
-            let routes = match self.adj_rib_out.get_routes(*peer_addr) {
-                Some(r) => r,
+    ///
+    /// MRAI enforcement (RFC 4271 §9.2.1.1):
+    ///   - Withdrawals bypass MRAI and are sent immediately.
+    ///   - Announcements are subject to MRAI: if the timer has not elapsed since the last flush,
+    ///     mark the peer as pending and defer the send.
+    ///
+    /// `prev_prefixes`: snapshot of adj_rib_out prefix sets BEFORE populate_adj_rib_out() was called.
+    ///   Needed to detect which prefixes were removed (= withdrawals).
+    fn send_outbound_updates(&mut self, prev_prefixes: &HashMap<SocketAddr, std::collections::HashSet<Ipv4Network>>) {
+        let now = Instant::now();
+        let peer_addrs: Vec<SocketAddr> = self.peer_senders.keys().cloned().collect();
+
+        for peer_addr in peer_addrs {
+            let sender = match self.peer_senders.get(&peer_addr) {
+                Some(s) => s,
                 None => continue,
             };
-            if routes.is_empty() {
-                continue;
-            }
-            let route_pairs: Vec<(Ipv4Network, &Route)> = routes.iter()
-                .map(|r| (r.prefix, r))
+
+            // --- Compute withdrawals (prefixes removed from Adj-RIB-Out) ---
+            let new_prefixes: std::collections::HashSet<Ipv4Network> = self.adj_rib_out
+                .get_routes(peer_addr)
+                .map(|routes| routes.iter().map(|r| r.prefix).collect())
+                .unwrap_or_default();
+            let empty_set = std::collections::HashSet::new();
+            let old_prefixes = prev_prefixes.get(&peer_addr).unwrap_or(&empty_set);
+            let withdrawn: Vec<Ipv4Network> = old_prefixes
+                .difference(&new_prefixes)
+                .cloned()
                 .collect();
-            let update_bufs = pack_updates(&route_pairs);
-            for buf in update_bufs {
-                let msg = crate::bgp::messages::BgpMessage::Update(buf);
+
+            // Send withdrawals immediately — ALWAYS bypass MRAI
+            if !withdrawn.is_empty() {
+                let withdrawal_update = crate::bgp::update::encode_update(
+                    &crate::bgp::update::ParsedUpdate {
+                        withdrawn,
+                        attributes: vec![],
+                        nlri: vec![],
+                    }
+                );
+                let msg = crate::bgp::messages::BgpMessage::Update(withdrawal_update);
                 let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(msg));
+            }
+
+            // --- Announcements: subject to MRAI ---
+            let routes = match self.adj_rib_out.get_routes(peer_addr) {
+                Some(r) if !r.is_empty() => r,
+                _ => continue,
+            };
+
+            let last_flush = self.mrai_last_flush.get(&peer_addr).cloned()
+                .unwrap_or_else(|| now - Duration::from_secs(3600)); // treat as long ago if missing
+            let mrai = self.effective_mrai(&peer_addr);
+
+            if now >= last_flush + mrai {
+                // MRAI elapsed — send immediately
+                let route_pairs: Vec<(Ipv4Network, &Route)> = routes.iter()
+                    .map(|r| (r.prefix, r))
+                    .collect();
+                let update_bufs = pack_updates(&route_pairs);
+                let sender = match self.peer_senders.get(&peer_addr) {
+                    Some(s) => s,
+                    None => continue,
+                };
+                for buf in update_bufs {
+                    let msg = crate::bgp::messages::BgpMessage::Update(buf);
+                    let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(msg));
+                }
+                self.mrai_last_flush.insert(peer_addr, now);
+                self.mrai_pending.insert(peer_addr, false);
+            } else {
+                // MRAI not yet elapsed — defer announcements
+                tracing::debug!(
+                    %peer_addr,
+                    elapsed_ms = (now - last_flush).as_millis(),
+                    mrai_ms = mrai.as_millis(),
+                    "MRAI: deferring announcements for peer"
+                );
+                self.mrai_pending.insert(peer_addr, true);
             }
         }
     }
@@ -780,6 +981,7 @@ mod tests {
                     local_address: None,
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
             ],
             prefix_lists: vec![],
@@ -807,6 +1009,7 @@ mod tests {
                     local_address: None,
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
             ],
             prefix_lists: vec![],
@@ -844,6 +1047,7 @@ mod tests {
                     local_address: None,
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1045,6 +1249,7 @@ mod tests {
                     local_address: None,
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with outbound permit-all
@@ -1055,6 +1260,7 @@ mod tests {
                     local_address: None,
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1111,6 +1317,7 @@ mod tests {
                     local_address: Some("10.0.0.3".parse().unwrap()),
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP (route source, permit-all in)
@@ -1121,6 +1328,7 @@ mod tests {
                     local_address: None,
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1185,6 +1393,7 @@ mod tests {
                     local_address: None,
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP, no outbound policy
@@ -1195,6 +1404,7 @@ mod tests {
                     local_address: None,
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1288,6 +1498,7 @@ mod tests {
                     local_address: None,
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -1298,6 +1509,7 @@ mod tests {
                     local_address: None,
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1353,6 +1565,7 @@ mod tests {
                     local_address: None,
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1437,6 +1650,7 @@ mod tests {
                     local_address: None,
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1489,6 +1703,7 @@ mod tests {
                     local_address: None,
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1735,8 +1950,11 @@ mod tests {
         ]);
         mgr.adj_rib_out.set_routes(peer_a(), vec![route_a]);
         mgr.adj_rib_out.set_routes(peer_b(), vec![route_b]);
+        // Initialize MRAI state: set last flush to long ago so sends are not deferred
+        mgr.mrai_last_flush.insert(peer_a(), tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        mgr.mrai_last_flush.insert(peer_b(), tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
 
-        mgr.send_outbound_updates();
+        mgr.send_outbound_updates(&HashMap::new());
 
         use crate::session::PeerCommand;
         assert!(
@@ -1756,8 +1974,10 @@ mod tests {
         let (peer_b_tx, mut peer_b_rx) = mpsc::channel::<crate::session::PeerCommand>(16);
         mgr.peer_senders.insert(peer_b(), peer_b_tx);
         // No routes in adj_rib_out for peer_b
+        // Initialize MRAI state: set last flush to long ago so sends are not deferred
+        mgr.mrai_last_flush.insert(peer_b(), tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
 
-        mgr.send_outbound_updates();
+        mgr.send_outbound_updates(&HashMap::new());
 
         use crate::session::PeerCommand;
         use tokio::sync::mpsc::error::TryRecvError;
@@ -1808,8 +2028,11 @@ mod tests {
         // Simulate PeerUp by inserting peer_b's sender, then calling the populate/send methods
         let (peer_b_tx, mut peer_b_rx) = mpsc::channel::<crate::session::PeerCommand>(16);
         mgr.peer_senders.insert(peer_b(), peer_b_tx);
+        // Initialize MRAI state: set last flush to long ago so sends are not deferred
+        mgr.mrai_last_flush.insert(peer_b(), tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        let prev = mgr.snapshot_adj_rib_out_prefixes();
         mgr.populate_adj_rib_out();
-        mgr.send_outbound_updates();
+        mgr.send_outbound_updates(&prev);
 
         use crate::session::PeerCommand;
         assert!(
@@ -1978,6 +2201,7 @@ mod tests {
                     local_address: Some("10.0.0.10".parse().unwrap()),
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -1988,6 +2212,7 @@ mod tests {
                     local_address: Some("10.0.0.10".parse().unwrap()),
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2047,6 +2272,7 @@ mod tests {
                     local_address: Some("10.0.0.10".parse().unwrap()),
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with permit-all out
@@ -2057,6 +2283,7 @@ mod tests {
                     local_address: Some("10.0.0.6".parse().unwrap()),
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2122,6 +2349,7 @@ mod tests {
                     local_address: Some("10.0.0.2".parse().unwrap()),
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP (outbound target)
@@ -2132,6 +2360,7 @@ mod tests {
                     local_address: Some("10.0.0.10".parse().unwrap()),
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2201,6 +2430,7 @@ mod tests {
                     local_address: None,
                     rr_client: true,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP non-client
@@ -2211,6 +2441,7 @@ mod tests {
                     local_address: None,
                     rr_client: false,
                     connect_retry_interval: 30,
+                    mrai_interval: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2552,7 +2783,8 @@ mod soft_reconfig_tests {
                 outbound_route_map: None,
                 local_address: None,
                 rr_client: false,
-                    connect_retry_interval: 30,
+                connect_retry_interval: 30,
+                mrai_interval: None,
             }],
             prefix_lists: vec![],
             route_maps: vec![RouteMap {
@@ -2584,7 +2816,8 @@ mod soft_reconfig_tests {
                 outbound_route_map: None,
                 local_address: None,
                 rr_client: false,
-                    connect_retry_interval: 30,
+                connect_retry_interval: 30,
+                mrai_interval: None,
             }],
             prefix_lists: vec![],
             route_maps: vec![RouteMap {
@@ -2850,5 +3083,388 @@ mod route_refresh_tests {
         let (mgr, _peer_rx) = make_mgr_with_peer(true);
         let result = mgr.handle_soft_reconfig_in(unknown_peer());
         assert!(result.is_err(), "unknown peer must return Err");
+    }
+
+}
+
+// ── MRAI (Minimum Route Advertisement Interval) tests ────────────────────────
+
+#[cfg(test)]
+mod mrai_tests {
+    use super::*;
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::str::FromStr;
+    use std::time::Instant as StdInstant;
+    use tokio::time::Instant;
+    use tokio::sync::mpsc;
+    use ipnetwork::Ipv4Network;
+    use crate::bgp::attributes::{PathAttribute, Origin};
+    use crate::bgp::update::ParsedUpdate;
+    use crate::rib::types::{Route, RouteSource, PeerInfo};
+    use crate::config::types::{PeerConfig, PolicyAction, RouteMap, RouteMapEntry};
+
+    fn peer_a() -> SocketAddr {
+        SocketAddr::from_str("10.0.0.1:179").unwrap()
+    }
+
+    fn make_peer_info() -> PeerInfo {
+        PeerInfo {
+            peer_addr: peer_a(),
+            bgp_id: "10.0.0.1".parse().unwrap(),
+            remote_as: 65001,
+            peer_is_4byte: true,
+            peer_supports_route_refresh: true,
+        }
+    }
+
+    fn prefix_10_24() -> Ipv4Network {
+        Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap()
+    }
+
+    /// Build a config with peer_a as eBGP (remote_as != local_as).
+    fn mrai_config_ebgp_peer_a(mrai_interval: Option<u64>) -> RouterConfig {
+        RouterConfig {
+            router_id: "10.0.0.3".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(),
+                    remote_as: 65001, // eBGP
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: None,
+                    local_address: None,
+                    rr_client: false,
+                    connect_retry_interval: 30,
+                    mrai_interval,
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![],
+            connected_prefixes: vec![],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+        }
+    }
+
+    /// Build a config with peer_a as iBGP (remote_as == local_as).
+    fn mrai_config_ibgp_peer_a(mrai_interval: Option<u64>) -> RouterConfig {
+        RouterConfig {
+            router_id: "10.0.0.3".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(),
+                    remote_as: 65000, // iBGP
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: None,
+                    local_address: None,
+                    rr_client: false,
+                    connect_retry_interval: 30,
+                    mrai_interval,
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![],
+            connected_prefixes: vec![],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+        }
+    }
+
+    #[test]
+    fn mrai_effective_mrai_ebgp_default_is_30s() {
+        let (tx, rx) = mpsc::channel(16);
+        let mgr = RibManager::new(rx, mrai_config_ebgp_peer_a(None));
+        let addr = peer_a();
+        assert_eq!(mgr.effective_mrai(&addr), Duration::from_secs(30),
+            "eBGP peer with no mrai_interval should default to 30s RFC MRAI");
+        drop(tx);
+    }
+
+    #[test]
+    fn mrai_effective_mrai_ibgp_default_is_5s() {
+        let (tx, rx) = mpsc::channel(16);
+        let mgr = RibManager::new(rx, mrai_config_ibgp_peer_a(None));
+        let addr = peer_a();
+        assert_eq!(mgr.effective_mrai(&addr), Duration::from_secs(5),
+            "iBGP peer with no mrai_interval should default to 5s RFC MRAI");
+        drop(tx);
+    }
+
+    #[test]
+    fn mrai_effective_mrai_returns_configured_value() {
+        let (tx, rx) = mpsc::channel(16);
+        let mgr = RibManager::new(rx, mrai_config_ebgp_peer_a(Some(10)));
+        let addr = peer_a();
+        assert_eq!(mgr.effective_mrai(&addr), Duration::from_secs(10),
+            "mrai_interval=10 should return 10s regardless of eBGP/iBGP");
+        drop(tx);
+    }
+
+    #[test]
+    fn mrai_effective_mrai_ibgp_with_configured_value() {
+        let (tx, rx) = mpsc::channel(16);
+        let mgr = RibManager::new(rx, mrai_config_ibgp_peer_a(Some(15)));
+        let addr = peer_a();
+        assert_eq!(mgr.effective_mrai(&addr), Duration::from_secs(15),
+            "iBGP peer with mrai_interval=15 should return 15s");
+        drop(tx);
+    }
+
+    /// When MRAI > 0 and last flush was recent, handle_update should mark peer as mrai_pending
+    /// but NOT immediately dispatch announcements to the peer channel.
+    #[test]
+    fn mrai_announcements_deferred_when_timer_not_elapsed() {
+        // Use eBGP config with 30s MRAI and permit-all inbound policy
+        let config = RouterConfig {
+            router_id: "10.0.0.3".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(),
+                    remote_as: 65001, // eBGP
+                    hold_time: 90,
+                    inbound_route_map: Some("PERMIT-ALL".to_string()),
+                    outbound_route_map: Some("PERMIT-ALL".to_string()),
+                    local_address: None,
+                    rr_client: false,
+                    connect_retry_interval: 30,
+                    mrai_interval: Some(30), // 30s MRAI
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![RouteMap {
+                name: "PERMIT-ALL".to_string(),
+                entries: vec![RouteMapEntry {
+                    seq: 10,
+                    action: PolicyAction::Permit,
+                    match_clauses: vec![],
+                    set_actions: vec![],
+                }],
+            }],
+            connected_prefixes: vec![],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+        };
+
+        let (tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, config);
+
+        // Register peer_a as connected; set mrai_last_flush to NOW (timer just reset)
+        let (peer_tx, mut peer_rx) = mpsc::channel(32);
+        mgr.peer_senders.insert(peer_a(), peer_tx);
+        mgr.peer_capabilities.insert(peer_a(), make_peer_info());
+        // Set mrai_last_flush to "just now" so the 30s MRAI has not elapsed
+        mgr.mrai_last_flush.insert(peer_a(), Instant::now());
+        mgr.mrai_pending.insert(peer_a(), false);
+
+        // Trigger a route update
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::Origin(Origin::Igp)],
+            nlri: vec![prefix_10_24()],
+        };
+        mgr.handle_update(
+            peer_a(),
+            update,
+            make_peer_info(),
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
+
+        // mrai_pending should be true — announcement was deferred
+        assert_eq!(mgr.mrai_pending.get(&peer_a()), Some(&true),
+            "MRAI timer not elapsed — peer must be marked as pending");
+
+        // No UPDATE announcements should have been dispatched to the peer channel
+        let msgs: Vec<_> = std::iter::from_fn(|| peer_rx.try_recv().ok()).collect();
+        let has_announcement = msgs.iter().any(|m| {
+            matches!(m, crate::session::PeerCommand::SendUpdate(
+                crate::bgp::messages::BgpMessage::Update(_)
+            ))
+        });
+        assert!(!has_announcement,
+            "No announcement UPDATE should be sent while MRAI timer is active; got {} msgs", msgs.len());
+
+        drop(tx);
+    }
+
+    /// When MRAI timer has elapsed (last flush was long ago), flush_mrai_pending() should
+    /// send buffered updates and clear the pending flag.
+    #[test]
+    fn mrai_flush_mrai_pending_sends_updates_when_timer_elapsed() {
+        let config = RouterConfig {
+            router_id: "10.0.0.3".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(),
+                    remote_as: 65001,
+                    hold_time: 90,
+                    inbound_route_map: Some("PERMIT-ALL".to_string()),
+                    outbound_route_map: Some("PERMIT-ALL".to_string()),
+                    local_address: None,
+                    rr_client: false,
+                    connect_retry_interval: 30,
+                    mrai_interval: Some(1), // very short MRAI for testing
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![RouteMap {
+                name: "PERMIT-ALL".to_string(),
+                entries: vec![RouteMapEntry {
+                    seq: 10,
+                    action: PolicyAction::Permit,
+                    match_clauses: vec![],
+                    set_actions: vec![],
+                }],
+            }],
+            connected_prefixes: vec![],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+        };
+
+        let (tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, config);
+
+        let (peer_tx, mut peer_rx) = mpsc::channel(32);
+        mgr.peer_senders.insert(peer_a(), peer_tx);
+        mgr.peer_capabilities.insert(peer_a(), make_peer_info());
+        // Set mrai_last_flush to long ago (timer has elapsed)
+        mgr.mrai_last_flush.insert(peer_a(), Instant::now() - Duration::from_secs(100));
+        // Mark peer as pending (simulating that a previous update was deferred)
+        mgr.mrai_pending.insert(peer_a(), true);
+
+        // Pre-populate Adj-RIB-Out so flush has something to send
+        let route = Route {
+            prefix: prefix_10_24(),
+            attributes: vec![PathAttribute::Origin(Origin::Igp)],
+            source: RouteSource::Ebgp { remote_as: 65001 },
+            peer_info: make_peer_info(),
+            received_at: StdInstant::now(),
+        };
+        mgr.adj_rib_out.set_routes(peer_a(), vec![route]);
+
+        // Call flush — timer has elapsed, so it should send
+        mgr.flush_mrai_pending();
+
+        // pending should be cleared
+        assert_eq!(mgr.mrai_pending.get(&peer_a()), Some(&false),
+            "flush_mrai_pending must clear mrai_pending after sending");
+
+        // At least one UPDATE should have been dispatched
+        let msgs: Vec<_> = std::iter::from_fn(|| peer_rx.try_recv().ok()).collect();
+        let has_update = msgs.iter().any(|m| {
+            matches!(m, crate::session::PeerCommand::SendUpdate(
+                crate::bgp::messages::BgpMessage::Update(_)
+            ))
+        });
+        assert!(has_update,
+            "flush_mrai_pending must send UPDATE messages when timer has elapsed");
+
+        drop(tx);
+    }
+
+    /// Withdrawals must bypass MRAI and be sent immediately even when the MRAI timer
+    /// has not elapsed (i.e., mrai_last_flush was just set to now).
+    #[test]
+    fn mrai_withdrawals_bypass_mrai_and_sent_immediately() {
+        let config = RouterConfig {
+            router_id: "10.0.0.3".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: "10.0.0.1".parse().unwrap(),
+                    remote_as: 65001,
+                    hold_time: 90,
+                    inbound_route_map: Some("PERMIT-ALL".to_string()),
+                    outbound_route_map: Some("PERMIT-ALL".to_string()),
+                    local_address: None,
+                    rr_client: false,
+                    connect_retry_interval: 30,
+                    mrai_interval: Some(30), // 30s MRAI — long enough to block announcements
+                },
+            ],
+            prefix_lists: vec![],
+            route_maps: vec![RouteMap {
+                name: "PERMIT-ALL".to_string(),
+                entries: vec![RouteMapEntry {
+                    seq: 10,
+                    action: PolicyAction::Permit,
+                    match_clauses: vec![],
+                    set_actions: vec![],
+                }],
+            }],
+            connected_prefixes: vec![],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+        };
+
+        let (tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, config);
+
+        let (peer_tx, mut peer_rx) = mpsc::channel(32);
+        mgr.peer_senders.insert(peer_a(), peer_tx);
+        mgr.peer_capabilities.insert(peer_a(), make_peer_info());
+        // Set mrai_last_flush to "just now" so 30s MRAI has NOT elapsed
+        mgr.mrai_last_flush.insert(peer_a(), Instant::now());
+        mgr.mrai_pending.insert(peer_a(), false);
+
+        // First: insert a route so it appears in Adj-RIB-Out
+        let update_add = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::Origin(Origin::Igp)],
+            nlri: vec![prefix_10_24()],
+        };
+        mgr.handle_update(
+            peer_a(), update_add,
+            make_peer_info(),
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
+        // Drain any messages from the add (announcements may have been sent if timer elapsed)
+        while peer_rx.try_recv().is_ok() {}
+
+        // Reset timer to "just now" so next send is definitely blocked by MRAI
+        mgr.mrai_last_flush.insert(peer_a(), Instant::now());
+        mgr.mrai_pending.insert(peer_a(), false);
+
+        // Now withdraw the prefix — this should bypass MRAI
+        let update_withdraw = ParsedUpdate {
+            withdrawn: vec![prefix_10_24()],
+            attributes: vec![],
+            nlri: vec![],
+        };
+        mgr.handle_update(
+            peer_a(), update_withdraw,
+            make_peer_info(),
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
+
+        // Check messages — must contain a withdrawal UPDATE (withdrawn NLRI)
+        let msgs: Vec<_> = std::iter::from_fn(|| peer_rx.try_recv().ok()).collect();
+        assert!(!msgs.is_empty(),
+            "Withdrawal must be sent immediately bypassing MRAI; no messages received");
+
+        // At least one message should contain a withdrawal (non-empty message is sufficient
+        // since encode_update with non-empty withdrawn generates a non-trivial UPDATE)
+        let has_update = msgs.iter().any(|m| {
+            matches!(m, crate::session::PeerCommand::SendUpdate(
+                crate::bgp::messages::BgpMessage::Update(_)
+            ))
+        });
+        assert!(has_update, "Must receive at least one UPDATE message for withdrawal");
+
+        drop(tx);
     }
 }

@@ -52,6 +52,9 @@ pub struct PeerConfig {
     /// RFC 4271 section 8.2.2 ConnectRetryTimer interval in seconds. Default 30.
     #[serde(default = "default_connect_retry_interval")]
     pub connect_retry_interval: u64,
+    /// MRAI in seconds (RFC 4271 SS9.2.1.1). None = RFC default (30s eBGP, 5s iBGP).
+    #[serde(default)]
+    pub mrai_interval: Option<u64>,
 }
 
 fn default_connect_retry_interval() -> u64 { 30 }
@@ -392,6 +395,20 @@ remote_as = 65001
     }
 
     // ── management_addr tests ────────────────────────────────────────────────
+
+    #[test]
+    fn mrai_interval_absent_deserializes_to_none() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert_eq!(c.peers[0].mrai_interval, None);
+    }
+
+    #[test]
+    fn mrai_interval_deserializes_custom_value() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001\nmrai_interval=10";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert_eq!(c.peers[0].mrai_interval, Some(10));
+    }
 
     #[test]
     fn always_compare_med_defaults_to_false() {
