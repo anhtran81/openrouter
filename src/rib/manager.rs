@@ -263,7 +263,7 @@ impl RibManager {
                 .into_iter()
                 .map(|(_, r)| r.clone())
                 .collect();
-            match select_best(&candidates) {
+            match select_best(&candidates, self.config.always_compare_med) {
                 Some(best) => self.loc_rib.insert_best(*prefix, best.clone()),
                 None => self.loc_rib.remove(prefix),
             }
@@ -313,7 +313,7 @@ impl RibManager {
                 .into_iter()
                 .map(|(_, r)| r.clone())
                 .collect();
-            if let Some(best) = select_best(&candidates) {
+            if let Some(best) = select_best(&candidates, self.config.always_compare_med) {
                 self.loc_rib.insert_best(*prefix, best.clone());
             }
         }
@@ -342,7 +342,7 @@ impl RibManager {
                 .into_iter()
                 .map(|(_, r)| r.clone())
                 .collect();
-            match select_best(&candidates) {
+            match select_best(&candidates, self.config.always_compare_med) {
                 Some(best) => self.loc_rib.insert_best(prefix, best.clone()),
                 None => self.loc_rib.remove(&prefix),
             }
@@ -406,7 +406,7 @@ impl RibManager {
             })
             .collect();
 
-        match select_best(&accepted) {
+        match select_best(&accepted, self.config.always_compare_med) {
             Some(best) => self.loc_rib.insert_best(prefix, best.clone()),
             None => self.loc_rib.remove(&prefix),
         }
@@ -653,6 +653,7 @@ mod tests {
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
+            always_compare_med: false,
         }
     }
 
@@ -679,6 +680,7 @@ mod tests {
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
+            always_compare_med: false,
         }
     }
 
@@ -715,6 +717,7 @@ mod tests {
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
+            always_compare_med: false,
         }
     }
 
@@ -751,6 +754,7 @@ mod tests {
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
+            always_compare_med: false,
         }
     }
 
@@ -961,6 +965,7 @@ mod tests {
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
+            always_compare_med: false,
         }
     }
 
@@ -1026,6 +1031,7 @@ mod tests {
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
+            always_compare_med: false,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -1089,6 +1095,7 @@ mod tests {
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
+            always_compare_med: false,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -1191,6 +1198,7 @@ mod tests {
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
+            always_compare_med: false,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -1247,6 +1255,7 @@ mod tests {
             ],
             cluster_id: None,
             management_addr: None,
+            always_compare_med: false,
         }
     }
 
@@ -1330,6 +1339,7 @@ mod tests {
             ],
             cluster_id: None,
             management_addr: None,
+            always_compare_med: false,
         };
         let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
         let (rib_tx, rib_rx) = mpsc::channel(16);
@@ -1381,6 +1391,7 @@ mod tests {
             ],
             cluster_id: None,
             management_addr: None,
+            always_compare_med: false,
         };
         let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
         let (rib_tx, rib_rx) = mpsc::channel(16);
@@ -1877,6 +1888,7 @@ mod tests {
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
+            always_compare_med: false,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -1955,6 +1967,7 @@ mod tests {
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
+            always_compare_med: false,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -2029,6 +2042,7 @@ mod tests {
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
+            always_compare_med: false,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -2097,6 +2111,7 @@ mod tests {
             connected_prefixes: vec![],
             cluster_id: Some("10.0.0.100".parse().unwrap()),
             management_addr: None,
+            always_compare_med: false,
         }
     }
 
@@ -2445,6 +2460,7 @@ mod soft_reconfig_tests {
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
+            always_compare_med: false,
         }
     }
 
@@ -2476,6 +2492,7 @@ mod soft_reconfig_tests {
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
+            always_compare_med: false,
         }
     }
 

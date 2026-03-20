@@ -128,6 +128,7 @@ pub fn router_config_from_proto(proto: openrouter_v1::RouterConfigProto) -> Resu
         connected_prefixes: vec![],
         cluster_id,
         management_addr: None,
+        always_compare_med: false, // not in proto — TOML-only config, use default
     })
 }
 

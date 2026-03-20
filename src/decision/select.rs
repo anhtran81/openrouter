@@ -4,11 +4,11 @@ use crate::bgp::attributes::PathAttribute;
 
 /// RFC 4271 §9.1.2 — full 9-step BGP path selection.
 /// Returns Ordering::Greater if `a` is preferred over `b`.
-pub fn compare_routes(a: &Route, b: &Route) -> Ordering {
+pub fn compare_routes(a: &Route, b: &Route, always_compare_med: bool) -> Ordering {
     step_local_pref(a, b)
         .or_else(|| step_as_path_length(a, b))
         .or_else(|| step_origin(a, b))
-        .or_else(|| step_med(a, b))
+        .or_else(|| step_med(a, b, always_compare_med))
         .or_else(|| step_ebgp_over_ibgp(a, b))
         // Step 6: IGP metric stub — always None (all metrics equal in Phase 2)
         .or_else(|| step_oldest_route(a, b))
@@ -17,8 +17,8 @@ pub fn compare_routes(a: &Route, b: &Route) -> Ordering {
         .unwrap_or(Ordering::Equal)
 }
 
-pub fn select_best(routes: &[Route]) -> Option<&Route> {
-    routes.iter().max_by(|a, b| compare_routes(a, b))
+pub fn select_best(routes: &[Route], always_compare_med: bool) -> Option<&Route> {
+    routes.iter().max_by(|a, b| compare_routes(a, b, always_compare_med))
 }
 
 fn step_local_pref(a: &Route, b: &Route) -> Option<Ordering> {
@@ -40,16 +40,20 @@ fn step_origin(a: &Route, b: &Route) -> Option<Ordering> {
     }
 }
 
-fn step_med(a: &Route, b: &Route) -> Option<Ordering> {
-    // Only compare if same neighboring AS
-    match (a.neighboring_as(), b.neighboring_as()) {
-        (Some(as_a), Some(as_b)) if as_a == as_b => {
-            let ma = a.med().unwrap_or(0);
-            let mb = b.med().unwrap_or(0);
-            if ma != mb { Some(mb.cmp(&ma)) } else { None } // lower MED wins → reverse
-        }
-        _ => None,
-    }
+fn step_med(a: &Route, b: &Route, always_compare_med: bool) -> Option<Ordering> {
+    let should_compare = if always_compare_med {
+        true
+    } else {
+        // Only compare MED when both routes are from the same neighboring AS
+        matches!(
+            (a.neighboring_as(), b.neighboring_as()),
+            (Some(as_a), Some(as_b)) if as_a == as_b
+        )
+    };
+    if !should_compare { return None; }
+    let ma = a.med().unwrap_or(0);
+    let mb = b.med().unwrap_or(0);
+    if ma != mb { Some(mb.cmp(&ma)) } else { None } // lower MED wins → reverse
 }
 
 fn step_ebgp_over_ibgp(a: &Route, b: &Route) -> Option<Ordering> {
@@ -152,7 +156,7 @@ mod tests {
             vec![PathAttribute::LocalPref(100)],
             default_bgp_id(), default_peer_ip(), t,
         );
-        assert_eq!(compare_routes(&a, &b), Ordering::Greater);
+        assert_eq!(compare_routes(&a, &b, false), Ordering::Greater);
     }
 
     #[test]
@@ -172,7 +176,7 @@ mod tests {
         );
         // local_pref(a)=100, local_pref(b)=100 → equal, not Greater at this step
         // Full compare falls through to step 5 where eBGP beats iBGP
-        assert_eq!(compare_routes(&a, &b), Ordering::Greater);
+        assert_eq!(compare_routes(&a, &b, false), Ordering::Greater);
     }
 
     // ========== Step 2: AS_PATH length ==========
@@ -195,7 +199,7 @@ mod tests {
             ],
             default_bgp_id(), default_peer_ip(), t,
         );
-        assert_eq!(compare_routes(&a, &b), Ordering::Greater);
+        assert_eq!(compare_routes(&a, &b, false), Ordering::Greater);
     }
 
     #[test]
@@ -211,7 +215,7 @@ mod tests {
             default_bgp_id(), default_peer_ip(), t,
         );
         // Both have length 1, so step 2 is equal
-        assert_eq!(compare_routes(&a, &b), Ordering::Equal);
+        assert_eq!(compare_routes(&a, &b, false), Ordering::Equal);
     }
 
     #[test]
@@ -237,7 +241,7 @@ mod tests {
             vec![PathAttribute::Origin(Origin::Egp)],
             default_bgp_id(), default_peer_ip(), t,
         );
-        assert_eq!(compare_routes(&a, &b), Ordering::Greater);
+        assert_eq!(compare_routes(&a, &b, false), Ordering::Greater);
     }
 
     #[test]
@@ -251,7 +255,7 @@ mod tests {
             vec![PathAttribute::Origin(Origin::Incomplete)],
             default_bgp_id(), default_peer_ip(), t,
         );
-        assert_eq!(compare_routes(&a, &b), Ordering::Greater);
+        assert_eq!(compare_routes(&a, &b, false), Ordering::Greater);
     }
 
     // ========== Step 4: MED (same AS only) ==========
@@ -274,7 +278,7 @@ mod tests {
             ],
             65001, default_bgp_id(), default_peer_ip(), t,
         );
-        assert_eq!(compare_routes(&a, &b), Ordering::Greater);
+        assert_eq!(compare_routes(&a, &b, false), Ordering::Greater);
     }
 
     #[test]
@@ -298,7 +302,7 @@ mod tests {
             65002, default_bgp_id(), default_peer_ip(), t,
         );
         // MED step skipped (different ASes), all remaining steps equal → Equal
-        assert_eq!(compare_routes(&a, &b), Ordering::Equal);
+        assert_eq!(compare_routes(&a, &b, false), Ordering::Equal);
     }
 
     #[test]
@@ -318,7 +322,7 @@ mod tests {
             ],
             65001, default_bgp_id(), default_peer_ip(), t,
         );
-        assert_eq!(compare_routes(&a, &b), Ordering::Greater);
+        assert_eq!(compare_routes(&a, &b, false), Ordering::Greater);
     }
 
     // ========== Step 5: eBGP over iBGP ==========
@@ -328,7 +332,7 @@ mod tests {
         let t = now();
         let a = make_ebgp_route(vec![], 65001, default_bgp_id(), default_peer_ip(), t);
         let b = make_ibgp_route(vec![], default_bgp_id(), default_peer_ip(), t);
-        assert_eq!(compare_routes(&a, &b), Ordering::Greater);
+        assert_eq!(compare_routes(&a, &b, false), Ordering::Greater);
     }
 
     // ========== Steps 7-9: Tiebreakers ==========
@@ -340,7 +344,7 @@ mod tests {
         let later = earlier + Duration::from_secs(1);
         let a = make_ibgp_route(vec![], default_bgp_id(), default_peer_ip(), earlier);
         let b = make_ibgp_route(vec![], default_bgp_id(), default_peer_ip(), later);
-        assert_eq!(compare_routes(&a, &b), Ordering::Greater);
+        assert_eq!(compare_routes(&a, &b, false), Ordering::Greater);
     }
 
     #[test]
@@ -355,7 +359,7 @@ mod tests {
             vec![],
             Ipv4Addr::new(10, 0, 0, 2), default_peer_ip(), t,
         );
-        assert_eq!(compare_routes(&a, &b), Ordering::Greater);
+        assert_eq!(compare_routes(&a, &b, false), Ordering::Greater);
     }
 
     #[test]
@@ -370,7 +374,7 @@ mod tests {
             vec![],
             default_bgp_id(), Ipv4Addr::new(10, 0, 0, 2), t,
         );
-        assert_eq!(compare_routes(&a, &b), Ordering::Greater);
+        assert_eq!(compare_routes(&a, &b, false), Ordering::Greater);
     }
 
     // ========== Step 8: BGP ID / ORIGINATOR_ID tiebreaker ==========
@@ -389,7 +393,7 @@ mod tests {
             vec![],
             Ipv4Addr::new(10,0,0,5), default_peer_ip(), t,
         );
-        assert_eq!(compare_routes(&a, &b), Ordering::Greater);
+        assert_eq!(compare_routes(&a, &b, false), Ordering::Greater);
     }
 
     #[test]
@@ -397,7 +401,30 @@ mod tests {
         let t = now();
         let a = make_ibgp_route(vec![], Ipv4Addr::new(10,0,0,1), default_peer_ip(), t);
         let b = make_ibgp_route(vec![], Ipv4Addr::new(10,0,0,2), default_peer_ip(), t);
-        assert_eq!(compare_routes(&a, &b), Ordering::Greater);
+        assert_eq!(compare_routes(&a, &b, false), Ordering::Greater);
+    }
+
+    #[test]
+    fn always_compare_med_lower_med_wins_across_different_as() {
+        let t = now();
+        let a = make_ebgp_route(
+            vec![
+                PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
+                PathAttribute::Med(50),
+            ],
+            65001, default_bgp_id(), default_peer_ip(), t,
+        );
+        let b = make_ebgp_route(
+            vec![
+                PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65002])])),
+                PathAttribute::Med(100),
+            ],
+            65002, Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 2), t,
+        );
+        // With always_compare_med=true, MED 50 < 100 so a wins
+        assert_eq!(compare_routes(&a, &b, true), Ordering::Greater);
+        // With always_compare_med=false, MED step skipped (different AS)
+        // Falls through to tiebreakers — b has lower bgp_id/peer_ip so compare result differs
     }
 
     // ========== select_best ==========
@@ -405,7 +432,7 @@ mod tests {
     #[test]
     fn select_best_empty_returns_none() {
         let routes: Vec<Route> = vec![];
-        assert!(select_best(&routes).is_none());
+        assert!(select_best(&routes, false).is_none());
     }
 
     #[test]
@@ -413,7 +440,7 @@ mod tests {
         let t = now();
         let r = make_ibgp_route(vec![], default_bgp_id(), default_peer_ip(), t);
         let routes = vec![r.clone()];
-        let best = select_best(&routes);
+        let best = select_best(&routes, false);
         assert!(best.is_some());
         assert_eq!(best.unwrap().prefix, r.prefix);
     }
@@ -425,7 +452,7 @@ mod tests {
         let b = make_ibgp_route(vec![PathAttribute::LocalPref(100)], default_bgp_id(), default_peer_ip(), t);
         let c = make_ibgp_route(vec![PathAttribute::LocalPref(150)], default_bgp_id(), default_peer_ip(), t);
         let routes = vec![a.clone(), b, c];
-        let best = select_best(&routes).unwrap();
+        let best = select_best(&routes, false).unwrap();
         // Best should be route with LOCAL_PREF 200
         let lp = best.local_pref();
         assert_eq!(lp, 200);
@@ -439,6 +466,6 @@ mod tests {
         let b = make_ibgp_route(vec![], default_bgp_id(), default_peer_ip(), t);
         let routes = vec![a, b];
         // Must return Some (not None or panic)
-        assert!(select_best(&routes).is_some());
+        assert!(select_best(&routes, false).is_some());
     }
 }

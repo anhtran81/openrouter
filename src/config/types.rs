@@ -22,6 +22,10 @@ pub struct RouterConfig {
     /// gRPC management server listen address. Defaults to "[::]:50051" when absent.
     #[serde(default)]
     pub management_addr: Option<String>,
+    /// RFC 4271 section 9.1.2.2 step d: compare MED across routes from different ASes.
+    /// Default false (only compare MED for routes from the same neighboring AS).
+    #[serde(default)]
+    pub always_compare_med: bool,
 }
 
 fn default_hold_time() -> u64 {
@@ -313,6 +317,20 @@ remote_as = 65001
     }
 
     // ── management_addr tests ────────────────────────────────────────────────
+
+    #[test]
+    fn always_compare_med_defaults_to_false() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert!(!c.always_compare_med);
+    }
+
+    #[test]
+    fn always_compare_med_deserializes_true() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\nalways_compare_med=true";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert!(c.always_compare_med);
+    }
 
     #[test]
     fn management_addr_absent_deserializes_to_none() {

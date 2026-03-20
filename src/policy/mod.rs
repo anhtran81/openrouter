@@ -228,6 +228,7 @@ mod tests {
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
+            always_compare_med: false,
         };
         let db = PolicyDb::from_config(&config);
         assert!(db.prefix_lists.contains_key("MY-LIST"));
@@ -249,6 +250,7 @@ mod tests {
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
+            always_compare_med: false,
         };
         let db = PolicyDb::from_config(&config);
         assert!(db.route_maps.contains_key("MY-MAP"));
