@@ -1,240 +1,288 @@
 # Feature Research
 
-**Domain:** BGP production readiness — v1.1 additions to existing BGP-4 implementation
+**Domain:** BGP Graceful Restart (RFC 4724) + TCP peer authentication (RFC 2385 / RFC 5925)
 **Researched:** 2026-03-20
-**Confidence:** HIGH (RFC-backed for protocol features; MEDIUM for operational recommendations from community sources)
+**Confidence:** HIGH (RFC-backed behavioral specs verified from rfc-editor.org; Linux kernel API verified from kernel.org docs; operational pitfalls from ipSpace.net 2024 cross-checked against RFC text)
 
 ---
 
-## Context: v1.0 Baseline (Do Not Re-Implement)
+## Context: v2.0 Scope Only
 
-The following are already complete. This document covers only what is needed for v1.1.
+v1.1 shipped all production-readiness features (Route Refresh, MRAI, Extended/Large Communities, AS4, BIRD interop). This file covers ONLY what is new in v2.0.
+
+**Do not re-implement:**
 
 | Feature | Status |
 |---------|--------|
-| BGP-4 FSM (RFC 4271) | DONE |
-| UPDATE parsing with RFC 7606 error handling | DONE |
-| Adj-RIB-In / Loc-RIB / Adj-RIB-Out RIB pipeline | DONE |
-| 9-step decision process | DONE |
-| Policy engine (prefix lists, route maps, RFC 8212) | DONE |
-| FIB sync via Linux Netlink | DONE |
-| eBGP (AS_PATH prepend, NEXT_HOP rewrite) | DONE |
-| iBGP (LOCAL_PREF, next-hop-self, split horizon) | DONE |
-| Route Reflector (RFC 4456) | DONE |
-| gRPC management (GetOperationalState, ApplyConfig, soft-reconfig) | DONE |
-| Containerlab integration lab | DONE |
-| Path attributes: ORIGIN, AS_PATH, NEXT_HOP, LOCAL_PREF, MED, COMMUNITY, AGGREGATOR (parsed), ORIGINATOR_ID, CLUSTER_LIST | DONE |
-| Capabilities: 4-byte ASN (RFC 6793) advertised + parsed; Route Refresh (RFC 2918) advertised + parsed | DONE — capability bits set, but ROUTE-REFRESH message not acted upon |
+| BGP FSM (RFC 4271 §8) | DONE |
+| Capability negotiation (4-byte ASN, Route Refresh) | DONE |
+| Per-session capability tracking | DONE |
+| End-of-RIB empty UPDATE sent after initial table dump | DONE (RFC 4724 §2 prerequisite) |
+| Route Refresh lifecycle (RFC 2918 + RFC 7313 BoRR/EoRR) | DONE |
+| Multi-vendor interop (FRR + BIRD) | DONE |
 
-**Known gaps identified from code review:**
-- `capabilities.rs`: RouteRefresh capability is advertised and parsed but the ROUTE-REFRESH message type (type=5) has no handler in `messages.rs`
-- `attributes.rs`: `AtomicAggregate` variant exists in `PathAttribute` enum; not encoded in Adj-RIB-Out yet
-- `attributes.rs`: `Aggregator` is parsed but not re-encoded on UPDATE output
-- No type codes for Extended Communities (16) or Large Communities (32) in `attr_type` module
-- No AS4_PATH (type=17) or AS4_AGGREGATOR (type=18) decoding
-- No MRAI (MinRouteAdvertisementInterval) logic in Adj-RIB-Out flush
+**v1.1 decision that gates v2.0:** GR capability (code 64) was deliberately NOT advertised in v1.1 because full EoR detection and the stale-route state machine were not implemented. This was the correct call. v2.0 now builds exactly those missing pieces.
 
 ---
 
 ## Feature Landscape
 
-### Table Stakes (Interop-Breaking if Missing)
+### Table Stakes (Required for Correct GR + Auth Behavior)
 
-Features that production BGP peers (FRR, BIRD) expect. Missing these causes session failure, route divergence, or silent attribute loss observable in Containerlab tests.
+Features that production peers expect when GR capability is advertised. Missing these after advertising the GR capability causes 120s+ stale route retention, blackholes, or peer NOTIFICATION errors.
 
 | Feature | Why Expected | Complexity | Notes |
 |---------|--------------|------------|-------|
-| **Route Refresh message handler (RFC 2918)** | FRR sends ROUTE-REFRESH after `clear bgp soft in`; if the message is read from the TCP stream but ignored, the peer's RIB diverges silently. FRR and BIRD both send it by default after inbound policy changes | MEDIUM | Capability already negotiated. Gap: parse BGP message type=5 (ROUTE-REFRESH), extract AFI/SAFI, respond by re-advertising the full Adj-RIB-Out for that peer. BoRR/EoRR markers (RFC 7313) are additive. |
-| **ATOMIC_AGGREGATE encode on re-advertisement** | Well-known discretionary (RFC 4271 §5.1.6); any speaker advertising an aggregate route may set it. A receiver MUST propagate it. Dropping it is an RFC violation FRR will notice on route inspection | LOW | `PathAttribute::AtomicAggregate` variant already exists. Gap: Adj-RIB-Out UPDATE encoder must emit it as a zero-length attribute (flags=0x40, type=6, length=0). |
-| **AGGREGATOR full encode on re-advertisement** | Optional transitive (RFC 4271 §5.1.7); peers that aggregate routes include it. A router that receives it must pass it through on UPDATE output | LOW | Parsing is complete. Gap: Adj-RIB-Out encoder must emit `Aggregator { asn, addr }` as 6 bytes (2-byte ASN + 4-byte addr when peer is 2-byte; 4-byte ASN + 4-byte addr when both peers support 4-byte ASN per RFC 6793). |
-| **Extended Communities parse and pass-through (RFC 4360 type=16)** | Ubiquitous in production: used for route policy tagging, traffic engineering, VPN signaling. FRR and BIRD set ext-comms on many routes by default. A peer that drops them corrupts route policy in any multi-router topology | MEDIUM | Type code 16, optional transitive, 8-byte value per community. Minimum viable: store as `Unknown` attr (the `Unknown { flags, type_code, value }` path already handles this if the flag bits are correct). Full support: define `ExtendedCommunity(Vec<[u8;8]>)` variant, expose to route maps. |
-| **Large Communities parse and pass-through (RFC 8092 type=32)** | Standard for any ISP with 32-bit ASNs (which is all modern ISPs). FRR includes large communities in UPDATE messages when configured. Dropping them corrupts route policy silently | MEDIUM | Type code 32, optional transitive, 12 bytes per community (3 x u32: Global Admin + Local Data 1 + Local Data 2). Minimum viable: `Unknown` path handles passthrough if flag bits match. Full support: define `LargeCommunity(Vec<(u32, u32, u32)>)` variant. |
-| **AS4_PATH and AS4_AGGREGATOR decode (RFC 6793 types=17,18)** | When this router peers with a legacy 2-byte-only BGP speaker in the path, that speaker maps 4-byte ASNs to AS_TRANS (23456) in AS_PATH and carries the real path in AS4_PATH. Without decoding AS4_PATH, the router constructs a corrupt AS path with AS_TRANS entries that break loop detection and path selection | MEDIUM | Two new optional-transitive attributes. AS4_PATH (type=17) has same encoding as AS_PATH but 4-byte ASNs. AS4_AGGREGATOR (type=18) has same encoding as AGGREGATOR but 4-byte ASN. After parsing both, reconstruct the canonical AS_PATH per RFC 6793 §4.2.3. Note: NEW-to-NEW sessions (both peers have 4-byte ASN capability) never send these — this is only for backward compat. |
-| **Configurable MRAI (MinRouteAdvertisementInterval)** | RFC 4271 §9.2.1.1 mandates MRAI. Default: 30s for eBGP, 5s for iBGP. Without it, topology changes cause rapid-fire UPDATE bursts that stress peer CPU and violate the RFC | LOW | Per-peer configurable `mrai_seconds` field in `PeerConfig`. Logic: in Adj-RIB-Out, track last-sent timestamp per peer; batch pending changes and flush when MRAI expires. Simple timer approach is sufficient for v1.1. |
+| **GR capability advertisement and negotiation (code 64)** | RFC 4724 §3: GR capability is the signal that triggers helper behavior in the peer. Without advertising it, peers do not enter helper mode when we restart — so there is no GR at all | LOW | Extend `capabilities.rs` Capability enum with `GracefulRestart { restart_time: u16, flags: u8, afi_list: Vec<(u16, u8, u8)> }`. Format: 4-bit flags (Restart State R bit), 12-bit restart time, then zero or more (AFI=2B, SAFI=1B, AF-flags=1B) tuples. For IPv4 unicast: include (AFI=1, SAFI=1, F-bit=0 or 1). Code = 64. |
+| **Helper role: mark routes stale on TCP drop** | RFC 4724 §4.2: when the peer's TCP session drops (not a NOTIFICATION — only TCP failure), the helper MUST retain routes and mark them stale rather than immediately withdrawing them from Loc-RIB/FIB | MEDIUM | Add `stale: bool` flag to route entries in Adj-RIB-In. On `SessionDownReason::TcpConnectionFailed` (already tracked in FSM), if the peer advertised GR capability, mark all their routes stale instead of deleting. Do NOT enter helper mode on NOTIFICATION — stale routes must be cleared immediately if the peer sent a clean NOTIFICATION. |
+| **Helper role: stalepath timer** | RFC 4724 §4.2: stale routes MUST be deleted if the session is not re-established within the advertised Restart Time. FRR default stalepath-time = 360s. Without this, stale routes persist indefinitely after a peer that never comes back | MEDIUM | Per-peer timer. Start when marking routes stale. Duration = MIN(peer's advertised restart_time, local stalepath-time config). On expiry, delete all stale routes and trigger RIB re-convergence. Configurable via `PeerConfig.stalepath_time`. |
+| **Helper role: EoR detection — replace stale on EoR** | RFC 4724 §4.2: once the restarting peer sends EoR (empty UPDATE for IPv4 unicast), immediately delete any remaining stale routes. Until then, new updates from the peer replace individual stale routes | MEDIUM | EoR for IPv4 unicast = UPDATE message with zero withdrawn-routes length AND zero NLRI length (minimum UPDATE). Already sending this; now must DETECT it on receive. In `parse_update()`, detect the EoR pattern and emit `ParsedUpdate::EndOfRib { afi: 1, safi: 1 }`. Route the EoR event to the RIB manager to flush remaining stale routes for that peer. |
+| **Restarting speaker role: set Restart State (R) bit** | RFC 4724 §4.1: when we restart and re-open the session, we MUST set the R bit in the GR capability in our OPEN message. This tells peers we just restarted and they should retain our routes | LOW | Add `restarting: bool` state to session startup. When set, include R bit (0x8000 in the capability flags field) in the GR capability of the OPEN message. Cleared after route selection is complete. |
+| **Restarting speaker role: defer route selection** | RFC 4724 §4.1: after restart, we MUST defer running the decision process until we receive EoR from all peers (that advertised GR capability) OR the Selection_Deferral_Timer expires. Without deferral, we may select suboptimal routes based on a partially-received RIB | HIGH | `Selection_Deferral_Timer` is configurable; RFC suggests a value large enough for all peers to complete sending. Track per-peer EoR receipt. Only run decision process once all non-restarting peers have sent EoR or the timer fires. This touches the decision process and RIB manager coordination. |
+| **F-bit (Forwarding State) in GR capability** | RFC 4724 §3: the F bit in the per-AFI flags tells the helper whether our forwarding plane (FIB/dataplane) survived the restart. If F=0, the helper must immediately delete stale routes for that AFI instead of retaining them | LOW | Initially: always set F=0 (no forwarding state preserved). This is the safe/conservative choice — peers will not retain our routes if we set F=0, but it is always RFC-correct. A future enhancement can set F=1 when the FIB is preserved across a graceful daemon reload. |
+| **TCP-MD5 signature option (RFC 2385)** | Production BGP deployments universally use MD5 authentication. FRR and BIRD require it for any real-ISP peering scenario. Without it, anyone on the same L2 segment can inject BGP packets | MEDIUM | Linux kernel: `setsockopt(fd, IPPROTO_TCP, TCP_MD5SIG_EXT, &tcp_md5sig, sizeof(...))`. Must be called before `connect()` on outgoing sockets AND before `accept()` on listening sockets (set on the listener socket with the peer address pre-configured). Key in `PeerConfig.md5_password: Option<String>`. Requires `libc` crate bindings — no nix crate support as of 2025; use raw `unsafe libc::setsockopt`. Kernel must have `CONFIG_TCP_MD5SIG=y` (default on most distros). |
 
-### Differentiators (Valuable, Not Interop-Blockers)
+### Differentiators (Operationally Valuable, Not Strictly Required)
 
-Features that improve operational quality. Not required by peers but meaningful for using this router in a real ISP topology scenario.
+Features that improve correctness in edge cases or support more realistic ISP topologies. Not required by the RFCs for a minimally compliant implementation, but needed for real-world interoperability.
 
 | Feature | Value Proposition | Complexity | Notes |
 |---------|-------------------|------------|-------|
-| **Enhanced Route Refresh — BoRR/EoRR (RFC 7313)** | Allows receiver to know when a full route refresh cycle is complete; prevents transient RIB inconsistency where partial refresh looks like route withdrawal. FRR sends BoRR/EoRR when available | LOW | Build on top of Route Refresh handler. BoRR = ROUTE-REFRESH with subtype=1 (Beginning-of-Route-Refresh); EoRR = subtype=2 (End-of-Route-Refresh). Receive: update session state to know a refresh is in-flight. Send: wrap the Adj-RIB-Out re-advertisement with BoRR/EoRR bookends. |
-| **Route Refresh — send side (soft-reconfig trigger)** | After a local inbound policy change, send ROUTE-REFRESH to the peer to get a fresh copy of their routes, re-run policy, without tearing down the session | LOW | Depends on Route Refresh handler being implemented first. Config/gRPC trigger: `soft_reconfigure_in(peer)`. Construct ROUTE-REFRESH message (type=5, AFI=1, SAFI=1) and send via peer cmd channel. |
-| **Configurable per-peer connect-retry interval** | Production deployments tune this for fast reconnection vs avoiding oscillation in unstable links. Currently the retry interval appears hardcoded | LOW | Add `connect_retry_seconds` to `PeerConfig`. Wire into the connect retry loop in `session.rs`. |
-| **Negotiated hold time surfaced in operational state** | Operational visibility: operators need to know the negotiated (not configured) hold time to debug keepalive issues. Currently `negotiated_hold_time` is computed in the FSM but may not surface via gRPC | LOW | Record negotiated hold time in session state struct. Expose via `GetOperationalState` gRPC response. |
-| **MED deterministic tie-breaking / always-compare-med** | By default RFC 4271 only compares MED between routes from the same AS. In some topologies (multi-homed customers) you want to compare MED across different ASes. Without deterministic MED comparison, route reflectors can cause oscillation | MEDIUM | Add `always_compare_med: bool` to `RouterConfig`. In decision step 4, if flag is set, compare MED regardless of advertising AS. Also ensure deterministic tie-breaking by stable-sorting on router ID last. |
-| **Extended Communities in route maps (match/set)** | After parse-through works, enable policy to match on ext-comm type/sub-type and set ext-comm values. Used for traffic engineering (local-preference derivation) and VPN signaling | MEDIUM | Extends the policy engine. New `MatchClause::ExtendedCommunity { type_byte, sub_type, value }` and `SetAction::ExtendedCommunityAdd { ... }`. Depends on Extended Communities being parsed as a typed variant rather than opaque bytes. |
-| **Large Communities in route maps (match/set)** | Same value proposition as Standard Communities but for 4-byte ASN networks. Required to match/filter ISP route policy using large communities | MEDIUM | New `MatchClause::LargeCommunity { global_admin, local_data_1, local_data_2 }` and corresponding `SetAction`. Depends on Large Communities parsed as typed variant. |
+| **Configurable stalepath-time** | FRR exposes `neighbor X graceful-restart-helper stalepath-time N`. Being able to tune this without recompiling matters in a Containerlab ISP topology where convergence time is observable and tunable | LOW | `PeerConfig.stalepath_time_secs: Option<u64>`. Default: 360 (FRR default). Min: peer's advertised restart_time. Validated at startup. |
+| **Configurable Selection_Deferral_Timer** | RFC 4724 §4.1 mandates this is configurable. In a lab with many simulated peers, the time to receive all EoRs varies; too short causes premature selection; too long delays convergence after restart | LOW | `RouterConfig.selection_deferral_time_secs: Option<u64>`. Default: 120. |
+| **TCP-AO (RFC 5925)** | Stronger than TCP-MD5: algorithm agility (HMAC-SHA1, AES-CMAC), replay protection via 64-bit SNE, key rotation without session teardown. Linux 6.7+ supports it via `TCP_AO_ADD_KEY` / `TCP_AO_INFO` / `TCP_AO_DEL_KEY` socket options | HIGH | Separate MKT (Master Key Tuple) config in `PeerConfig`. More complex API than TCP-MD5: must manage KeyID / RNextKeyID for key rotation. AES-CMAC and HMAC-SHA1 algorithm selection. Use `libc` crate with unsafe setsockopt for `TCP_AO_ADD_KEY` (option value defined in `linux/tcp.h`). Requires kernel >= 6.7 (Ubuntu 24.04 and later ship 6.8+). |
+| **GR operational state exposure via gRPC** | Operators need visibility into GR state: is a peer currently in restart, how many stale routes are retained, what timer value was negotiated | LOW | Extend `GetOperationalState` response with per-peer GR fields: `gr_capable`, `restarting`, `stale_route_count`, `restart_time_negotiated`, `stalepath_timer_remaining`. |
+| **EoR send to peer after re-establishing** | RFC 4724 §4.1: the restarting speaker MUST send EoR after completing its initial UPDATE batch. Already done for normal session establishment (v1.1), but must be done explicitly after a GR-triggered re-establishment to signal end of recovery to the helper | LOW | Already implemented for normal EoR. The v2.0 task is confirming it is also sent when the session comes up post-GR, and that the helper correctly transitions out of stale-retention mode upon receiving it. |
 
-### Anti-Features (Do Not Build in v1.1)
-
-Features that seem valuable but create more problems than they solve, or are explicitly out of scope per PROJECT.md.
+### Anti-Features (Do Not Build in v2.0)
 
 | Feature | Why Requested | Why Problematic | Alternative |
 |---------|---------------|-----------------|-------------|
-| **BGP Route Dampening (RFC 2439)** | Reduces update noise from flapping prefixes; appears in all textbooks | RIPE-580 explicitly recommends against it. Default parameters over-suppress legitimate routes due to "path hunting" amplification. Modern routers have CPU headroom. The operator community has largely abandoned it for public internet use | Tune MRAI to batch updates; if oscillation is severe, investigate root cause (unstable link) rather than masking it with dampening |
-| **BGP Graceful Restart full state machine (RFC 4724)** | Preserves forwarding during control-plane restart; widely implemented | PROJECT.md explicitly defers to v2. Without BFD, GR extends outages rather than reducing them: the restarting-speaker timer (typically 120s default in Cisco/FRR) keeps stale routes active while the peer is actually down, causing blackholes. Ivan Pepelnjak (ipSpace.net, 2024) documents a real production case where GR added 2 minutes to failover time | Advertise the GR capability stub in OPEN (capability code=64 with Restart Flag=0) so peers see we "support" it, but do not implement the full state machine. Full implementation in v2 alongside BFD. |
-| **Long-Lived Graceful Restart (RFC 9494)** | Retains stale routes even longer than standard GR for maintenance windows | More aggressive than standard GR; all the same problems but with longer stale-route retention periods. Only useful if full GR state machine is correctly implemented and BFD is available | Defer to v2 along with full GR |
-| **BGP Add-Path receive-only (RFC 7911 partial)** | Might seem simpler to implement receive without send | Path IDs in NLRI change the wire format of every prefix in an UPDATE. A receive-only implementation must still handle path IDs during parsing, adding code complexity with no local operational benefit unless the router also sends multiple paths. Partial implementations create subtle bugs when the peer's behavior is asymmetric | Implement both directions together in v1.2 or defer entirely. The use case (RR multipath path diversity) is not required for basic ISP topology testing. |
-| **BFD (Bidirectional Forwarding Detection, RFC 5880)** | Sub-second failure detection; complement to BGP timers | BFD is a separate protocol requiring raw IP socket access for control packet exchange; implementing it correctly is a dedicated milestone, not an add-on to BGP. Without BFD, BGP can still detect failures via hold timer (3 x keepalive = 3 x 30s = 90s default, tunable to 10s or less) | Tune hold time and keepalive timers for acceptable convergence; document BFD as v2 milestone |
-| **Route Dampening (RFC 2439)** | Duplicate of above; worth extra emphasis | See above. RIPE-580, multiple operational guidelines, and the BGP research community consistently recommend against enabling this feature on production networks | Do not implement |
+| **Long-Lived Graceful Restart (RFC 9494, LLGR)** | Retains stale routes for maintenance windows beyond the standard restart timer | GR must be fully working first. LLGR adds per-community stale marking (`LLGR_STALE` community 0xFFFF0006), a separate per-AFI timer, and interactions with NO_EXPORT and NO_ADVERTISE. Adding LLGR on top of incomplete GR = two bugs instead of one | Ship standard GR correctly; LLGR is v2.1 or later |
+| **Forwarding state preservation (F=1 in GR capability)** | Setting F=1 tells peers our FIB survived the restart, so they retain our routes during restarts. This is the "real" GR value proposition for NSF (Non-Stop Forwarding) | Requires the FIB (netlink routes) to actually survive the daemon restart. OpenRouter restarts its entire process — there is no ISSU/NSF infrastructure to preserve netlink state across a process restart. Setting F=1 when the FIB is actually lost causes blackholes: peers retain our stale routes pointing to us, but we are no longer forwarding | Always set F=0 initially. Document F=1 as a future enhancement contingent on daemon-reload without FIB teardown. |
+| **Planned shutdown notification before GR** | Some implementations send a special NOTIFICATION with Cease / BGP Restart before restarting, signaling a "planned" restart | RFC 4724 does not define this mechanism. The Graceful Notification / Administrative Reset subcode (RFC 8538) covers it but is a separate RFC. Implementing this as part of v2.0 is scope creep | GR handles unplanned (TCP drop) restarts correctly. Planned shutdowns that send NOTIFICATION are treated as normal session teardown (stale routes cleared, not retained) — which is the correct RFC behavior |
+| **Per-AFI/SAFI GR for IPv6 / MP-BGP** | Multi-protocol GR would cover IPv6 unicast AFI | IPv6 / MP-BGP is explicitly deferred to v2.1. GR capability format supports per-AFI tuples; when MP-BGP lands, adding IPv6 to the GR capability tuple list is straightforward | Implement GR for IPv4 unicast only (AFI=1, SAFI=1). Structure the code to accept additional AFIs without refactoring. |
+| **BFD integration with GR** | BFD is the correct companion to GR: BFD fast-detects link failures so helpers can distinguish "peer restarted" from "link failed and peer is not coming back". Without BFD, GR helpers hold stale routes for the full stalepath-time even during link failures | BFD is a separate protocol (RFC 5880) with its own state machine, raw IP socket handling, and packet exchange timing. It is explicitly deferred to v2.2 in PROJECT.md | Acknowledge the BFD gap in documentation. Recommend conservative stalepath-time (60-120s) rather than default 360s in lab configs. Note that GR without BFD works correctly for control-plane-only restarts but extends outage time on link failures. |
+| **Multiple MD5 keys / key rotation for TCP-MD5** | Key rotation without session reset would be operationally useful | TCP-MD5 (RFC 2385) has no key rotation mechanism. A key change requires session teardown and re-establishment. This is an inherent RFC limitation, not an implementation gap | Use TCP-AO (RFC 5925) if key rotation is required. TCP-AO's MKT system supports rotation via RNextKeyID coordination without packet loss. |
 
 ---
 
 ## Feature Dependencies
 
 ```
-[Route Refresh handler (RFC 2918, message type=5)]
-    └──enables──> [Enhanced Route Refresh BoRR/EoRR (RFC 7313)]
-    └──enables──> [Route Refresh send side (soft-reconfig trigger)]
+[GR capability advertisement (code 64)]
+    └──required by──> [Helper role: mark routes stale]
+    └──required by──> [Restarting speaker role: R bit in OPEN]
+    └──depends on──> [Per-session capability tracking] (DONE v1.1)
+    └──depends on──> [Capability encode/decode infrastructure] (DONE v1.1)
 
-[ATOMIC_AGGREGATE encoding]
-    └──no external deps; uses existing PathAttribute enum
+[Helper role: mark routes stale on TCP drop]
+    └──required by──> [Helper role: stalepath timer]
+    └──required by──> [Helper role: EoR detection — flush stale routes]
+    └──depends on──> [SessionDownReason::TcpConnectionFailed tracking] (DONE in FSM v1.0)
+    └──depends on──> [Adj-RIB-In route entries] (DONE v1.0)
 
-[AGGREGATOR encoding]
-    └──depends on──> [4-byte ASN capability negotiation] (DONE: determines 2-byte vs 4-byte ASN encoding in wire format)
+[Helper role: stalepath timer]
+    └──depends on──> [Helper role: mark routes stale]
+    └──fires──> [Delete all stale routes + RIB re-convergence]
 
-[Extended Communities parse (RFC 4360)]
-    └──enables──> [Extended Communities in route maps]
-    └──enables──> [Route Target / MPLS VPN signaling (v2+)]
+[Helper role: EoR detection]
+    └──depends on──> [parse_update() UPDATE parsing] (DONE v1.0)
+    └──depends on──> [Helper role: mark routes stale]
+    └──fires──> [Delete remaining stale routes for peer]
 
-[Large Communities parse (RFC 8092)]
-    └──depends on──> [4-byte ASN support] (DONE: large comms designed for 32-bit ASN era)
-    └──enables──> [Large Communities in route maps]
+[Restarting speaker role: defer route selection]
+    └──depends on──> [GR capability advertisement]
+    └──depends on──> [Helper role: EoR detection] (same EoR logic, used as completion signal)
+    └──depends on──> [Selection_Deferral_Timer config]
+    └──touches──> [Decision process (select.rs)] — must be gated until deferral completes
+    └──touches──> [RIB manager (rib/manager.rs)] — must hold off advertising during deferral
 
-[AS4_PATH / AS4_AGGREGATOR decode (RFC 6793)]
-    └──depends on──> [4-byte ASN capability negotiation] (DONE)
-    └──depends on──> [AS_PATH parsing] (DONE)
-    └──merges into──> [canonical AS_PATH reconstruction]
+[TCP-MD5 (RFC 2385)]
+    └──independent of GR
+    └──depends on──> [TcpStream setup in session.rs] — setsockopt must be called before connect/accept
+    └──depends on──> [PeerConfig.md5_password config field]
+    └──uses──> [libc crate unsafe setsockopt bindings]
 
-[Configurable MRAI]
-    └──independent; modifies Adj-RIB-Out flush timing
+[TCP-AO (RFC 5925)]
+    └──independent of GR
+    └──independent of TCP-MD5 (different socket option, cannot mix on same socket)
+    └──depends on──> [TcpStream setup in session.rs]
+    └──depends on──> [PeerConfig.tcp_ao config fields] — KeyID, master key, algorithm
+    └──requires──> [Linux kernel >= 6.7] — TCP_AO_ADD_KEY available since kernel 6.7
+    └──uses──> [libc crate unsafe setsockopt bindings]
 
-[BGP Graceful Restart full SM]
-    └──depends on──> [GR capability negotiation stub] (v1.1)
-    └──depends on──> [BFD] (v2) for correct behavior
-    └──DEFER to v2
-
-[BGP Add-Path (RFC 7911)]
-    └──depends on──> [Add-Path capability negotiation]
-    └──depends on──> [Route Reflector] (DONE)
-    └──requires──> [multiple paths per prefix in Loc-RIB]
-    └──DEFER to v1.2+
+[GR operational state in gRPC]
+    └──depends on──> [Helper role: mark routes stale] (for stale_route_count)
+    └──depends on──> [GR capability advertisement] (for gr_capable, restart_time_negotiated)
+    └──depends on──> [GetOperationalState gRPC method] (DONE v1.1)
 ```
 
 ### Dependency Notes
 
-- **Route Refresh requires no new capability negotiation.** The ROUTE-REFRESH capability (code=2) is already advertised and parsed. The only gap is a message handler for BGP message type=5 and the logic to trigger an Adj-RIB-Out re-send.
-- **Extended and Large Communities passthrough works today.** The `Unknown { flags, type_code, value }` variant in `PathAttribute` will carry them through if the attribute flags are `optional | transitive`. However, route maps cannot match or set them until typed variants are defined.
-- **AS4_PATH/AS4_AGGREGATOR are backward-compat only.** When both peers support 4-byte ASN (the FRR/BIRD common case), these attributes are never sent. They are only needed if this router peers with legacy 2-byte-only speakers or with speakers that act as translators in the AS path.
-- **MRAI does not block any other feature.** It is an independent optimization on the Adj-RIB-Out flush cycle.
-- **Graceful Restart capability stub is non-invasive.** Advertising GR capability code=64 with Restart Flag=0 tells peers we can participate; it does not enable the state machine. This prevents peers from treating us as non-GR-aware while deferring implementation complexity.
+- **EoR detection reuses existing parse_update() code.** The empty UPDATE format that signals EoR for IPv4 unicast (zero withdrawn routes, zero NLRI) already passes through `parse_update()`. The change is to emit a typed `EndOfRib` event rather than treating it as an empty update.
+
+- **Stale route marking is an Adj-RIB-In concern.** The decision process and Adj-RIB-Out are unaffected by staleness until the decision process runs. Stale routes participate in path selection normally until EoR is received or the stalepath timer fires — at that point they are deleted and the decision process runs to re-converge.
+
+- **TCP-MD5 and TCP-AO are mutually exclusive on a single socket.** Linux does not permit both on the same TCP connection. The config must enforce at most one per peer. On a listening socket, all accepted connections for a given peer address share the same auth config.
+
+- **Selection deferral only applies to the restarting speaker.** The helper role does not defer route selection — it retains stale routes and updates them as new UPDATEs arrive, then removes remaining stale routes on EoR. Route selection runs normally throughout the helper's retention period.
+
+- **The existing `SessionDownReason` enum in `fsm.rs` already distinguishes TCP failure from NOTIFICATION.** `TcpConnectionFailed` is the trigger for GR helper behavior. `NotificationReceived` is NOT a GR trigger — the RFC explicitly requires clearing stale routes when a NOTIFICATION is received.
 
 ---
 
 ## MVP Definition
 
-### v1.1 Launch With (Production Interop Focus)
+### v2.0 Launch With
 
-Features required to achieve "correct route exchange with FRR/BIRD in a multi-router Containerlab ISP topology" — the stated v1.1 goal.
+Minimum set to have a correct GR + TCP auth implementation that passes Containerlab integration tests with FRR and BIRD.
 
-- [ ] **Route Refresh message handler** — FRR sends ROUTE-REFRESH after policy changes; ignoring it causes observable route divergence in the integration lab
-- [ ] **ATOMIC_AGGREGATE encode on re-advertisement** — RFC 4271 §9.1.4 requires propagation; FRR will flag missing attributes during route inspection
-- [ ] **AGGREGATOR encode on re-advertisement** — currently parsed but silently dropped on output; causes attribute loss on aggregate routes
-- [ ] **Extended Communities parse and pass-through** — FRR/BIRD include ext-comms on many routes; dropping them corrupts policy in multi-router topologies
-- [ ] **Large Communities parse and pass-through** — standard in modern ISP route policy; FRR sends them by default when configured
-- [ ] **AS4_PATH / AS4_AGGREGATOR decode** — required for interop with any 2-byte-only speaker in the peering chain (including old hardware in a real ISP lab)
-- [ ] **Configurable MRAI** — RFC 4271 §9.2.1.1 compliance; prevents update storms in topology change scenarios
+- [ ] **GR capability advertisement (code 64) — send F=0, include AFI=1/SAFI=1 tuple** — without advertising this, no peer enters helper mode
+- [ ] **GR capability parsing — detect peer's GR capability in their OPEN** — determines whether to enter helper mode when their session drops
+- [ ] **Helper role: stale route marking on TCP drop** — core helper behavior; routes marked `stale=true` in Adj-RIB-In instead of deleted
+- [ ] **Helper role: stalepath timer** — upper bound on stale retention; default 360s, configurable
+- [ ] **Helper role: EoR detection and stale route flush** — receive empty UPDATE, flush remaining stale routes for that peer
+- [ ] **Restarting speaker role: R bit in OPEN after restart** — signals to helpers that we just restarted
+- [ ] **Restarting speaker role: Selection_Deferral_Timer** — defer decision process until EoR from all GR-capable peers or timer fires
+- [ ] **TCP-MD5 (RFC 2385)** — `PeerConfig.md5_password` field + `setsockopt(TCP_MD5SIG_EXT)` in session setup
 
-### Add After Validation (v1.x)
+### Add After Validation (v2.0 stretch / v2.1)
 
-- [ ] **Enhanced Route Refresh BoRR/EoRR (RFC 7313)** — additive to Route Refresh handler; improves soft-reconfig correctness
-- [ ] **Route Refresh send side** — enables `soft_reconfigure_in` gRPC trigger without session tear-down
-- [ ] **Extended Communities in route maps** — after parse-through is working and tested
-- [ ] **Large Communities in route maps** — after parse-through is working and tested
-- [ ] **MED deterministic tie-breaking / always-compare-med** — improves stability in RR topologies; add `always_compare_med` config flag
-- [ ] **Graceful Restart capability stub** — advertise GR capability (code=64, Restart Flag=0) so peers see GR awareness without full state machine
+- [ ] **TCP-AO (RFC 5925)** — stronger crypto, key rotation; depends on Linux >= 6.7; more API complexity than TCP-MD5
+- [ ] **GR operational state in gRPC** — stale route counts, timer state, gr_capable flag per peer
+- [ ] **Configurable stalepath-time and selection-deferral-time in PeerConfig/RouterConfig** — enables lab tuning
 
-### Future Consideration (v2+)
+### Future Consideration (v2.1+)
 
-- [ ] **BGP Graceful Restart full state machine** — explicitly deferred in PROJECT.md; requires BFD for correct behavior in link-failure scenarios
-- [ ] **BGP Add-Path** — high complexity; only needed for RR multipath path diversity optimization
-- [ ] **BFD integration** — separate protocol; prerequisite for correct GR behavior
-- [ ] **Long-Lived Graceful Restart** — depends on full GR
-- [ ] **IPv6 / MP-BGP** — explicitly deferred in PROJECT.md
-- [ ] **RPKI / ROA validation** — explicitly deferred in PROJECT.md (noted as "BMP/RPKI — advanced BGP features for later")
+- [ ] **Long-Lived Graceful Restart (RFC 9494)** — depends on full GR being solid first
+- [ ] **BFD integration with GR** — PROJECT.md defers to v2.2; critical for GR correctness on link failures
+- [ ] **Forwarding state preservation (F=1 GR flag)** — requires daemon-reload without FIB teardown; separate infrastructure project
+- [ ] **Per-AFI GR for IPv6/MP-BGP** — v2.1 when MP-BGP lands
 
 ---
 
 ## Feature Prioritization Matrix
 
-| Feature | Interop Value | Implementation Cost | v1.1 Priority |
-|---------|--------------|---------------------|---------------|
-| Route Refresh message handler | HIGH (FRR sends this) | MEDIUM | P1 |
-| ATOMIC_AGGREGATE encode | HIGH (RFC mandatory) | LOW | P1 |
-| AGGREGATOR encode | HIGH (RFC correctness) | LOW | P1 |
-| Extended Communities pass-through | HIGH (ubiquitous in production) | LOW | P1 |
-| Large Communities pass-through | HIGH (modern ISP standard) | LOW-MEDIUM | P1 |
-| AS4_PATH / AS4_AGGREGATOR decode | MEDIUM (2-byte peers present in real ISP labs) | MEDIUM | P1 |
-| Configurable MRAI | MEDIUM (RFC required; prevents update storms) | LOW | P1 |
-| Enhanced Route Refresh BoRR/EoRR | LOW (additive to Route Refresh) | LOW | P2 |
-| Route Refresh send side | LOW (operational quality-of-life) | LOW | P2 |
-| Extended Communities in route maps | MEDIUM | MEDIUM | P2 |
-| Large Communities in route maps | MEDIUM | MEDIUM | P2 |
-| MED always-compare-med | LOW-MEDIUM | LOW | P2 |
-| GR capability stub | LOW | LOW | P2 |
-| BGP Graceful Restart full SM | LOW (harmful without BFD) | HIGH | P3 (v2+) |
-| BGP Add-Path | LOW (only for RR multipath) | HIGH | P3 (v2+) |
-| Route Dampening | Negative (actively discouraged) | MEDIUM | Anti-feature |
+| Feature | Protocol Value | Implementation Cost | v2.0 Priority |
+|---------|---------------|---------------------|---------------|
+| GR capability advertisement + parsing | HIGH (prerequisite for all GR) | LOW | P1 |
+| Helper: stale route marking | HIGH (core RFC 4724 §4.2) | MEDIUM | P1 |
+| Helper: stalepath timer | HIGH (bounds stale retention) | MEDIUM | P1 |
+| Helper: EoR detection | HIGH (defines end of stale period) | MEDIUM | P1 |
+| Restarting: R bit in OPEN | HIGH (peer helper activation) | LOW | P1 |
+| Restarting: Selection_Deferral_Timer | HIGH (prevents premature convergence) | HIGH | P1 |
+| TCP-MD5 (RFC 2385) | HIGH (production ISP requirement) | MEDIUM | P1 |
+| Configurable stalepath-time | MEDIUM (tuning) | LOW | P2 |
+| TCP-AO (RFC 5925) | MEDIUM (stronger crypto, newer) | HIGH | P2 |
+| GR state in gRPC | LOW (visibility only) | LOW | P2 |
+| LLGR (RFC 9494) | LOW (GR extension) | HIGH | P3 |
+| BFD integration | HIGH for GR correctness | HIGH (separate protocol) | P3 (v2.2) |
 
-**Priority key:**
-- P1: Required for v1.1 — interop correctness or RFC compliance
-- P2: v1.1 stretch goals or v1.2
-- P3: v2+ consideration
+---
+
+## Graceful Restart Behavioral Reference
+
+### Timer Summary
+
+| Timer | Owner | Default | Purpose |
+|-------|-------|---------|---------|
+| restart_time (in GR capability) | Restarting speaker advertises it | Recommend <= HOLDTIME | Tells helpers how long to retain stale routes |
+| stalepath-time | Helper configures it | 360s (FRR default) | Upper bound on stale retention regardless of restart_time |
+| Selection_Deferral_Timer | Restarting speaker | 120s (suggested) | Max time to wait for EoRs before running decision process |
+
+The effective stale retention duration is `MIN(peer's advertised restart_time, local stalepath-time)`.
+
+### EoR Detection (IPv4 Unicast)
+
+An UPDATE message is an EoR marker for IPv4 unicast when:
+- Withdrawn Routes Length = 0 (2 bytes of zeros)
+- Total Path Attribute Length = 0 (2 bytes of zeros)
+- No NLRI bytes follow
+
+This is the minimum-length UPDATE (23 bytes total: 19-byte header + 4 bytes of length fields). Any UPDATE with more content is NOT an EoR.
+
+### Correct Helper State Machine
+
+```
+[Peer TCP drops, peer had GR capability]
+    --> Mark all peer routes stale in Adj-RIB-In
+    --> Start stalepath timer
+    --> Retain stale routes in Loc-RIB and FIB
+    --> Wait for peer to reconnect
+
+[Peer reconnects, sends new OPEN with GR capability]
+    --> Accept session
+    --> New UPDATEs replace stale routes one-by-one
+
+[EoR received from peer]
+    --> Delete all REMAINING stale routes for that peer
+    --> Run decision process
+    --> Cancel stalepath timer
+
+[Stalepath timer fires before EoR]
+    --> Delete all stale routes
+    --> Run decision process
+
+[Peer reconnects but sends OPEN WITHOUT GR capability]
+    --> Immediately delete all stale routes
+    --> Run decision process
+```
+
+### TCP-MD5 API (Linux)
+
+```c
+struct tcp_md5sig {
+    struct sockaddr_storage tcpm_addr;  // peer address
+    u8  tcpm_flags;                     // TCP_MD5SIG_FLAG_PREFIX for prefix matching
+    u8  tcpm_prefixlen;                 // for prefix match (TCP_MD5SIG_EXT only)
+    u16 tcpm_keylen;                    // key length (max TCP_MD5SIG_MAXKEYLEN = 80)
+    u32 __tcpm_pad;
+    u8  tcpm_key[TCP_MD5SIG_MAXKEYLEN]; // key bytes
+};
+setsockopt(fd, IPPROTO_TCP, TCP_MD5SIG_EXT, &sig, sizeof(sig));
+```
+
+Must be called: before `connect()` for outgoing sessions; before first `accept()` for incoming sessions (set on the listener socket with the peer address). Requires `CONFIG_TCP_MD5SIG=y` in kernel config (default on Ubuntu/Debian/Fedora).
+
+### TCP-AO Key API (Linux >= 6.7)
+
+Three setsockopt operations:
+- `TCP_AO_ADD_KEY` — add a Master Key Tuple (algorithm, key bytes, SendID, RecvID)
+- `TCP_AO_DEL_KEY` — remove a key (cannot remove the last key from an active TCP-AO connection)
+- `TCP_AO_INFO` — rotate current key (update RNextKeyID to signal preferred receive key)
+- `TCP_AO_GET_KEYS` — enumerate keys on a socket
+
+Key algorithms: HMAC-SHA1 (mandatory), AES-CMAC-128 (optional per RFC 5926). Linux defaults: HMAC-SHA1.
 
 ---
 
 ## Competitor Feature Analysis
 
-Reference implementations define what "production BGP speaker" looks like. All P1 features are fully implemented in both FRR and BIRD.
-
-| Feature | FRRouting (FRR) | BIRD 2.x | v1.1 Plan |
+| Feature | FRRouting (FRR) | BIRD 2.x | v2.0 Plan |
 |---------|-----------------|----------|-----------|
-| Route Refresh (RFC 2918) | Default on; FRR sends ROUTE-REFRESH after `clear bgp soft in` | Default on | Capability done; handler = P1 |
-| Enhanced Route Refresh (RFC 7313) | Partial (issue #2864 notes gaps); sends BoRR/EoRR when capability is negotiated | Full | P2 after basic Route Refresh |
-| ATOMIC_AGGREGATE | Full (parse + propagate) | Full | Parsing done; encoding = P1 |
-| AGGREGATOR | Full (parse + propagate, 4-byte ASN aware) | Full | Parsing done; encoding = P1 |
-| Extended Communities (RFC 4360) | Full; policy-accessible | Full | Pass-through = P1; route maps = P2 |
-| Large Communities (RFC 8092) | Full; policy-accessible | Full | Pass-through = P1; route maps = P2 |
-| 4-byte ASN (RFC 6793) | Default on; AS4_PATH/AS4_AGGREGATOR generated | Default on | Capability done; AS4_PATH decode = P1 |
-| MRAI | Configurable per-peer (default 30s eBGP, 5s iBGP) | Configurable | P1 |
-| Graceful Restart (RFC 4724) | Supported; sends GR capability in OPEN by default | Supported | Capability stub = P2; full SM = v2 |
-| LLGR (RFC 9494) | Supported | Supported | v2+ |
-| Add-Path (RFC 7911) | Per AFI/SAFI configuration | Supported | v2+ |
-| Route Dampening (RFC 2439) | Supported but discouraged by RIPE-580 | Supported but discouraged | Anti-feature — do not implement |
-| BFD (RFC 5880) | Full integration; recommended to disable GR without BFD | Full integration | v2+ |
+| GR helper role (RFC 4724 §4.2) | Full; stalepath-time configurable (default 360s); EoR detection per AFI/SAFI | Full; configurable restart time | P1 — full implementation |
+| GR restarting speaker role (RFC 4724 §4.1) | Full; Selection_Deferral_Timer configurable | Full | P1 — full implementation |
+| GR + Enhanced Route Refresh coordination | FRR skips BoRR/EoRR send when no GR capability; bug #16126 | Full | Already handled via v1.1 decision to not advertise ERR cap 70 without GR |
+| TCP-MD5 (RFC 2385) | Per-peer password; applied to both listener and outgoing sockets | Per-peer password; applied to listener | P1 — TCP_MD5SIG_EXT setsockopt |
+| TCP-AO (RFC 5925) | Supported since FRR 9.0 (released 2023); HMAC-SHA1 default | Supported in BIRD 2.14+ | P2 — higher API complexity; kernel 6.7+ required |
+| LLGR (RFC 9494) | Supported; enabled with `neighbor X graceful-restart-helper activate llgr` | Supported | Anti-feature for v2.0; v2.1+ |
+| BFD + GR coordination | Full; recommended; `neighbor X bfd` enables sub-second GR trigger | Full | Anti-feature for v2.0; v2.2 |
 
 ---
 
 ## Sources
 
-- [RFC 4271 — BGP-4](https://www.rfc-editor.org/rfc/rfc4271.html) — ATOMIC_AGGREGATE, AGGREGATOR, MRAI requirements
-- [RFC 6793 — BGP Four-Octet AS](https://datatracker.ietf.org/doc/html/rfc6793) — AS4_PATH, AS4_AGGREGATOR, AS_TRANS
-- [RFC 2918 — Route Refresh](https://www.rfc-editor.org/rfc/rfc2918.html)
-- [RFC 7313 — Enhanced Route Refresh](https://www.rfc-editor.org/rfc/rfc7313.html)
-- [RFC 4360 — BGP Extended Communities](https://tools.ietf.org/html/rfc4360)
-- [RFC 8092 — BGP Large Communities](https://www.rfc-editor.org/rfc/rfc8092.html)
-- [RFC 7911 — BGP Add-Path](https://datatracker.ietf.org/doc/html/rfc7911)
-- [RFC 4724 — BGP Graceful Restart](https://www.rfc-editor.org/rfc/rfc4724.html)
-- [RFC 9494 — Long-Lived Graceful Restart](https://www.rfc-editor.org/rfc/rfc9494.html)
-- [RFC 2439 — BGP Route Flap Damping](https://datatracker.ietf.org/doc/html/rfc2439.html)
-- [RIPE-580 — Route Flap Damping Recommendations](https://www.ripe.net/publications/docs/ripe-580/) — discourages dampening for public internet
-- [BGP Graceful Restart Considered Harmful — ipSpace.net (2024)](https://blog.ipspace.net/2024/01/bgp-graceful-restart-harmful/) — operational case against GR without BFD
-- [Large BGP Communities project](http://largebgpcommunities.net/) — adoption and use case documentation
-- [FRR BGP documentation](https://docs.frrouting.org/en/latest/bgp.html) — FRR default capabilities and behavior
-- [FRR issue #2864 — Enhanced Route Refresh partial support](https://github.com/FRRouting/frr/issues/2864)
-- [BGP Best Current Practices — NSRC/PACNOG35 (April 2025)](https://nsrc.org/workshops/2025/nsrc-pacnog35-pcio/networking/bgp-deploy/en/presentations/BGP-BCP.pdf)
+- [RFC 4724 — Graceful Restart Mechanism for BGP](https://www.rfc-editor.org/rfc/rfc4724) — complete behavioral spec; helper and restarting speaker procedures; timer values; EoR detection format
+- [RFC 2385 — Protection of BGP Sessions via TCP MD5 Signature](https://www.rfc-editor.org/rfc/rfc2385) — MD5 signing mechanism; what is signed; key management constraints
+- [RFC 5925 — TCP Authentication Option](https://www.rfc-editor.org/rfc/rfc5925) — MKT framework; SNE replay protection; algorithm agility; migration from TCP-MD5
+- [Linux kernel TCP-AO documentation](https://docs.kernel.org/networking/tcp_ao.html) — setsockopt API (TCP_AO_ADD_KEY, TCP_AO_DEL_KEY, TCP_AO_INFO, TCP_AO_GET_KEYS); race conditions; per-socket limitations
+- [Linux kernel 6.7 changelog — TCP-AO merged](https://kernelnewbies.org/Linux_6.7) — confirms TCP-AO landed in 6.7 (January 2024)
+- [BGP Graceful Restart Considered Harmful — ipSpace.net (2024)](https://blog.ipspace.net/2024/01/bgp-graceful-restart-harmful/) — operational case: GR + BGP-only timer detection causes 5-minute outages; BFD dependency analysis
+- [TCP MD5 blog post — habets.se (2019)](https://blog.habets.se/2019/11/TCP-MD5.html) — TCP_MD5SIG_EXT struct fields; Linux listener socket caveat; C code reference
+- [FRR BGP documentation](https://docs.frrouting.org/en/latest/bgp.html) — FRR GR configuration; stalepath-time default 360s; TCP-MD5 per-peer password config
+- [RFC 9494 — Long-Lived Graceful Restart for BGP](https://www.rfc-editor.org/rfc/rfc9494) — LLGR mechanism; why it extends GR complexity significantly
 
 ---
-*Feature research for: BGP production readiness v1.1 — OpenRouter*
+*Feature research for: BGP Graceful Restart (RFC 4724) + TCP peer authentication (RFC 2385 / RFC 5925) — OpenRouter v2.0*
 *Researched: 2026-03-20*

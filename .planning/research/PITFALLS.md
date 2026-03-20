@@ -1,307 +1,213 @@
 # Pitfalls Research
 
-**Domain:** BGP production readiness — adding 4-byte ASN negotiation, transitive attribute handling, route refresh, and graceful restart to an existing Rust BGP implementation
+**Domain:** BGP Graceful Restart (RFC 4724) and TCP session authentication (RFC 2385 / RFC 5925) — adding to an existing Rust BGP implementation that already has full attribute pipeline, per-session capability tracking, Route Refresh (RFC 2918 + RFC 7313 BoRR/EoRR), MRAI timers, and FRR + BIRD interop validated
 **Researched:** 2026-03-20
-**Confidence:** HIGH (critical pitfalls verified against RFCs, FRR source and issue tracker, production BGP postmortems, and direct code inspection)
+**Confidence:** HIGH (critical pitfalls verified against RFCs, FRR issue tracker, Linux kernel documentation, and direct inspection of v1.1 source)
 
 ---
 
 ## Critical Pitfalls
 
-### Pitfall 1: Unknown Optional-Transitive Attributes Must Be Forwarded, Not Rejected
+### Pitfall 1: Advertising GR Capability Without Full EoR Generation
 
 **What goes wrong:**
-RFC 4271 §5.1.8 requires that unrecognised optional-transitive attributes MUST be stored and forwarded to other peers with the PARTIAL bit set to 1. The current implementation does the opposite: the unknown-attribute arm in `update.rs` returns `TreatAsWithdraw` for optional-transitive attributes (line 324-325) and `AttributeDiscard` for optional-non-transitive. This means that any UPDATE containing an extended community, large community (RFC 8092 type code 32), AS4_PATH, or any other attribute the implementation does not know about causes the route to be discarded. When FRR or BIRD sends routes with extended communities or large communities that are not in the attribute type list, the routes are silently dropped instead of forwarded.
+When the Graceful Restart capability (code 64) is advertised in the OPEN message, helper peers (FRR, BIRD, Junos) hold stale routes from the restarting speaker until either an End-of-RIB marker is received or the restart timer expires (up to 4095 seconds; FRR default 120 seconds). If the restarting speaker re-establishes the session but does not send EoR after completing its initial UPDATE burst, helper peers retain stale routes indefinitely — effectively for the full restart timer duration. Users see convergence delays of 2+ minutes on every session restart, which is worse than no GR at all.
 
-The `PathAttribute::Unknown` variant and the `encode_attribute` arm for it already exist in `attributes.rs` and `update.rs` respectively — the parser just needs to use them instead of returning an error.
+This is not hypothetical. The ipSpace blog (January 2024) documented that GR can cause 5+ minute convergence delays in production networks precisely because implementations advertise the capability without ensuring correct EoR delivery. The existing v1.1 codebase explicitly avoided advertising GR capability for this reason (PROJECT.md decision log).
 
 **Why it happens:**
-RFC 7606 error handling was implemented for attribute malformation, but the unknown-attribute case was conflated with malformation. Unknown attribute forwarding is a completely separate requirement from malformation handling. The developer correctly prevented session resets on malformed optional attributes but mistakenly also prevented forwarding of well-formed unknown optional-transitive attributes.
+Developers add the capability code to `encode_capabilities` as a first step ("turn on GR"), then implement EoR generation as a separate later step that is sometimes deprioritized or missed. The FSM transitions to Established and route advertisements begin, but no code path triggers the EoR UPDATE at the end of the Adj-RIB-Out burst.
 
 **How to avoid:**
-In the unknown-attribute match arm, check attribute flags:
-- Optional-transitive and well-formed: store as `PathAttribute::Unknown { flags: flags_byte | PARTIAL_BIT, type_code, value }` and continue parsing. Do NOT discard or error.
-- Optional-non-transitive and well-formed: silently discard (no error, just skip). This matches current `AttributeDiscard` intent but must NOT propagate as an error — just skip the attribute and continue.
-- Well-known (non-optional) and unrecognised: this is a genuine protocol error; session reset is correct.
+Implement EoR generation and GR capability advertisement in the same phase, never separated. The EoR for IPv4 unicast is an UPDATE message with empty WITHDRAWN ROUTES (2 bytes of length = 0) and empty PATH ATTRIBUTES (2 bytes of length = 0), and empty NLRI. This must be sent after the full Adj-RIB-Out has been sent to the peer on session establishment. Gate the capability advertisement on a feature flag; only enable it once EoR is tested end-to-end.
 
-Also: when re-advertising a route carrying `PathAttribute::Unknown`, the PARTIAL bit in the stored flags must remain set. The encode path already handles this correctly.
+In the v1.1 session.rs, the `ReportSessionEstablished` action triggers route re-advertisement. The EoR send must be the final action after the advertisement burst completes — not after the OPEN exchange.
 
 **Warning signs:**
-- Routes from FRR peers carrying extended communities (e.g., RT communities for VRF) are silently absent from the RIB
-- Large community attributes (attribute type 32) cause routes to vanish
-- AS4_PATH (type 17) sent by a 2-byte-legacy intermediate peer arrives and is discarded instead of being used for AS path reconstruction
-- Any peer attribute type not in the explicit match list silently drops routes
+- FRR `show bgp neighbors X.X.X.X` shows "Graceful restart information: End-of-RIB NOT received" minutes after the session re-establishes
+- Session reconnects but FRR takes 120+ seconds to install updated routes
+- BIRD logs "graceful restart timer running" well after the new session is established
 
 **Phase to address:**
-v1.1 Phase 1 (attribute completeness). Fix before any FRR integration testing that involves extended communities or large communities.
+GR Phase 1 (capability advertisement + EoR generation). Must be a single atomic deliverable. Do not split across phases.
 
 ---
 
-### Pitfall 2: Adding 4-Byte ASN Capability Negotiation to a System That Assumed 4-Byte
+### Pitfall 2: FSM Does Not Model the GR Helper State — Stale Routes Deleted on Session Drop
 
 **What goes wrong:**
-The current implementation always uses 4-byte ASN encoding in AS_PATH (correct for 4-byte-capable peers) and always puts AS_TRANS in the my_as field of OPEN when local_as > 65535 (correct for old-style peers). However, it does not implement the full RFC 6793 negotiation protocol, which means:
+The v1.1 FSM handles session drops by emitting `ReportSessionDown`, which causes `AdjRibIn::remove_peer()` to be called, immediately deleting all routes from that peer. This is correct behavior without GR. With GR, when a peer restarts and its TCP connection drops, the helper MUST NOT delete the peer's routes — it must mark them as stale and retain them for the restart timer duration. The current `Route` struct has no `stale` flag, and `AdjRibIn` has no timer-based retention mechanism.
 
-1. **AS4_PATH is never generated when sending to a 2-byte peer.** If the peer does not advertise the 4-byte-ASN capability, the implementation must encode AS_PATH with 2-byte ASNs only (using AS_TRANS for 4-byte ASNs), AND send the full path in AS4_PATH. Currently, the implementation only does the AS_TRANS substitution in my_as but does not generate AS4_PATH for the UPDATE path attributes.
-
-2. **AS4_PATH is never parsed on receive.** When receiving from an intermediate 2-byte speaker that has added AS4_PATH to carry the real 4-byte path, the implementation must reconstruct the full AS_PATH by merging AS_PATH and AS4_PATH per RFC 6793 §4.2.3. Currently the `parse_as_path` function always reads 4-byte values regardless of peer capability, and AS4_PATH (type code 17) is not in the attribute match list, so it falls through to the unknown-attribute handler.
-
-3. **AS4_PATH MUST NOT be sent between two 4-byte-capable speakers.** If the implementation starts storing AS4_PATH as an unknown attribute and blindly re-advertises it to 4-byte peers, it violates RFC 6793 §4.2.2. Some implementations (ExaBGP as documented in issue #353) crash when they receive AS4_PATH on a 4-byte session.
-
-4. **AS4_AGGREGATOR (type code 18) parallels AS4_PATH.** AGGREGATOR encodes a 4-byte ASN as 4 bytes when sent between NEW speakers. When sending to an OLD speaker, the AGGREGATOR uses AS_TRANS and AS4_AGGREGATOR carries the real ASN. The current AGGREGATOR parser always reads 8 bytes (4-byte ASN + 4-byte IP) which is correct for NEW-to-NEW, but the encode path does not handle the case of a 2-byte peer.
+If GR capability is advertised without adding helper-mode route retention, the implementation incorrectly deletes routes on TCP disconnect exactly as it did before GR — making the advertised GR capability a lie that confuses peers into waiting for a restart that never completes correctly.
 
 **Why it happens:**
-Using 2-byte lab ASNs (65001, 65002) makes this issue invisible. The bug only surfaces when: peering with a 2-byte-only speaker, using ASNs > 65535, or receiving routes from an AS path that passed through a 2-byte speaker. Most lab topologies avoid all three conditions.
+The FSM state machine correctly models the six RFC 4271 states (Idle, Connect, Active, OpenSent, OpenConfirm, Established). GR helper mode requires a new implicit state that lives alongside the FSM: "retaining stale routes for peer X." Developers add the capability advertisement without redesigning the route retention model to accommodate this parallel state.
 
 **How to avoid:**
-- Track per-session whether the peer advertised 4-byte-ASN capability (already parsed in `capabilities.rs`; needs to be stored in session state)
-- When encoding AS_PATH for a 2-byte peer: write 2-byte ASN values (truncating/using AS_TRANS for large ASNs) and add AS4_PATH with the full 4-byte path if any AS number in the path requires it
-- When encoding AS_PATH for a 4-byte peer: write 4-byte ASN values, no AS4_PATH
-- On receive: if AS4_PATH (type 17) is present, apply the RFC 6793 §4.2.3 merge algorithm after parsing all attributes
-- Never forward AS4_PATH to a 4-byte peer (strip it from the Adj-RIB-Out for those sessions)
-- Add AS4_PATH and AS4_AGGREGATOR to the known-attribute type list to avoid the unknown-attribute path
+Add a `stale: bool` field to the `Route` struct (or a separate stale-flag overlay in `AdjRibIn`). Add a per-peer GR timer stored in the session or peer manager. On TCP disconnect from a GR-capable peer: mark all routes for that peer as stale and start the restart timer instead of calling `remove_peer()`. On restart timer expiration: purge stale routes. On EoR receipt: purge remaining stale routes for that peer and cancel the timer.
+
+The helper timer must be driven by a Tokio timer in the peer task, not by the FSM (which is pure and produces no I/O). Add a new `PeerEvent::GrRestartTimerExpired` to the event channel.
 
 **Warning signs:**
-- FRR shows AS 23456 in received AS_PATH instead of the real large ASN
-- Loop detection fails (a route is not rejected despite containing your own AS) because the path contains AS_TRANS instead of your real ASN
-- AS4_PATH type code 17 reaches the unknown-attribute handler and is discarded
-- Session resets from ExaBGP or strict implementations after receiving AS4_PATH on a 4-byte session
+- Routes from a restarted peer vanish from the RIB immediately when its TCP session drops, despite GR being negotiated
+- `show bgp neighbors` on FRR helper shows "Routes are not retained" while you expect retention
+- Decision process selects alternate paths immediately on peer TCP down rather than waiting
 
 **Phase to address:**
-v1.1 Phase 1 or Phase 2 (4-byte ASN capability negotiation). Must be addressed before any topology involving ASNs > 65535 or mixed 2-byte/4-byte peers.
+GR Phase 1 (helper mode). Must be implemented alongside the stale-flag Route change. Verify: kill the peer's BGP process, confirm routes remain stale in RIB for configured restart timer duration.
 
 ---
 
-### Pitfall 3: Route Refresh — Peer Capability Must Be Checked Before Sending
+### Pitfall 3: EoR and BoRR/EoRR Ordering Violation — Premature Stale Route Cleanup
 
 **What goes wrong:**
-Route Refresh (RFC 2918) is a negotiated capability (code 2). A ROUTE-REFRESH message MUST NOT be sent to a peer that did not advertise the Route Refresh capability in its OPEN message. If a ROUTE-REFRESH message is sent to a peer that did not negotiate it, the peer treats it as an unknown message type (type 5), which RFC 4271 specifies should result in a NOTIFICATION (Finite State Machine Error) and session reset.
+RFC 7313 §3 mandates a strict ordering between Enhanced Route Refresh markers and GR EoR markers: a speaker that supports GR MUST NOT send a BoRR for an AFI/SAFI before it sends the EoR for that AFI/SAFI. Symmetrically, a GR-capable receiver MUST ignore any BoRRs received before the EoR for a given AFI/SAFI.
 
-Additionally, when implementing route refresh handling (responding to an inbound ROUTE-REFRESH message), the handler must re-advertise the entire Adj-RIB-Out for the specified AFI/SAFI. If the implementation stores Adj-RIB-Out by peer but does not track which routes were last advertised per-peer per-AFI/SAFI, it cannot correctly fulfill a route refresh request.
-
-A related FRR-specific pitfall documented in FRR issue #16126 (May 2024): FRR's Enhanced Route Refresh (RFC 7313) implementation ties the BoRR/EoRR sequence to the Graceful Restart capability. If your implementation advertises Enhanced Route Refresh capability (code 70) but does NOT advertise Graceful Restart capability, FRR will silently fail to fulfill route refresh requests. The workaround is either: advertise Graceful Restart capability alongside Enhanced Route Refresh, or do not advertise Enhanced Route Refresh (stick to basic RFC 2918).
+The v1.1 implementation already sends BoRR/EoRR for Route Refresh without advertising GR capability — this was safe under v1.1. In v2.0, when GR capability is added, the sequencing constraint activates. If a route refresh is triggered (either by the peer sending ROUTE-REFRESH or by `SoftReconfigIn`) while GR is active and the EoR has not yet been sent in the current session, the BoRR emission violates RFC 7313 ordering. The receiving peer (FRR) may interpret the BoRR as an EoR substitute and prematurely clean up stale routes, causing a brief routing hole.
 
 **Why it happens:**
-Route refresh is often tested only with FRR-to-FRR peering where both sides always negotiate the capability. The failure mode (sending refresh to a peer that did not negotiate it) only manifests with legacy or minimal BGP implementations. The Enhanced Route Refresh/Graceful Restart coupling in FRR is a FRR bug, but it affects interoperability.
+The v1.1 Route Refresh code and the new GR code live in different modules. The route refresh handler knows whether a route refresh is in progress but has no awareness of whether a GR EoR has been sent for the current session. The interaction is subtle and unlikely to be caught in tests that do not exercise both features simultaneously.
 
 **How to avoid:**
-- Store per-peer negotiated capabilities after OPEN exchange
-- Gate ROUTE-REFRESH sends on `peer.capabilities.contains(RouteRefresh)`
-- When implementing the ROUTE-REFRESH receive handler, re-advertise the full Adj-RIB-Out for the requested AFI/SAFI
-- For v1.1 scope: advertise RFC 2918 Route Refresh capability (code 2) only, not RFC 7313 Enhanced Route Refresh (code 70). This avoids the FRR Graceful Restart coupling pitfall entirely.
-- If the ROUTE-REFRESH message format is malformed (wrong AFI/SAFI values), apply RFC 7313 error handling (error code 7), not a generic FSM error
+Track per-session EoR sent status (a `bool eor_sent` field in negotiated session state, set to true after EoR is emitted). Gate BoRR emission on `eor_sent == true`. If a route refresh is requested before EoR has been sent, either defer the BoRR or send the full refresh without the BoRR/EoRR framing (RFC 2918-style, which is always safe). Add an explicit test that triggers a route refresh immediately after session establishment, before EoR, and verifies that no BoRR precedes the EoR.
 
 **Warning signs:**
-- Session resets from strict peers immediately after sending a ROUTE-REFRESH message
-- Routes not refreshed after policy change on FRR side (FRR bug #16126 symptom when Enhanced Route Refresh was negotiated)
-- NOTIFICATION with error code 1 (Message Header Error) or 5 (FSM Error) received immediately after ROUTE-REFRESH is sent
+- FRR logs "End-of-RIB received before BoRR" or similar sequencing warnings
+- Stale routes from a restarting peer are cleared before the full GR hold period elapses
+- Route refresh during session startup causes a brief RIB inconsistency
 
 **Phase to address:**
-v1.1 Phase for route refresh implementation. Do not advertise Enhanced Route Refresh capability until Graceful Restart is also implemented.
+GR Phase 1 (EoR generation) + GR Phase 2 (restarting speaker). Test as an interaction between route refresh and GR, not in isolation.
 
 ---
 
-### Pitfall 4: Graceful Restart Helper Mode Activated Unintentionally by Advertising the Capability
+### Pitfall 4: Restarting Speaker Does Not Defer Route Selection
 
 **What goes wrong:**
-When your implementation advertises the Graceful Restart capability (RFC 4724 code 64) in its OPEN message, peering implementations (FRR, BIRD, Junos) will attempt to act as Graceful Restart helpers. This means: when your session drops, they will keep your stale routes in their RIB for up to the configured restart timer (default 120 seconds in most implementations). This extends the convergence delay after a session failure from near-zero to 2+ minutes.
+RFC 4724 §4.1 requires that the restarting speaker defer route selection for each AFI/SAFI until: (a) it receives EoR from a GR-capable peer, or (b) the Selection_Deferral_Timer expires (RFC 4724 recommends 360 seconds as an upper bound). If route selection is not deferred, the restarting speaker selects best paths based on a partial view of the network immediately after session establishment, potentially installing suboptimal or temporarily incorrect routes in the FIB and advertising them to other peers.
 
-As documented in the ipSpace blog (January 2024): "After losing a BGP neighbor, the Graceful Restart procedure keeps BGP routes in the BGP table until the Graceful Restart timer expires, effectively prolonging the convergence process." A simple link failure that should converge in seconds becomes a 2+ minute outage because the helper waits for graceful restart that will never complete.
-
-There are three distinct roles in Graceful Restart:
-1. **Restarting speaker**: the router that crashed and is coming back up
-2. **Helper/receiving speaker**: keeps stale routes from the restarting speaker
-3. **Both**: a router that simultaneously acts as helper for others and restarts itself
-
-If you advertise the capability without fully implementing the restart procedure (sending EoR markers after session re-establishment, clearing stale flag on routes), the helper's stale routes are never cleared and remain until the restart timer expires. This means your peers' RIBs contain stale routes pointing to your router for the entire restart timer duration even after the session re-establishes.
-
-A reported FRR issue (FRR #20995): routes are removed immediately the first time BGP goes down without honoring the GR restart timer, but subsequent down events correctly apply the timer. This FRR bug means your GR implementation may not be consistently helped even when FRR is configured as a helper.
+The v1.1 decision process in `decision/select.rs` runs immediately on route receipt with no deferral mechanism. Adding the restarting speaker role without deferral produces a router that advertises GR capability and sends EoR correctly but internally makes premature path selections — violating RFC 4724 restarting speaker requirements.
 
 **Why it happens:**
-Graceful Restart is complex: there are 4 flags in the capability (Restart State bit, Forwarding State bit, per-AFI preserved flag), an EoR marker mechanism, and two distinct timers (restart timer and stale-routes timer). Developers often advertise the capability to "enable the feature" without implementing the full protocol, causing helper peers to defer convergence indefinitely.
+The restarting speaker role is harder to implement than the helper role. Many implementations add helper mode first (hold stale routes for peers) and deprioritize the restarting speaker's own deferral requirement. The deferral only matters during the restart window, so it is invisible in normal steady-state testing.
 
 **How to avoid:**
-- Do not advertise Graceful Restart capability in v1.1. PROJECT.md already lists it as a v2 concern. Consistent with this, do not add it prematurely.
-- If adding GR capability in a future phase: implement the full EoR marker sequence. After re-establishing a session, resend the full Adj-RIB-Out and send an EoR UPDATE (an UPDATE with empty NLRI and empty withdrawn routes) to signal that the restart is complete. If this is not done, the helper holds stale routes forever.
-- Implement NOTIFICATION GR (RFC 8538) at the same time as GR: allows GR to activate even when a NOTIFICATION is sent, not just on HOLD TIMER EXPIRED.
-- Use BFD for fast failure detection to avoid the helper-mode convergence delay (out of v1.1 scope but important context).
+Implement a per-peer `eor_received: bool` flag in the RIB manager or decision process. After session establishment (and clearing of GR stale routes from the previous session), hold route selection for each peer until either its EoR arrives or the Selection_Deferral_Timer fires. Selection_Deferral_Timer should be configurable; default 360 seconds per RFC 4724. The timer is global (fires if any peer's EoR is delayed too long), not per-peer. In the Tokio actor model, the RIB manager task can hold a `SelectionDeferralTimer` that gates the decision run.
 
 **Warning signs:**
-- Peers take 120+ seconds to converge after your session drops (stale routes being held by helper peers)
-- Session re-establishes but peer still shows old routes as "stale" 5+ minutes later (EoR marker never sent)
-- FRR shows "route stale" in `show bgp neighbors X detail` even after the session is back and routes are re-advertised
+- Immediately after restart, the router advertises a route that will be superseded once a slower peer finishes sending its RIB
+- Routing loops or suboptimal paths persist briefly after restart and then self-correct (sign of premature selection)
+- Selection_Deferral_Timer never fires in tests (selection deferred forever if EoR from a peer is never received due to a bug)
 
 **Phase to address:**
-v1.1: explicitly do NOT advertise GR capability. If GR is added in v2: implement the full EoR sequence in the same phase, not as an afterthought.
+GR Phase 2 (restarting speaker role). Separate from helper mode (Phase 1). Test by simulating a slow peer that sends EoR late.
 
 ---
 
-### Pitfall 5: PARTIAL Bit Management — Not Set on Forward, Not Preserved on Re-Advertise
+### Pitfall 5: TCP-AO Requires Linux 6.7+ — No Graceful Fallback to TCP-MD5
 
 **What goes wrong:**
-When an implementation receives an unknown optional-transitive attribute and forwards it, RFC 4271 §5.1.8 requires the PARTIAL bit (0x20) to be set in the attribute flags. This signals to downstream peers that the attribute was not understood by at least one router in the path. Two common mistakes:
+TCP-AO (RFC 5925) support was merged into Linux kernel 6.7 (released January 2024). The `TCP_AO_ADD_KEY` setsockopt constant and the associated kernel subsystem do not exist on kernels before 6.7. A Containerlab lab running on a host with kernel 6.6 or earlier will fail at the setsockopt call with `ENOPROTOOPT` — "Protocol not available." The error is easily confused with a Rust FFI binding error or a missing kernel module.
 
-1. **Not setting PARTIAL bit when forwarding an unknown attribute.** A peer receives an unknown optional-transitive attribute without the PARTIAL bit set. Per RFC 4271, the forwarding router must set the PARTIAL bit. If it does not, a downstream router that understands the attribute cannot tell whether the attribute was validated by all intermediate routers.
-
-2. **Resetting the PARTIAL bit when re-advertising a known attribute.** RFC 4271 explicitly states: "If a recognised transitive optional attribute is passed along to other BGP peers and the Partial bit in the Attribute Flags octet is set to 1 by some previous AS, it is NOT set back to 0 by the current AS." An implementation that strips the PARTIAL bit when processing a known attribute violates this rule. This was a real FRR bug: FRR PR #19065 fixed incorrect stripping of transitive extended communities where the non-transitive check used a bitmask comparison instead of equality, causing valid transitive encapsulation communities (type 0x03) to be stripped.
+Additionally, TCP-AO and TCP-MD5 cannot coexist on the same socket. RFC 5925 explicitly prohibits it, and the Linux kernel enforces this: once TCP-AO keys are added, TCP-MD5 keys are rejected with `EINVAL`, and vice versa. A per-peer configuration that allows mixing auth types on the same listening socket is architecturally impossible on Linux.
 
 **Why it happens:**
-PARTIAL bit semantics are subtle. Developers focus on attribute values and overlook the flag byte. The encode path often recomputes the flags byte from scratch (e.g., hardcoding `AttrFlags::OPTIONAL | AttrFlags::TRANSITIVE` for known optional-transitive attributes) without preserving the incoming PARTIAL bit. This is correct for routes originating locally, but wrong when re-advertising routes received from peers.
+The lab environment (Containerlab on Ubuntu 22.04) ships kernel 5.15 LTS or 6.2, both of which predate TCP-AO support. Developers assume that implementing the setsockopt calls is sufficient, not checking whether the host kernel version supports the feature.
+
+The OS running Containerlab is Ubuntu 22.04 with kernel 6.8.0-100 (confirmed from env). This is above 6.7, so TCP-AO IS available in the current lab environment. However, any deployment target running < 6.7 will fail silently at startup.
 
 **How to avoid:**
-- When storing a received `PathAttribute::Unknown`, preserve the original flags byte including any PARTIAL bit already set, then set the PARTIAL bit: `flags | 0x20`
-- When re-advertising any route received from a peer, preserve the original attribute flags for all attributes, not just Unknown ones. The encode path should not unconditionally clear the PARTIAL bit on known attributes.
-- One clean approach: store all received attributes with their original flags byte, only recompute flags for attributes that the local router originates (i.e., adds to outgoing routes from its own Adj-RIB-Out policy).
-- For well-known attributes (ORIGIN, AS_PATH, NEXT_HOP, LOCAL_PREF): PARTIAL must be 0 (RFC 4271). For optional attributes received from peers: preserve the PARTIAL bit.
+At startup, attempt `setsockopt(TCP_AO_ADD_KEY)` on a test socket and check for `ENOPROTOOPT`. If it fails, log a clear error and fall back to TCP-MD5 if configured, or refuse to start the peer with a diagnostic message. Do not silently proceed with an unauthenticated session when authentication was requested.
+
+Implement TCP-AO and TCP-MD5 as separate, non-composable strategies on a per-peer basis. The peer configuration must specify exactly one: `auth: None`, `auth: Md5(password)`, or `auth: TcpAo { key, algo }`. The listener socket must set auth keys before `listen()`, not after `accept()`.
+
+Verify the kernel version at build time or startup: `uname -r` check or probe via the setsockopt probe pattern above.
 
 **Warning signs:**
-- RIPE Atlas tools or route analysis tools report "unexpected PARTIAL bit state" on attributes
-- FRR logs warnings about malformed attribute flags on received routes
-- Downstream peers that understand extended communities reject routes because the PARTIAL bit is unexpectedly set or cleared
+- `setsockopt(TCP_AO_ADD_KEY)` returns `ENOPROTOOPT` at peer initialization
+- FRR or BIRD rejects TCP connections silently (auth mismatch when you expect AO but the kernel falls back to no auth)
+- Session establishes but drops immediately with NOTIFICATION when the remote uses TCP-AO and the local side is running on kernel < 6.7
 
 **Phase to address:**
-v1.1 Phase 1 (attribute completeness). Fix simultaneously with Pitfall 1 (unknown attribute forwarding). Both concern the same code path in `update.rs` and the flag byte handling in `encode_attribute`.
+TCP Auth Phase 1 (TCP-MD5 first, validate kernel probing). TCP-AO Phase 2 with explicit kernel version check at startup.
 
 ---
 
-### Pitfall 6: OPEN Optional Parameters Length Overflow (RFC 9072 Not Implemented)
+### Pitfall 6: TCP-MD5 Must Be Set on the Listen Socket Before Accept, Not After
 
 **What goes wrong:**
-The BGP OPEN message's optional parameters section has a 1-byte length field in RFC 4271, limiting it to 255 bytes. When many capabilities are advertised (multiprotocol for multiple AFI/SAFIs, 4-byte ASN, route refresh, graceful restart, add-path, enhanced route refresh), the total optional parameters can exceed 255 bytes. RFC 9072 (Extended Optional Parameters Length for BGP OPEN Message) addresses this by using a special parameter type code 255 as a signal to switch to 2-byte length encoding.
+The Linux `TCP_MD5SIG` setsockopt requires that the key be set on the socket that will receive the connection — either the listening socket (before `accept()`) or the connected socket (before the peer sends the first SYN). For a passive BGP speaker (listening for inbound connections), the MD5 key must be set on the `TcpListener` socket BEFORE calling `accept()`. Setting it on the `TcpStream` returned by `accept()` fails: the TCP handshake already happened without authentication, and the kernel rejects the attempt to add MD5 to an established connection.
 
-If the implementation's `encode_capabilities` in `messages.rs` writes `inner.len() as u8` as the outer parameter length byte (line 97 in capabilities.rs), and `inner` exceeds 255 bytes, the length silently truncates mod 256, corrupting the OPEN message. The peer receives a malformed OPEN and sends NOTIFICATION (Finite State Machine Error or Bad Peer AS), with no diagnostic pointing to the length overflow.
-
-In practice, the v1.1 capability set (4-byte ASN, route refresh, possibly multiprotocol IPv4 unicast) is small enough that 255 bytes is unlikely to be exceeded. However, when testing with FRR which advertises 10+ capabilities by default, the OPEN from FRR may use extended encoding. The decoder must handle both encoding styles.
+In Rust with Tokio, `TcpListener::accept()` returns a `TcpStream`. The MD5 key must be set on the `TcpListener` via raw file descriptor with `setsockopt(TCP_MD5SIG)` before the first `accept()` call. The `nix` crate does not have a typed `TCP_MD5SIG` wrapper as of early 2026; this requires `libc::setsockopt` via `std::os::unix::io::AsRawFd`.
 
 **Why it happens:**
-RFC 9072 is from 2022 and not covered in tutorials or classic BGP books. Developers implementing from RFC 4271 alone have no reason to know about the extended encoding. FRR added RFC 9072 support and may send the extended format when connecting to peers that advertise many AFI/SAFIs.
+Tokio's async API abstracts away the socket lifecycle. Developers think of `accept()` as the connection point and try to add authentication after receiving the new stream, which is too late. The setsockopt call on the returned `TcpStream` either succeeds silently (no effect) or returns an error, depending on kernel version.
 
 **How to avoid:**
-- In the encode path: if the total capabilities payload exceeds 255 bytes, use the RFC 9072 extended encoding (set parameter type byte to 255, then encode a 2-byte length and the actual parameters starting at the following bytes)
-- In the decode path (`parse_capabilities` in `capabilities.rs`): check for parameter type 255. If seen, read the next 2 bytes as the length instead of 1 byte, then continue parsing inner capability TLVs as usual
-- For v1.1 scope (few capabilities, small payloads): the encode path likely will not hit the limit. But the decode path MUST handle RFC 9072 format because FRR might send it when advertising many AFI/SAFIs to a peer it views as a full router.
+Before calling `TcpListener::bind()` (or immediately after), use `socket2` crate to create the socket with full control, set `TCP_MD5SIG` via setsockopt with the peer address and key, then call `listen()` and hand the socket to Tokio with `TcpListener::from_std()`. The `socket2` crate provides `SockRef::from(&listener)` for setting options on a bound but not yet listening socket.
+
+For the active side (outgoing connection), set `TCP_MD5SIG` on the socket before `connect()`.
 
 **Warning signs:**
-- OPEN decode fails with `Truncated` error from a peer that is known to advertise many capabilities
-- `encode_capabilities` returns a length of `0` or a small unexpected number for a large capability set (truncation mod 256)
-- FRR OPEN messages fail to parse after adding many AFI/SAFI configurations on the FRR side
+- Inbound BGP sessions from MD5-authenticated peers fail TCP handshake silently (peer sees MD5 signature, local side has no key → connection reset at TCP layer, never reaches BGP OPEN)
+- `setsockopt(TCP_MD5SIG)` returns `EBUSY` or `EINVAL` when called on an accepted `TcpStream`
+- FRR shows "MD5 authentication failed" in neighbor debug output
 
 **Phase to address:**
-v1.1 Phase 1 (capability infrastructure). The decode path fix is low-risk and should be done proactively; the encode path fix only matters if your capability set grows large.
+TCP Auth Phase 1 (TCP-MD5). Socket lifecycle test: verify MD5 session establishment with FRR in Containerlab before implementing TCP-AO.
 
 ---
 
-## Moderate Pitfalls
-
-### Pitfall 7: Per-Session Capability Tracking Not Propagated to Update Encoding
+### Pitfall 7: FRR Helper Mode Bug — Routes Removed Immediately on First Session Drop
 
 **What goes wrong:**
-After OPEN exchange, capabilities are known. The capability-dependent decisions that must be made per-session include:
-- Whether to use 2-byte or 4-byte AS encoding in AS_PATH and AGGREGATOR
-- Whether to send a ROUTE-REFRESH message when policy changes
-- Whether EoR markers are expected by the peer
+FRR issue #20995 (reported against FRR 10.x) documents a FRR bug: when BGP goes down on a GR-capable peer for the first time, FRR removes routes immediately without honoring the GR restart timer. On subsequent down/up cycles, FRR correctly applies the restart timer. This means the first test of "does GR work?" will produce a false negative — routes disappear immediately, leading developers to conclude their GR implementation is broken when the bug is actually in FRR's helper behavior on first failure.
 
-The current code parses capabilities during OPEN but the resulting `Vec<Capability>` is stored in `OpenMessage` which lives in FSM state. The update encoder (`encode_update` in `update.rs`) has no access to this per-peer capability context. If sessions are handled by separate tasks (as in the current actor model), capability state must be explicitly threaded from the FSM into the update encoder, otherwise the encoder always uses one encoding style regardless of what was negotiated.
+A related FRR issue (#8425): FRR incorrectly withdraws routes on graceful restart capable routers when the NOTIFICATION is received (rather than TCP disconnect). RFC 4724 only activates helper mode on TCP disconnect, not on NOTIFICATION — but RFC 8538 extends GR to cover NOTIFICATIONs. The interaction between these two behaviors is inconsistent in FRR.
+
+**Why it happens:**
+FRR's GR helper initialization path has a condition that fails to set the restart timer on the first BGP down event. This is a FRR bug unrelated to your implementation. However, it will look like your GR implementation is failing.
 
 **How to avoid:**
-- After OPEN exchange, derive a `NegotiatedCapabilities` struct (or equivalent) from both sides' capabilities
-- Pass this struct to all functions that encode or decode UPDATE messages for that peer
-- The minimum for v1.1: a `bool peer_supports_4byte_asn` per session that gates AS_PATH encoding style
+For GR interop testing against FRR:
+1. Do the first session drop and ignore the result (FRR bug).
+2. Do the second session drop and verify routes are retained with stale flag for the restart timer duration.
+3. Test against BIRD as a helper as well — BIRD's GR helper behavior is more RFC-compliant on first failure.
+
+Document this FRR quirk in test plans so the "first failure looks wrong" behavior does not cause incorrect debugging of your implementation.
+
+Additionally: do not send a NOTIFICATION before dropping the TCP session during restart simulation. Drop the TCP connection directly (without NOTIFICATION) to trigger GR helper mode. If NOTIFICATION is sent, RFC 8538 applies and FRR may not honor GR for that case without RFC 8538 negotiation.
+
+**Warning signs:**
+- First GR test: routes removed immediately from FRR RIB despite GR being negotiated
+- Second GR test (without restarting FRR): routes retained correctly for restart timer
+- BIRD helper correctly retains routes on first failure while FRR does not
+
+**Phase to address:**
+GR Phase 1 (helper mode validation). Document explicitly in integration test plan.
 
 ---
 
-### Pitfall 8: Route Refresh Response Sends Wrong AFI/SAFI Scope
+### Pitfall 8: Enhanced Route Refresh (Code 70) Now Unlockable — But Still Requires GR Capability per FRR #16126
 
 **What goes wrong:**
-The ROUTE-REFRESH message carries AFI (2 bytes) and SAFI (1 byte) to indicate which address family the refresh is requested for. A correct implementation refreshes only the Adj-RIB-Out for the requested AFI/SAFI. A common mistake is to re-advertise all routes regardless of the AFI/SAFI in the ROUTE-REFRESH message. In a pure IPv4-unicast deployment this makes no functional difference, but it wastes bandwidth and can confuse peers that expected a scoped refresh. When IPv6 is added in v2, responding to an IPv4 ROUTE-REFRESH with IPv6 routes will cause attribute validation failures on the peer.
+In v1.1, Enhanced Route Refresh (RFC 7313, capability code 70) was skipped because FRR issue #16126 showed that FRR requires GR capability (code 64) to be present before it will honor BoRR/EoRR markers. The workaround was to send BoRR/EoRR without advertising code 70. In v2.0, GR capability will be advertised — this unlocks the ability to also advertise code 70. However, the order of operations matters: code 70 must NOT be advertised in an OPEN until code 64 is also present in the same OPEN. Advertising code 70 without code 64 in the same OPEN triggers the FRR #16126 bug.
+
+If code 70 is added to `encode_capabilities` in a preparatory commit before code 64 is added, and integration tests run against FRR in between, route refresh will silently break — FRR will receive ROUTE-REFRESH requests but not respond, and the v1.1 workaround (send BoRR/EoRR without advertising code 70) will no longer suppress the issue because now code 70 IS advertised.
+
+**Why it happens:**
+Incremental capability rollout: add code 70 in one commit, add code 64 in another. FRR #16126 activates the moment code 70 is advertised without code 64.
 
 **How to avoid:**
-- Parse the AFI and SAFI from the ROUTE-REFRESH message body
-- Only re-advertise Adj-RIB-Out entries matching the requested AFI/SAFI
-- For v1.1 (IPv4 unicast only): AFI=1, SAFI=1. A ROUTE-REFRESH for any other AFI/SAFI can be safely ignored with a debug log
+Add GR capability (code 64) and Enhanced Route Refresh capability (code 70) to `encode_capabilities` in the same commit, atomically. Run integration tests only after both are present in the OPEN. In the capability list, ensure code 64 appears — order within the OPEN does not matter for correctness per RFC 5492, but adding them together prevents the intermediate broken state.
 
----
+**Warning signs:**
+- Route refresh requests are sent (BoRR emitted) but FRR never responds with updated routes
+- FRR `show bgp neighbors X detail` shows "Route refresh capability: advertised and received" but routes are not refreshed
+- This is the exact v1.1 symptom of FRR #16126, now re-triggered
 
-### Pitfall 9: Attribute Flag Byte Verification — Flags Must Match Expected Values for Known Attributes
-
-**What goes wrong:**
-RFC 4271 specifies exact required flag values for each well-known and optional-transitive attribute. For example:
-- ORIGIN (type 1): MUST be well-known mandatory (flags = 0x40, Transitive bit set, Optional bit clear)
-- AS_PATH (type 2): well-known mandatory (flags = 0x40)
-- COMMUNITY (type 8): optional transitive (flags = 0xC0, both OPTIONAL and TRANSITIVE set)
-- MED (type 4): optional non-transitive (flags = 0x80, OPTIONAL set, TRANSITIVE clear)
-
-If a received UPDATE carries ORIGIN with flags = 0xC0 (optional-transitive instead of well-known), should it be accepted? RFC 7606 says that for well-known attributes, unexpected flags constitute a malformed attribute and should trigger the appropriate error action (in many cases TreatAsWithdraw). However, many implementations are lenient and accept well-known attributes with unexpected flags to avoid interoperability issues with legacy implementations.
-
-FRR is lenient. BIRD is stricter. An implementation that is too strict (session reset for any flag mismatch on well-known attributes) will fail against legacy peers. An implementation that is too lenient (ignoring flags entirely) cannot detect the class of attack where a peer sends an ORIGIN attribute with optional-transitive flags to try to get it forwarded as if it were unknown.
-
-**How to avoid:**
-- For well-known mandatory attributes (ORIGIN, AS_PATH, NEXT_HOP): validate that the Optional bit is NOT set. If it is, treat as malformed (TreatAsWithdraw per RFC 7606)
-- For optional attributes: accept the received flags; do not reject based on PARTIAL bit being set (the route may have passed through a router that did not understand the attribute)
-- Do not reject based on flag mismatches for attributes the implementation understands — this is the FRR default behaviour and maintains interoperability
-
----
-
-### Pitfall 10: AGGREGATOR Attribute Size Ambiguity in Mixed 2-byte/4-byte Environments
-
-**What goes wrong:**
-The AGGREGATOR attribute (type 7) encodes ASN + IPv4 address. In a 4-byte-capable peer session, the ASN is 4 bytes, making AGGREGATOR 8 bytes total. In a 2-byte peer session, the ASN is 2 bytes, making AGGREGATOR 6 bytes total. The current parser always expects 8 bytes (`if value.len() != 8`). A route received from a 2-byte speaker carries a 6-byte AGGREGATOR, which the current parser rejects with `AttributeDiscard`.
-
-This means any route that was originated by a router with an AGGREGATOR attribute and passed through a 2-byte intermediate speaker will lose its AGGREGATOR attribute silently when received.
-
-**How to avoid:**
-- Accept both 6-byte (2-byte ASN) and 8-byte (4-byte ASN) AGGREGATOR values
-- For 6-byte: read first 2 bytes as ASN (zero-extend to u32), last 4 bytes as IPv4
-- For 8-byte: read first 4 bytes as ASN, last 4 bytes as IPv4
-- When the 4-byte-ASN capability is negotiated: use 8-byte AGGREGATOR exclusively
-- When sending to a 2-byte peer: use 6-byte AGGREGATOR with AS_TRANS if ASN > 65535, and send AS4_AGGREGATOR with the real 4-byte ASN
-
----
-
-## Minor Pitfalls
-
-### Pitfall 11: FRR Enhanced Route Refresh Capability (Code 70) Silently Breaks Route Refresh
-
-**What goes wrong:**
-FRR issue #2864 documents that FRR does not support Enhanced Route Refresh Capability (RFC 7313, code 70). If your implementation advertises code 70 and FRR also decides to advertise it, the EoR/BoRR sequence required by RFC 7313 will be sent by your router but FRR may not process it correctly. Additionally, as documented in FRR issue #16126 (2024), FRR ties the BoRR/EoRR response to Graceful Restart capability — if GR capability is absent, FRR silently skips the refresh response.
-
-**Prevention:**
-Do not advertise Enhanced Route Refresh capability (code 70) in v1.1. Advertise only standard Route Refresh capability (code 2). This avoids the FRR coupling pitfall entirely.
-
----
-
-### Pitfall 12: AS4_PATH Forwarded to 4-Byte Peers Causes Session Resets
-
-**What goes wrong:**
-RFC 6793 §4.2.2 states: "the new attributes, AS4_PATH and AS4_AGGREGATOR, MUST NOT be carried in an UPDATE message between NEW BGP speakers." If your implementation stores AS4_PATH as an unknown optional-transitive attribute and forwards it to 4-byte peers (which is what the "store and forward unknown transitive" rule would normally do), those 4-byte peers must discard it per RFC 6793, but some implementations (notably older ExaBGP, as documented in ExaBGP issue #353) crash with a parse error when they receive AS4_PATH on a 4-byte session.
-
-**Prevention:**
-Explicitly parse AS4_PATH (type code 17) and AS4_AGGREGATOR (type code 18). In the Adj-RIB-Out, strip these attributes before sending to 4-byte peers. Store them for use in AS path reconstruction when received from 2-byte peers.
-
----
-
-### Pitfall 13: BIRD Strictness on Attribute Ordering and Flags
-
-**What goes wrong:**
-BIRD is significantly stricter than FRR about attribute validation. Known divergences from FRR behaviour:
-- BIRD validates that well-known mandatory attributes (ORIGIN, AS_PATH, NEXT_HOP) appear with correct flag bytes. An implementation that sends ORIGIN with incorrect flags will be rejected by BIRD but accepted by FRR.
-- BIRD validates that NEXT_HOP is present for IPv4 unicast routes with NLRI. FRR is more lenient about missing NEXT_HOP in some edge cases.
-- BIRD enforces that AS_PATH is non-empty for eBGP routes. FRR allows an empty AS_PATH in some iBGP scenarios.
-
-If integration tests are conducted only against FRR, bugs in attribute encoding that violate RFC requirements may not be detected until BIRD is added to the topology.
-
-**Prevention:**
-Add BIRD to the Containerlab topology alongside FRR. Use BIRD as the strict validator and FRR as the lenient validator. A route that works with FRR but not BIRD is likely violating an RFC requirement that FRR silently tolerates.
-
----
-
-### Pitfall 14: Stale Capability State After Session Reset
-
-**What goes wrong:**
-When a BGP session resets and re-establishes, the capabilities are renegotiated. If the implementation caches negotiated capabilities in a mutable field that is not cleared on session reset (e.g., in a `Peer` struct rather than being freshly derived from each OPEN exchange), the stale capabilities from the previous session govern encoding for the new session. If the peer changed its capabilities between sessions (e.g., added multiprotocol extensions), the mismatch causes encoding errors that are hard to diagnose.
-
-**Prevention:**
-Derive negotiated capabilities from the OPEN message exchange and store them as immutable session-scoped state, cleared explicitly on every session reset (transition to Idle). Never carry capability state across session resets.
+**Phase to address:**
+GR Phase 1 (capability advertisement). Commit code 64 and code 70 together. Verify route refresh still functions correctly after adding both.
 
 ---
 
@@ -309,12 +215,13 @@ Derive negotiated capabilities from the OPEN message exchange and store them as 
 
 | Shortcut | Immediate Benefit | Long-term Cost | When Acceptable |
 |----------|-------------------|----------------|-----------------|
-| Store attributes with hardcoded flags in encode path | Simpler encoding code | PARTIAL bit always cleared on re-advertise; violates RFC 4271 §5.1.8 | Never for a router that re-advertises routes to peers |
-| Skip AS4_PATH/AS4_AGGREGATOR handling | Avoids 2-byte ASN compatibility code | AS path corruption when any path traverses a 2-byte speaker; loop detection fails | Never if the implementation will peer in mixed environments |
-| Advertise GR capability without full EoR implementation | Enables GR helpers on peers | Peers hold stale routes indefinitely; convergence delay 2+ minutes after failure | Never — either implement GR fully or do not advertise the capability |
-| Single capability struct applied to all peers | Simplest capability data model | Encoding is wrong for peers that negotiated different capabilities | Never for a multi-peer implementation |
-| Advertise Enhanced Route Refresh (code 70) | More complete capability advertisement | FRR bug #16126: refresh silently broken for peers without GR capability | Never in v1.1; defer to when GR is implemented |
-| `u8` cast for outer optional parameter length | Matches RFC 4271 original spec | Silently truncates mod 256 if capabilities exceed 255 bytes; corrupt OPEN message | Low risk with few capabilities; add a debug assertion that panics if exceeded |
+| Advertise GR capability without implementing EoR send | "GR is enabled" milestone marker | Helpers hold stale routes forever; convergence delay 2+ minutes every restart | Never — advertise only after EoR is tested |
+| Skip restarting speaker deferral timer | Simpler implementation, no deferred selection state | RFC 4724 violation; suboptimal routes advertised immediately after restart | Never for a standards-compliant implementation |
+| Store stale-route flag only in AdjRibIn, not propagated to Loc-RIB | Avoids Loc-RIB changes | Stale routes may win best-path selection and be FIB-installed despite being stale | Never — stale routes must not be installed in FIB |
+| Set TCP-MD5 key after accept() | Simpler Rust async code | Key set too late; TCP handshake already done without auth; sessions unauthenticated | Never |
+| Skip TCP-AO kernel version probe at startup | Simpler initialization | Silent failure: peer configured with AO runs unauthenticated on kernel < 6.7 | Never if AO is configured |
+| Share a single TCP listener for both MD5 and AO peers | Single listener simplification | Linux kernel rejects mixing MD5 and AO keys on same socket | Never — one listener per auth type required |
+| Implement helper mode without a stale-route expiry timer | Initial prototype simplicity | Stale routes never purged if GR restart never completes; RIB accumulates dead routes | Never |
 
 ---
 
@@ -322,14 +229,14 @@ Derive negotiated capabilities from the OPEN message exchange and store them as 
 
 | Integration | Common Mistake | Correct Approach |
 |-------------|----------------|------------------|
-| FRR with extended communities | Send routes with unknown extended community attributes; they are silently dropped | Fix unknown-attribute forwarding to use `PathAttribute::Unknown` variant, preserve and forward with PARTIAL bit set |
-| FRR route refresh | Advertise Enhanced Route Refresh capability (code 70) without GR capability | Advertise only RFC 2918 code 2; avoid code 70 until GR is implemented |
-| FRR with route refresh | Send ROUTE-REFRESH before checking peer negotiated it | Gate all ROUTE-REFRESH sends on per-peer capability flag from OPEN exchange |
-| BIRD validation | Test attribute encoding only with FRR (lenient) | Add BIRD to Containerlab topology; BIRD will reject attributes that violate RFC requirements FRR silently accepts |
-| FRR 4-byte ASN session | Receive AS4_PATH on a 4-byte session (forwarded from upstream 2-byte speaker) | Explicitly parse AS4_PATH and AS4_AGGREGATOR; strip from Adj-RIB-Out to 4-byte peers; use for path reconstruction when from 2-byte peers |
-| 2-byte intermediate peer | AGGREGATOR attribute size mismatch (6 vs 8 bytes) | Accept both 6-byte and 8-byte AGGREGATOR; parse based on peer's 4-byte capability |
-| FRR graceful restart helper | Advertise GR capability in OPEN causes FRR to hold stale routes 120+ seconds after session drop | Do not advertise GR capability until the full EoR sequence is implemented |
-| OPEN message decode | FRR advertises many capabilities (10+) in OPEN; possible RFC 9072 extended encoding | Implement RFC 9072 decoder (check for parameter type 255 as length-extension signal) |
+| FRR GR helper, first failure | Assume first session drop will retain routes; conclude implementation is broken | Expect FRR bug #20995: routes removed on first failure; validate on second failure; also test against BIRD |
+| FRR GR helper, NOTIFICATION | Send NOTIFICATION before TCP disconnect expecting GR to activate | Drop TCP without NOTIFICATION for RFC 4724 GR; RFC 8538 required for NOTIFICATION-triggered GR |
+| FRR Enhanced Route Refresh (code 70) | Add code 70 before code 64 in OPEN | Always add code 64 (GR) and code 70 (Enhanced RR) in the same commit/OPEN |
+| BIRD GR helper | Assume BIRD behaves like FRR for GR interop | BIRD is stricter: it checks Forwarding State bit in GR capability; ensure F bit is set correctly for preserved AFIs |
+| BIRD GR administrative shutdown | Test GR by using `birdc disable peer` | BIRD sends NOTIFICATION on administrative disable, which BIRD does NOT treat as GR-triggering; drop TCP directly instead |
+| TCP-MD5, Tokio | Set `TCP_MD5SIG` on `TcpStream` after `accept()` | Set `TCP_MD5SIG` on `TcpListener` before `accept()` using `socket2` or raw fd via libc |
+| TCP-AO on kernel < 6.7 | Assume AO is available; fail at runtime with cryptic error | Probe at startup with `setsockopt(TCP_AO_ADD_KEY)` on a test socket; log and fall back or abort |
+| TCP-AO and TCP-MD5 on same socket | Configure mixed auth on a single listener | Separate listeners or separate peer groups per auth type; Linux kernel prevents mixing on same socket |
 
 ---
 
@@ -337,9 +244,9 @@ Derive negotiated capabilities from the OPEN message exchange and store them as 
 
 | Trap | Symptoms | Prevention | When It Breaks |
 |------|----------|------------|----------------|
-| Re-scanning all PathAttributes on each encode to decide whether to include AS4_PATH | CPU spike proportional to RIB size on every UPDATE send | Pre-derive whether AS4_PATH is needed once per route receive; store flag alongside route | At ~10k routes with frequent updates |
-| Full Adj-RIB-Out scan on every route refresh request | Multi-second pause when a peer requests route refresh | Build incremental Adj-RIB-Out or maintain sorted structure per peer for fast full re-advertisement | At ~10k routes, any refresh request |
-| Forwarding unknown attributes as cloned Vec<u8> per route in RIB | Memory pressure when routes with large unknown attributes are numerous | Intern unknown attributes (Arc<Vec<u8>> or similar) for routes that share the same attribute set | At ~100k routes with identical unknown attributes |
+| Scanning all RIB routes on GR timer expiry to find stale entries | O(n) scan at timer fire across full RIB | Index stale routes per peer at mark time; use `HashMap<PeerAddr, Vec<Prefix>>` to track stale set | At ~50k routes with 5+ GR peers restarting simultaneously |
+| Rerunning full decision process for every stale route purged individually | Decision engine invoked once per prefix on stale cleanup | Batch purge: remove all stale routes for a peer, then run decision once | At ~10k routes on GR timer fire |
+| TCP-MD5 key setup cost at accept() time (raw setsockopt per connection) | High setup latency for bursty inbound connections | Pre-set key on listener socket; no per-connection key setup required | Unlikely bottleneck at BGP scale (few peers) |
 
 ---
 
@@ -347,24 +254,25 @@ Derive negotiated capabilities from the OPEN message exchange and store them as 
 
 | Mistake | Risk | Prevention |
 |---------|------|------------|
-| Forwarding unknown optional-transitive attributes without validation | A distant attacker crafts a malformed transitive attribute that travels through your router to a targeted peer, causing that peer to reset its session (BGP attribute escape attack, CVE-2023-4481) | Apply RFC 7606 malformation check BEFORE forwarding: if the attribute value is malformed (e.g., odd length for community), treat-as-withdraw rather than forwarding a corrupt attribute; only forward well-formed unknown attributes |
-| Setting PARTIAL bit to 0 when forwarding unknown transitive attributes | A downstream router that recognises the attribute cannot detect that it was passed through an unaware router; integrity check bypassed | Always set PARTIAL bit (0x20) when forwarding unrecognised optional-transitive attributes |
-| Accepting ROUTE-REFRESH for unknown AFI/SAFI and re-advertising all routes | Full route table dump to peer on any garbage ROUTE-REFRESH; potential DoS | Parse AFI/SAFI; ignore ROUTE-REFRESH for AFI/SAFI values not in negotiated multiprotocol extensions |
+| Accepting BGP sessions from GR-capable peer on TCP disconnect without verifying the peer BGP ID matches the previous session | A spoofed TCP connection from a third party could be treated as a GR restart, causing stale route retention for a peer that is not actually restarting | On new session OPEN during GR hold period, verify BGP ID in the new OPEN matches the BGP ID of the peer whose GR timer is running |
+| Using TCP-MD5 key from the previous session after GR (stale key material) | If keys rotate during GR, the new connection uses the old key, which may not authenticate | Store auth configuration in PeerConfig (immutable), not in ephemeral session state; re-read PeerConfig on every reconnect |
+| Silently proceeding without authentication when `setsockopt` fails | Session runs unauthenticated despite authentication being configured | Treat any `setsockopt(TCP_MD5SIG/TCP_AO_ADD_KEY)` failure as a fatal peer initialization error; log and refuse to connect |
+| Accepting inbound TCP connection without verifying auth is set on the listen socket | First connection before key is set may succeed without authentication | Set auth keys on listener before calling `listen()`, not lazily on first `accept()` |
 
 ---
 
 ## "Looks Done But Isn't" Checklist
 
-- [ ] **Unknown attribute forwarding:** Unknown attributes are stored as `PathAttribute::Unknown` and forwarded with PARTIAL bit set — verify by sending a route with extended community from FRR and confirming it appears in the RIB of a third peer
-- [ ] **4-byte ASN negotiation:** 4-byte-ASN capability is advertised AND the session state tracks whether the peer also negotiated it — verify by checking that AS_PATH encoding changes based on peer capability, not always assuming 4-byte
-- [ ] **AS4_PATH handling:** AS4_PATH (type 17) is explicitly parsed, used for path reconstruction, and stripped from Adj-RIB-Out to 4-byte peers — verify with a mixed 2/4-byte topology
-- [ ] **Route refresh capability gating:** ROUTE-REFRESH messages are only sent to peers that negotiated capability code 2 — verify by checking per-peer state before sending
-- [ ] **Route refresh response completeness:** Responding to ROUTE-REFRESH re-advertises the FULL Adj-RIB-Out for the requested AFI/SAFI — verify by changing an inbound policy and triggering a refresh
-- [ ] **PARTIAL bit preservation:** Re-advertising a received route with PARTIAL bit set does NOT clear the PARTIAL bit — verify by forwarding a route that arrived with PARTIAL bit set and confirming it is preserved on the wire
-- [ ] **AGGREGATOR size handling:** Both 6-byte (2-byte ASN) and 8-byte (4-byte ASN) AGGREGATOR values are accepted — verify by peering with a router using a 2-byte ASN that originates aggregated routes
-- [ ] **Graceful restart NOT advertised:** GR capability (code 64) is absent from the OPEN message — verify that session drops converge quickly (< 5 seconds) rather than waiting 120 seconds for the GR timer
-- [ ] **Capability state cleared on session reset:** Negotiated capabilities from the previous session do not bleed into a re-established session — verify by changing FRR capabilities between session resets
-- [ ] **RFC 9072 OPEN decode:** OPEN messages using extended parameter encoding (parameter type 255 as length-extension signal) are parsed correctly — verify by testing against a peer that forces extended encoding
+- [ ] **GR capability advertisement:** Code 64 is present in the OPEN message AND EoR is sent after the initial Adj-RIB-Out burst — verify by capturing packets: EoR must appear after all route UPDATE messages, not before
+- [ ] **GR helper mode:** On peer TCP disconnect, routes are marked stale (not removed), and the stale-route expiry timer starts — verify by killing the peer process and checking the RIB still contains stale-flagged routes
+- [ ] **GR helper expiry:** When the restart timer fires without EoR received, all stale routes for that peer are removed and a decision run is triggered — verify by setting a short restart timer (10s) and not restarting the peer
+- [ ] **GR helper on EoR receipt:** When EoR is received from a restarted peer, remaining stale routes for that peer are flushed — verify by restarting the peer quickly and confirming stale routes clear only after EoR, not before
+- [ ] **Restarting speaker deferral:** After own restart, route selection is deferred until EoR is received from all GR-capable peers or Selection_Deferral_Timer fires — verify by delaying a peer's EoR artificially and confirming no routes are exported during deferral window
+- [ ] **EoR + BoRR ordering:** If route refresh occurs during GR session setup, BoRR is not sent before the EoR has been sent — verify by triggering SoftReconfigIn during session establishment and confirming BoRR follows EoR in the packet capture
+- [ ] **Enhanced Route Refresh unlocked:** Capability code 70 is advertised AND route refresh still works correctly against FRR — verify by triggering a route refresh after adding code 70 and confirming FRR responds with routes
+- [ ] **TCP-MD5 set before accept:** The MD5 key is set on the TcpListener socket before any accept() call — verify by checking that FRR (with MD5 configured) successfully establishes a BGP session on the first attempt, not just after retry
+- [ ] **TCP-AO kernel probe:** Startup logs show either "TCP-AO available" or "TCP-AO not available (kernel < 6.7)" rather than silently proceeding — verify by running on a < 6.7 kernel (or mocking the probe) and confirming the diagnostic
+- [ ] **Stale routes not FIB-installed:** Stale routes during GR hold period are NOT installed in the FIB (they retain the previous FIB entry, which comes from the forwarding-state-preserved routes) — verify by checking `ip route` during GR hold period
 
 ---
 
@@ -372,14 +280,12 @@ Derive negotiated capabilities from the OPEN message exchange and store them as 
 
 | Pitfall | Recovery Cost | Recovery Steps |
 |---------|---------------|----------------|
-| Unknown attribute forwarding not implemented (routes silently dropped) | LOW | Change the unknown-attribute match arm to create `PathAttribute::Unknown` instead of returning an error; re-run route forwarding tests |
-| AS4_PATH not parsed (path corruption with 2-byte intermediate peers) | MEDIUM | Add explicit AS4_PATH/AS4_AGGREGATOR parsing; implement RFC 6793 path reconstruction algorithm; requires careful testing of edge cases |
-| GR capability advertised without full EoR implementation | LOW | Remove GR capability from the OPEN capability list; session drops will converge quickly again; no code change beyond removing the capability advertisement |
-| PARTIAL bit not set on unknown attribute forwarding | LOW | Add `flags | 0x20` when constructing `PathAttribute::Unknown` from received attributes; no architectural change |
-| Route refresh sent to peer without negotiated capability | LOW | Add per-peer capability check before constructing ROUTE-REFRESH message; targeted fix |
-| AGGREGATOR size mismatch for 2-byte ASN (6-byte rejected) | LOW | Update `parse_aggregator` to accept both 6-byte and 8-byte values based on length; no architectural change |
-| OPEN parse fails for RFC 9072 extended encoding | LOW | Add parameter-type-255 check in `parse_capabilities`; read 2-byte length when encountered; no architectural change |
-| Per-session capability not tracked (encoding uses wrong ASN size) | MEDIUM | Add `NegotiatedCapabilities` struct derived from OPEN exchange; thread it into update encode path; requires session-scoped state change |
+| GR capability advertised without EoR (stale routes held indefinitely) | LOW | Remove code 64 from `encode_capabilities`; sessions will converge immediately again; add EoR logic before re-enabling |
+| Helper mode not implemented (routes removed on disconnect) | HIGH | Add `stale: bool` to `Route`; add per-peer GR timer in peer task; change `remove_peer` to `mark_stale_and_start_timer`; re-run full GR helper test suite |
+| TCP-MD5 set after accept() (no auth on inbound sessions) | MEDIUM | Refactor listener to use `socket2` for socket creation; set key before `listen()`; test all inbound session cases |
+| TCP-AO on wrong kernel (ENOPROTOOPT) | LOW | Add kernel probe at startup; log diagnostic; configure fallback to MD5 or no-auth |
+| FRR #16126 re-triggered (code 70 without code 64) | LOW | Add code 64 to `encode_capabilities` in same commit as code 70; re-run route refresh tests |
+| Stale routes installed in FIB during GR hold | MEDIUM | Add stale-flag check in FIB programming path; only install non-stale routes; retain previous FIB entry for stale prefixes |
 
 ---
 
@@ -387,43 +293,39 @@ Derive negotiated capabilities from the OPEN message exchange and store them as 
 
 | Pitfall | Prevention Phase | Verification |
 |---------|------------------|--------------|
-| Unknown optional-transitive attribute forwarding | v1.1 Phase 1 (attribute completeness) | FRR peer sends route with extended community; third peer receives the route with PARTIAL bit set |
-| AS4_PATH not generated for 2-byte peers | v1.1 Phase 2 (4-byte ASN negotiation) | Mixed 2-byte/4-byte topology; AS paths with large ASNs are not corrupted |
-| AS4_PATH forwarded to 4-byte peers | v1.1 Phase 2 (4-byte ASN negotiation) | 4-byte peer never receives AS4_PATH attribute in an UPDATE; verify with Wireshark |
-| Route refresh capability gating | v1.1 Phase 3 (route refresh) | ROUTE-REFRESH only sent when peer's capability set confirmed at OPEN time |
-| Enhanced Route Refresh (code 70) FRR bug | v1.1 Phase 3 | Do not advertise code 70; verify FRR responds correctly to basic code-2 refresh |
-| GR capability advertised without EoR | v1.1 any phase | GR capability absent from OPEN; session convergence < 5s after session drop |
-| PARTIAL bit not set on forwarded unknown attributes | v1.1 Phase 1 | Wireshark capture shows PARTIAL bit set on re-advertised unknown attributes |
-| AGGREGATOR size mismatch | v1.1 Phase 1 (attribute completeness) | Routes with AGGREGATOR from 2-byte peers are accepted and stored correctly |
-| RFC 9072 OPEN decode | v1.1 Phase 1 (capability infrastructure) | OPEN from a peer advertising many capabilities parses without error |
-| Stale capability state across session reset | v1.1 Phase 3 | Session reset followed by re-establishment uses fresh capabilities from new OPEN |
-| Per-session capability not threaded to encoder | v1.1 Phase 2 | AS_PATH encoding verified against peer capability in unit tests |
+| GR capability without EoR generation | GR Phase 1 — capability + EoR together | Packet capture: EoR UPDATE appears after all initial route UPDATEs |
+| Helper mode not implemented | GR Phase 1 — helper mode | Kill peer BGP process; routes remain stale for restart timer duration |
+| EoR + BoRR ordering violation | GR Phase 1 — EoR generation | Trigger route refresh during session startup; BoRR never precedes EoR |
+| Restarting speaker deferral missing | GR Phase 2 — restarting speaker | Delay a peer's EoR; confirm no route selection during deferral window |
+| FRR helper bug (first failure) | GR Phase 1 — integration test plan | Document and test on second failure; validate correct behavior against BIRD |
+| Enhanced Route Refresh (code 70) re-triggering FRR #16126 | GR Phase 1 — capability advertisement | Add codes 64+70 atomically; verify route refresh works with FRR post-GR |
+| TCP-MD5 set after accept() | TCP Auth Phase 1 | Inbound MD5 session from FRR succeeds on first attempt |
+| TCP-AO kernel version not probed | TCP Auth Phase 2 | Startup probe logged; graceful error on old kernels |
+| TCP-AO and TCP-MD5 coexistence on same socket | TCP Auth Phase 2 | Per-peer auth type is exclusive; mixing is config-rejected |
+| Stale routes not flagged in Route struct | GR Phase 1 (data model) | `Route.stale` field exists; stale routes visible in gRPC GetOperationalState |
+| Stale routes installed in FIB | GR Phase 1 (data model) | `ip route` shows previous forwarding entries, not stale replacements |
 
 ---
 
 ## Sources
 
-- [RFC 6793 — BGP Support for Four-Octet Autonomous System Number Space](https://www.rfc-editor.org/rfc/rfc6793.html) — AS4_PATH rules, AS_TRANS encoding, reconstruction algorithm
-- [RFC 4271 — A Border Gateway Protocol 4 (BGP-4)](https://www.rfc-editor.org/rfc/rfc4271.html) — PARTIAL bit semantics §5.1.8, unknown attribute forwarding
-- [RFC 7606 — Revised Error Handling for BGP UPDATE Messages](https://www.rfc-editor.org/rfc/rfc7606) — Malformation handling, treat-as-withdraw vs attribute-discard
-- [RFC 2918 — Route Refresh Capability for BGP-4](https://www.rfc-editor.org/rfc/rfc2918) — Route refresh message format and capability code
-- [RFC 7313 — Enhanced Route Refresh Capability for BGP-4](https://www.rfc-editor.org/rfc/rfc7313.html) — BoRR/EoRR sequence, error code 7
-- [RFC 4724 — Graceful Restart Mechanism for BGP](https://www.rfc-editor.org/rfc/rfc4724.html) — GR capability, EoR markers, stale routes
-- [RFC 8538 — Notification Message Support for BGP Graceful Restart](https://datatracker.ietf.org/doc/html/rfc8538) — GR triggered by NOTIFICATION
-- [RFC 9072 — Extended Optional Parameters Length for BGP OPEN Message](https://datatracker.ietf.org/doc/html/rfc9072.html) — Extended encoding when capabilities > 255 bytes
-- [RFC 4360 — BGP Extended Communities Attribute](https://www.rfc-editor.org/rfc/rfc4360.html) — Transitive bit in extended community type byte
-- [RFC 8092 — BGP Large Communities Attribute](https://www.rfc-editor.org/rfc/rfc8092.html) — Large community type code 32
-- [BGP Graceful Restart Considered Harmful — ipSpace.net (Jan 2024)](https://blog.ipspace.net/2024/01/bgp-graceful-restart-harmful/) — GR causes 5+ minute convergence delay; do not advertise without full implementation
-- [Grave flaws in BGP Error handling — benjojo.co.uk](https://blog.benjojo.co.uk/post/bgp-path-attributes-grave-error-handling) — Transitive attribute forwarding creates cascading session reset attacks
-- [BGP Path Attribute Filtering — RIPE Labs](https://labs.ripe.net/author/berislav_todorovic/bgp-path-attribute-filtering-a-powerful-tool-to-mitigate-alien-attributes/) — Alien attributes, large communities initial deployment disruption
-- [FRR issue #16126 — BGP does not refresh routes in response to a refresh request (May 2024)](https://github.com/FRRouting/frr/issues/16126) — FRR ties route refresh response to GR capability; enhanced route refresh without GR silently broken
-- [FRR issue #2864 — FRR does not support Enhanced Route Refresh Capability code 70](https://github.com/FRRouting/frr/issues/2864) — Do not advertise code 70 when peering with FRR
-- [FRR PR #19065 — Fix incorrect stripping of transitive extended communities](https://github.com/FRRouting/frr/pull/19065) — Bitmask vs equality bug stripped valid transitive encapsulation communities
-- [FRR issue #20995 — Routes removed immediately on first BGP down without honoring GR restart timer](https://github.com/frrouting/frr/issues/20995) — FRR helper mode bug on first failure
-- [ExaBGP issue #353 — ExaBGP fails parsing AS4_PATH attribute on an AS2 session](https://github.com/Exa-Networks/exabgp/issues/353) — AS4_PATH forwarded to 4-byte session causes crash
-- [draft-haas-idr-bgp-attribute-escape-00 — BGP Attribute Escape](https://www.ietf.org/archive/id/draft-haas-idr-bgp-attribute-escape-00.html) — Design analysis of transitive attribute forwarding as an attack vector
+- [RFC 4724 — Graceful Restart Mechanism for BGP](https://www.rfc-editor.org/rfc/rfc4724.html) — Capability format, EoR definition, helper and restarting speaker procedures, Selection_Deferral_Timer
+- [RFC 8538 — Notification Message Support for BGP Graceful Restart](https://www.rfc-editor.org/rfc/rfc8538.html) — N bit, hard reset, NOTIFICATION-triggered GR
+- [RFC 7313 — Enhanced Route Refresh Capability for BGP-4](https://www.rfc-editor.org/rfc/rfc7313.html) — BoRR/EoRR ordering relative to EoR (§3 interaction rules)
+- [RFC 2385 — Protection of BGP Sessions via the TCP MD5 Signature Option](https://www.rfc-editor.org/rfc/rfc2385.html) — TCP-MD5 setsockopt semantics
+- [RFC 5925 — The TCP Authentication Option](https://www.rfc-editor.org/rfc/rfc5925.html) — TCP-AO master key tuple, algorithm negotiation
+- [TCP Authentication Option Linux implementation — kernel.org](https://docs.kernel.org/networking/tcp_ao.html) — `TCP_AO_ADD_KEY`, `TCP_AO_DEL_KEY`, `TCP_AO_INFO` setsockopt reference; no port matching limitation; MD5/AO coexistence prohibition; accept() race condition
+- [BGP Graceful Restart Considered Harmful — ipSpace.net (Jan 2024)](https://blog.ipspace.net/2024/01/bgp-graceful-restart-harmful/) — GR causes 2-5+ minute convergence delays; do not advertise without full EoR implementation
+- [FRR issue #20995 — Routes removed immediately on first BGP down without honoring GR restart timer](https://github.com/frrouting/frr/issues/20995) — FRR helper bug: first failure bypasses restart timer
+- [FRR issue #8425 — BGP incorrectly withdraws routes on GR capable routers](https://github.com/FRRouting/frr/issues/8425) — NOTIFICATION path does not activate GR helper without RFC 8538
+- [FRR issue #16126 — BGP does not refresh routes without GR capability](https://github.com/FRRouting/frr/issues/16126) — FRR ties BoRR/EoRR handling to GR capability code 64
+- [Linux Kernel 6.7 — TCP-AO merged](https://9to5linux.com/linux-kernel-6-7-officially-released-this-is-whats-new) — TCP-AO available from Linux 6.7 (January 2024)
+- [TCP-AO BGP Labs — ipSpace.net](https://bgplabs.net/basic/9-ao/) — Practical TCP-AO configuration and BGP authentication setup
+- [TCP MD5 — blog.habets.se](https://blog.habets.se/2019/11/TCP-MD5.html) — TCP_MD5SIG setsockopt on listen sockets; IPv4/IPv6 complications
+- [GoBGP issue #2524 — Graceful restart causes slow initialization](https://github.com/osrg/gobgp/issues/2524) — Real-world GR deferral timer interaction causing slow startup
+- [BIRD BGP Graceful Restart and BFD — bird-users mailing list](https://bird.network.cz/pipermail/bird-users/2016-December/010757.html) — BIRD only activates GR if session does not close cleanly; administrative shutdown defeats GR
 
 ---
 
-*Pitfalls research for: OpenRouter v1.1 BGP production readiness — adding attributes, capability negotiation, route refresh, graceful restart*
+*Pitfalls research for: OpenRouter v2.0 — Graceful Restart (RFC 4724) and TCP session authentication (RFC 2385 / RFC 5925)*
 *Researched: 2026-03-20*

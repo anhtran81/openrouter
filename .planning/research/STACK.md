@@ -1,208 +1,319 @@
 # Stack Research
 
-**Domain:** BGP Production Readiness (v1.1) — additions to existing BGP router
+**Domain:** BGP v2.0 — Graceful Restart (RFC 4724) + TCP-MD5/TCP-AO Authentication
 **Researched:** 2026-03-20
-**Confidence:** HIGH
+**Confidence:** HIGH (GR: HIGH, TCP-MD5: HIGH, TCP-AO: MEDIUM — kernel version dependency)
 
 ---
 
 ## Context
 
-This document covers only NEW stack needs for v1.1. The existing stack (Rust, Tokio, bytes, tokio-util,
-nom, bitflags, ipnetwork, iptrie, rtnetlink, tonic, mockall, anyhow, thiserror, tracing) is validated and
-unchanged. The codebase already has: BGP FSM, UPDATE parser, RIB pipeline, policy engine, FIB sync,
-eBGP/iBGP/RR, gRPC management, and capability negotiation for 4-byte ASN + route refresh.
+This document covers ONLY new stack needs for v2.0. The existing stack (Rust, tokio 1.x, bytes,
+tokio-util, nom, bitflags, ipnetwork, iptrie, rtnetlink, netlink-packet-route, tonic, mockall,
+anyhow, thiserror, tracing) is validated and unchanged.
 
-The question is: what, if anything, needs to be ADDED to the Cargo.toml for v1.1?
+The existing codebase already uses `tokio::net::TcpSocket` with `as_raw_fd()` (in `peer_manager.rs`)
+for local address binding before connect. This is the same pattern needed for setting TCP auth socket
+options — the infrastructure is already present.
 
 ---
 
-## Verdict: No New Crates Required
+## Verdict: One New Crate Required (libc)
 
-After surveying what v1.1 needs and what the existing stack provides, **all v1.1 features can be built
-using only crates already in Cargo.toml.** The rationale for each feature area is below.
+For v2.0, **one new crate is required: `libc`**. Both TCP-MD5 and TCP-AO are set via raw `setsockopt`
+calls with kernel structs that neither `socket2` nor `nix` expose at a high level. The `libc` crate
+provides the FFI bindings and constant values (`TCP_MD5SIG = 14`, `TCP_AO_ADD_KEY = 38`) needed to
+call these kernel interfaces directly.
+
+Graceful Restart requires zero new crates — it is pure protocol state machine work using tokio timers
+and RIB annotation already in place.
+
+---
+
+## Recommended Stack Delta
+
+### New Crate
+
+| Crate | Version | Purpose | Why |
+|-------|---------|---------|-----|
+| `libc` | `0.2` | Raw setsockopt for TCP_MD5SIG and TCP_AO_ADD_KEY | Only crate that exposes `TCP_MD5SIG` constant and `libc::setsockopt` FFI for Linux. socket2 v0.6.3 and nix v0.30.1 do not expose these options. |
+
+### No Changes Required For
+
+| Area | Reason |
+|------|--------|
+| Graceful Restart timers | `tokio::time::Sleep::reset()` (already present via tokio full features) handles stale-route timer |
+| GR state in RIB | Add `stale: bool` field to existing route entry struct — no new crate |
+| GR capability codec | RFC 4724 capability is a simple TLV — `bytes` (already present) handles encoding |
+| GR End-of-RIB marker | Empty UPDATE message with AFI/SAFI — existing `BgpMessage` encoding handles this |
+| TCP socket access | `tokio::net::TcpSocket::as_raw_fd()` already used in `peer_manager.rs` |
 
 ---
 
 ## Feature-by-Feature Stack Analysis
 
-### 1. Additional Path Attributes (ATOMIC_AGGREGATE, AGGREGATOR, Extended Communities, Large Communities)
+### 1. Graceful Restart (RFC 4724)
 
-**Existing support:** The codebase already has `PathAttribute::AtomicAggregate` and
-`PathAttribute::Aggregator` variants in `attributes.rs`. These just need to be wired into the UPDATE
-parser (`update.rs`).
+**What needs to change:**
 
-**Extended communities (type 16, RFC 4360):** An 8-byte value per community entry. Parsing is:
-read attribute body, split into 8-byte chunks, represent as `Vec<u64>` or `Vec<[u8;8]>`. No library
-needed — `nom` (already present) handles this with `nom::multi::many0` + `nom::bytes::complete::take`.
+**Capability codec** (`src/bgp/capabilities.rs`): Add capability code 64. The wire format is:
+2-byte field (Restart State R-bit + Restart Time in seconds) + per-AFI entries (AFI 2 bytes,
+SAFI 1 byte, flags 1 byte). All parsing uses existing `bytes::Buf` / `bytes::BufMut` — no new crate.
 
-**Large communities (type 32, RFC 8092):** A 12-byte value per community (Global Admin 4 bytes +
-Local Data Part 1 4 bytes + Local Data Part 2 4 bytes). Same approach — `nom` parses fixed-size chunks.
-No library needed.
+**RIB route entry**: Add a `stale: bool` flag (or wrap entries in a `StaleRoute` enum variant)
+to routes received from a peer. When the peer session drops and the peer advertised GR, mark all
+its routes stale instead of withdrawing them. When End-of-RIB arrives, sweep and remove any
+remaining stale entries. This is a struct field addition — no new crate.
 
-**4-byte AS_PATH / AS4_PATH (type 17) / AS4_AGGREGATOR (type 18):** The existing `AsPath` struct already
-stores ASNs as `u32` (4-byte). AS4_PATH is parsed identically to AS_PATH. No new data structures or
-libraries needed.
+**Stale-route timer**: RFC 4724 mandates an upper-bound timer on stale retention (default 120s,
+configurable). Use `tokio::time::sleep()` already available from `tokio = { features = ["full"] }`.
+Pin the future and call `Sleep::reset(new_deadline)` if the peer reconnects to cancel the stale
+sweep early. This is the same pattern already used in the FSM for connect-retry and hold timers.
 
-**What to add to `PathAttribute` enum:**
+**Selection deferral timer (Restarting Speaker role)**: When our router itself restarts with GR,
+defer route selection until End-of-RIB is received from all GR-capable peers or the
+`Selection_Deferral_Timer` fires. Again, `tokio::time::sleep()` — no new crate.
+
+**End-of-RIB generation**: Send an empty UPDATE (no withdrawn routes, no NLRI, no path attributes
+other than MP_REACH_NLRI for non-IPv4) after advertising all routes post-restart. For IPv4
+unicast (v2.0 scope), this is an UPDATE with empty WITHDRAWN and empty NLRI fields — existing
+`bytes::BytesMut` encoding handles it.
+
+**No new crate needed.** All GR logic is state machine + timer coordination + RIB annotation.
+
+**Confidence: HIGH** — RFC 4724 is well-specified. tokio timers are proven in the existing FSM.
+
+---
+
+### 2. TCP-MD5 (RFC 2385)
+
+**How it works at the kernel level:**
+Set `TCP_MD5SIG` (= 14) socket option on the TCP socket before `connect()` (outgoing) or on the
+listening socket before `accept()` (incoming). The option takes a `tcp_md5sig` struct:
+
+```c
+struct tcp_md5sig {
+    struct sockaddr_storage  tcpm_addr;       // peer address
+    __u8    tcpm_flags;
+    __u8    tcpm_prefixlen;
+    __u16   tcpm_keylen;                      // key length (max 80)
+    __u32   tcpm_ifindex;
+    __u8    tcpm_key[TCP_MD5SIG_MAXKEYLEN];  // the password (80 bytes max)
+};
+```
+
+The kernel signs every TCP segment with HMAC-MD5 over (source IP, dest IP, source port, dest port,
+TCP header, payload). The peer must have the same key configured. If signatures don't match, the
+segment is silently dropped — the TCP connection never establishes.
+
+**Rust implementation pattern:**
+
+`tokio::net::TcpSocket` implements `AsRawFd`. Call `as_raw_fd()` before `connect()` (for outgoing)
+to get the file descriptor, then call `libc::setsockopt` with the struct. For incoming connections,
+set the option on the `TcpListener` socket before `bind()`.
+
 ```rust
-ExtCommunity(Vec<[u8; 8]>),           // type 16, RFC 4360
-LargeCommunity(Vec<LargeCommunity>),   // type 32, RFC 8092
-As4Path(AsPath),                       // type 17, RFC 6793
-As4Aggregator { asn: u32, addr: Ipv4Addr }, // type 18, RFC 6793
+// Conceptual — actual implementation in peer_manager.rs
+use std::os::unix::io::AsRawFd;
+
+let socket = tokio::net::TcpSocket::new_v4()?;
+// Build tcp_md5sig struct via libc types
+let md5sig = libc::tcp_md5sig {
+    tcpm_addr: /* sockaddr_storage for peer */,
+    tcpm_flags: 0,
+    tcpm_prefixlen: 32,
+    tcpm_keylen: key.len() as u16,
+    tcpm_ifindex: 0,
+    tcpm_key: /* key bytes padded to 80 */,
+};
+unsafe {
+    libc::setsockopt(
+        socket.as_raw_fd(),
+        libc::IPPROTO_TCP,
+        libc::TCP_MD5SIG,
+        &md5sig as *const _ as *const libc::c_void,
+        std::mem::size_of::<libc::tcp_md5sig>() as libc::socklen_t,
+    );
+}
+socket.connect(peer_addr).await?;
 ```
 
-No new crate. `nom` + `bytes` + existing `bitflags` handle all parsing.
+**Why libc, not socket2 or nix:**
+- `socket2` v0.6.3 — does NOT expose `TCP_MD5SIG` or any authentication socket options. Confirmed
+  by reviewing the full method list at docs.rs/socket2. Would need raw fd access anyway.
+- `nix` v0.30.1 — `sockopt.rs` does NOT include `TcpMd5Sig` in its `sockopt_impl!` macro
+  definitions. The macro framework makes adding it feasible but it is not currently exposed.
+- `libc` v0.2 — defines `TCP_MD5SIG = 14`, `libc::tcp_md5sig` struct, and `libc::setsockopt`
+  on Linux targets. This is the authoritative path to kernel socket options.
 
-**Confidence: HIGH** — Verified against Holo BGP `holo-bgp/src/packet/attribute.rs`, which implements
-all of these using only the same building-block crates.
+**Kernel requirement:** `CONFIG_TCP_MD5SIG=y` must be enabled (standard on Ubuntu/Debian server
+kernels). The containerlab VM running on Linux 6.8.0-100-generic (confirmed in env) will have it.
+FRR and BIRD both use TCP-MD5 in production — the Containerlab FRR/BIRD images have tested kernels.
 
----
-
-### 2. 4-Byte ASN Capability Negotiation
-
-**Status: Already implemented.** `capabilities.rs` already parses and encodes capability code 65
-(FourOctetAsn). `messages.rs` already sets `my_as = AS_TRANS` when the local ASN > 65535. The v1.1
-work is extending the UPDATE parser to correctly handle AS4_PATH/AS4_AGGREGATOR path attributes
-when speaking with 2-byte-only peers — this is pure protocol logic with no new library dependency.
-
-**Confidence: HIGH** — Code inspection confirms implementation is present.
-
----
-
-### 3. Route Refresh (RFC 2918)
-
-**Status: Capability already negotiated.** `capabilities.rs` already encodes/decodes capability code 2
-(RouteRefresh). The v1.1 work is:
-1. Add `BgpMessage::RouteRefresh` variant to `messages.rs` (type code 5, body = AFI 2 bytes + SAFI 1 byte)
-2. Handle incoming ROUTE-REFRESH in the FSM: re-walk Adj-RIB-Out and re-advertise all routes to peer
-
-Both are pure protocol logic. `bytes` already in use for encoding. No new crate needed.
-
-**Confidence: HIGH** — RFC 2918 is simple (3-byte body). Tokio timers already handle FSM timing.
+**Confidence: HIGH** — libc `TCP_MD5SIG` constant confirmed at value 14 in `unix/linux_like/mod.rs`
+in libc 0.2.183. The pattern of `TcpSocket::as_raw_fd()` + `libc::setsockopt` is documented in
+tokio's own `TcpSocket` docs as the recommended path for options not directly exposed.
 
 ---
 
-### 4. Graceful Restart (RFC 4724)
+### 3. TCP-AO (RFC 5925)
 
-**Scope for v1.1:** Advertise the Graceful Restart capability in OPEN messages and handle the
-Receiving Speaker role (retain stale routes when peer restarts, honor the restart timer).
-Full Restarting Speaker role (preserving FIB across own restart) is out of scope for v1.1 per
-PROJECT.md's "Out of Scope" list — "High availability / graceful restart — v2 concern."
+**Why TCP-AO matters:** TCP-AO supersedes TCP-MD5. It supports multiple simultaneous keys
+(enabling hitless key rotation), stronger algorithms (HMAC-SHA1, AES-128-CMAC), and per-connection
+replay protection. RFC 5925 is the recommended standard for new BGP deployments.
 
-**What v1.1 needs (Receiving Speaker only):**
-- Add capability code 64 to `capabilities.rs` (Graceful Restart capability encoding)
-- Add a `stale` flag to RIB route entries to mark routes from a restarting peer
-- Use `tokio::time::sleep` (already available via `tokio = { version = "1", features = ["full"] }`)
-  for the restart timer — no additional timer library needed
+**Linux kernel support:** TCP-AO merged into Linux mainline in **kernel 6.7** (January 2024).
+The implementation adds approximately 5,000 lines of networking code. The running kernel in this
+environment is 6.8.0-100-generic, which includes TCP-AO support.
 
-No new crate needed. The graceful restart capability wire format (capability code 64, RFC 4724 §3)
-is a simple TLV with a 2-byte restart flags+time field plus per-AFI entries.
+**Socket API:** Set `TCP_AO_ADD_KEY` (= 38) via `setsockopt` with `struct tcp_ao_add`:
 
-**Confidence: HIGH** — RFC 4724 capability is straightforward. Tokio timers are already present.
-Full GR (Restarting Speaker) is correctly deferred to v2.
-
----
-
-### 5. Enhanced Error Handling (RFC 7606)
-
-**Status: Partially implemented.** `attributes.rs` already defines `UpdateParseError` with
-`TreatAsWithdraw`, `AttributeDiscard`, and `SessionReset(NotificationMessage)` variants — exactly
-the three RFC 7606 error handling outcomes.
-
-The v1.1 work is ensuring the UPDATE parser correctly applies these outcomes per RFC 7606 §7:
-- `ORIGIN`, `AS_PATH`, `NEXT_HOP`, `MULTI_EXIT_DISC`, `LOCAL_PREF` malformation → `TreatAsWithdraw`
-- `ATOMIC_AGGREGATE`, `AGGREGATOR` malformation → `AttributeDiscard`
-- Unknown optional transitive → forward with PARTIAL bit set (already handled by `Unknown` variant)
-
-**What to add:**
-- Extend `parse_path_attributes()` in `update.rs` to return per-attribute error disposition
-- Correct CEASE NOTIFICATION subcodes (RFC 4486) for the FSM
-
-No new crate needed. `thiserror` (already present) handles typed error propagation.
-
-**Confidence: HIGH** — The error type framework already exists; implementation is protocol logic.
-
----
-
-### 6. FRR/BIRD Interoperability Improvements
-
-**Common interop failures (from FRR issue tracker and BGP community reports):**
-
-1. **Capability handling in OPEN:** Peers send capabilities that the implementation doesn't recognize.
-   Fix: ensure unknown capabilities are silently ignored (RFC 5492) — already implemented in
-   `capabilities.rs` with `tracing::debug!` for unknowns.
-
-2. **MP-BGP capability (code 1):** FRR always advertises multiprotocol extensions even for IPv4 unicast.
-   The `capabilities.rs` already parses code 1 (`MultiprotocolExtensions`). The FSM needs to handle
-   receiving this capability without erroring.
-
-3. **Route Refresh negotiation:** FRR sends ROUTE-REFRESH messages when it wants a full re-advertisement.
-   This requires the Route Refresh message handler (see item 3 above).
-
-4. **4-byte ASN interop:** Peers that only support 2-byte ASNs need AS4_PATH handling. Already partly
-   covered by the AS_TRANS mechanism.
-
-No new crate needed. All interop improvements are protocol logic fixes.
-
-**Confidence: MEDIUM** — Based on documented FRR behavior and RFC 5492. Specific interop bugs
-may be discovered in lab testing that require additional investigation.
-
----
-
-## Recommended Cargo.toml Delta
-
-```toml
-# No additions required for v1.1 features.
-# All implementation is pure protocol logic using existing building blocks.
+```c
+struct tcp_ao_add {
+    struct sockaddr_storage addr;        // peer address
+    char    alg_name[64];               // e.g. "hmac(sha1)", "cmac(aes128)"
+    __s32   ifindex;
+    __u32   set_current  :1,
+            set_rnext    :1,
+            reserved     :30;
+    __u8    prefix;
+    __u8    sndid;                       // SendID for outgoing
+    __u8    rcvid;                       // RecvID to match incoming
+    __u8    maclen;                      // MAC length in bytes
+    __u8    keyflags;
+    __u8    keylen;
+    __u8    key[TCP_AO_MAXKEYLEN];      // 80 bytes max
+} __attribute__((aligned(8)));
 ```
 
-The existing `Cargo.toml` is sufficient:
+**Rust implementation:** Same pattern as TCP-MD5 — `TcpSocket::as_raw_fd()` + `libc::setsockopt`.
+The `libc` crate does NOT yet define `tcp_ao_add` or `TCP_AO_ADD_KEY` as of v0.2.183. This means
+the struct must be defined inline in the codebase as a `#[repr(C)]` type:
+
+```rust
+const TCP_AO_ADD_KEY: libc::c_int = 38;
+const TCP_AO_MAXKEYLEN: usize = 80;
+
+#[repr(C, align(8))]
+struct TcpAoAdd {
+    addr: libc::sockaddr_storage,
+    alg_name: [libc::c_char; 64],
+    ifindex: i32,
+    flags: u32,           // set_current:1 + set_rnext:1 + reserved:30
+    prefix: u8,
+    sndid: u8,
+    rcvid: u8,
+    maclen: u8,
+    keyflags: u8,
+    keylen: u8,
+    key: [u8; TCP_AO_MAXKEYLEN],
+}
+```
+
+**Phasing recommendation:** Implement TCP-MD5 first (simpler, broader kernel compatibility, FRR/BIRD
+already support it for integration testing). Implement TCP-AO second, gated on a config flag.
+Both use the same `libc::setsockopt` pattern — TCP-AO adds the inline struct definition.
+
+**Kernel version gate:** TCP-AO requires kernel >= 6.7. The current environment (6.8.0) satisfies
+this. The Containerlab FRR image must also run a kernel or use host networking — verify during
+implementation. FRR's TCP-AO support (issue #7240) was tracked but not yet merged as of 2024.
+BIRD's TCP-AO support status needs verification during the phase.
+
+**Confidence: MEDIUM** — TCP-AO kernel API confirmed from Linux docs and kernel source (`linux/tcp.h`).
+Libc struct definition requires manual FFI (libc doesn't expose it yet). FRR interop status needs
+phase-specific research since FRR's TCP-AO support may not be production-ready.
+
+---
+
+## Cargo.toml Delta
 
 ```toml
 [dependencies]
-tokio       = { version = "1", features = ["full"] }   # timers for GR restart timer
-tokio-util  = { version = "0.7", features = ["codec"] } # BGP framing
-bytes       = "1"                                        # byte manipulation
-nom         = "7"                                        # attribute parsing
-bitflags    = "2"                                        # attribute flags
-ipnetwork   = "0.20"                                     # IP prefix types
-thiserror   = "2"                                        # typed errors
-tracing     = "0.1"                                      # structured logging
+# --- existing entries unchanged ---
+tokio      = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+bytes      = "1"
+nom        = "7"
+# ... all other existing deps ...
+
+# NEW for v2.0
+libc       = "0.2"   # TCP_MD5SIG / TCP_AO setsockopt FFI (Linux only)
 ```
+
+The `libc` crate is already an indirect dependency (pulled in by `rtnetlink` and other crates).
+Adding it as a direct dependency simply makes the version explicit and the usage intentional.
+
+---
+
+## Integration Points With Existing Stack
+
+### peer_manager.rs — Primary Integration Site
+
+The existing outgoing connection code in `peer_manager.rs` already uses `tokio::net::TcpSocket::new_v4()`
+with `bind()` before `connect()`. The TCP auth socket option must be set on this same socket
+object, after creation and before `connect()`. The call site is:
+
+```
+// current (line ~227 in peer_manager.rs):
+match tokio::net::TcpSocket::new_v4() {
+    Ok(socket) => match socket.bind(bind_addr) {
+        Ok(()) => socket.connect(addr).await,
+```
+
+For auth-enabled peers, set the socket option between `new_v4()` and `connect()`:
+
+```
+socket created → [set TCP_MD5SIG or TCP_AO_ADD_KEY here] → bind → connect
+```
+
+For the listener (incoming connections), the `TcpListener` in `peer_manager.rs` is created via
+`TcpListener::bind(...)`. To authenticate incoming connections, the MD5/AO option must be set
+on a `socket2::Socket` before converting to `TcpListener`, since `TcpListener` doesn't expose
+raw fd setting before bind. The pattern is:
+
+```rust
+// socket2 for listener path only (already an indirect dep via rtnetlink)
+let listener_sock = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+listener_sock.set_reuse_address(true)?;
+// set TCP_MD5SIG on listener_sock.as_raw_fd() via libc::setsockopt
+listener_sock.bind(&addr.into())?;
+listener_sock.listen(128)?;
+let std_listener: std::net::TcpListener = listener_sock.into();
+let tokio_listener = tokio::net::TcpListener::from_std(std_listener)?;
+```
+
+Note: `socket2` is likely already an indirect dependency. Adding it as a direct dep for the
+listener path is optional — `libc::setsockopt` can also be called directly on the raw fd of
+the `TcpListener` using `std::os::unix::io::AsRawFd`.
+
+### session.rs — GR State Machine Integration
+
+The `session.rs` FSM handles the ESTABLISHED state. GR adds:
+- On session drop for a GR-capable peer: transition to a new `StaleRetention` state instead of
+  immediately triggering route withdrawal. Fire a `tokio::time::sleep(restart_time)` future.
+- On reconnect before timer fires: cancel stale sweep, proceed to normal OPEN exchange.
+- On timer expiry: sweep stale routes and notify RIB pipeline.
+
+The existing `select!` loop in `session.rs` already handles multiple concurrent futures. Adding
+the stale-route timer as another arm in the select is the natural integration point.
+
+### bgp/capabilities.rs — GR Capability
+
+Add `GracefulRestart` variant to the capabilities enum with fields: `restart_state_bit: bool`,
+`restart_time: u16`, `per_afi_flags: Vec<(Afi, Safi, ForwardingState)>`. Encoding/decoding follows
+the existing `CapabilityCode` pattern using `bytes::Buf` / `bytes::BufMut`.
 
 ---
 
 ## Alternatives Considered
 
-### num_enum / num-derive for type codes
-
-**Option:** Add `num_enum = "0.7"` to derive `TryFromPrimitive` / `IntoPrimitive` for BGP type code
-enums (attribute types, capability codes, error codes).
-
-**Decision: Not needed.** The codebase uses `match` on raw `u8` values for type dispatch, which is
-idiomatic Rust for protocol parsers. The existing approach (constants in `pub mod attr_type { ... }`)
-is clear and requires no additional dependency. The `num_enum` crate adds value when you have many
-numeric enum conversions with complex fallback logic — not the case here.
-
-**If the codebase grows to 20+ attribute types:** `num_enum = "0.7"` would reduce boilerplate in
-`TryFrom<u8>` conversions. This is a nice-to-have, not a requirement.
-
-### chrono for timestamps
-
-**Option:** Add `chrono = "0.4"` for route age tracking (used by Holo BGP).
-
-**Decision: Not needed for v1.1.** Route age / uptime tracking is useful for operational state
-reporting but is not required for protocol correctness features targeted in v1.1. Defer to v1.2
-or later when the management interface needs route timestamps.
-
-### serde_with for IP address serialization
-
-**Option:** Add `serde_with = "3"` for ergonomic serde of IP addresses and community values.
-
-**Decision: Not needed for v1.1.** The management interface uses gRPC/protobuf (not JSON/serde)
-for operational state. Serde is only used for config file parsing (TOML), where `Ipv4Addr`'s
-default `Display`/`FromStr` via the toml crate is sufficient.
+| Recommended | Alternative | Why Not |
+|-------------|-------------|---------|
+| `libc` direct setsockopt | `nix` crate sockopt | nix does not expose TCP_MD5SIG or TCP_AO_ADD_KEY — would need to upstream first or use private fork |
+| `libc` direct setsockopt | `socket2` custom option | socket2 `set_sockopt_raw()` exists but requires the same unsafe block and constant definition — no benefit over libc |
+| Inline `TcpAoAdd` repr(C) struct | `bindgen` on tcp.h | bindgen adds a build-time C dependency; the struct has 5 fields and fits in 20 lines of Rust |
+| `tokio::time::sleep` for GR timer | `tokio_util::time::DelayQueue` | DelayQueue is for many simultaneous expiries (O(N) peers). One timer per peer session — plain Sleep is simpler |
+| Implement TCP-MD5 before TCP-AO | Implement both simultaneously | MD5 has simpler kernel struct, FRR/BIRD support it today. AO has FRR interop uncertainty. Phase MD5 first, validate in lab, then add AO. |
 
 ---
 
@@ -210,54 +321,52 @@ default `Display`/`FromStr` via the toml crate is sufficient.
 
 | Avoid | Why | Use Instead |
 |-------|-----|-------------|
-| bgp-rs | Last updated 2022, no extended community / large community support, codec-only | Implement in-tree with nom |
-| bgpkit-parser | MRT file parser — wrong use case | N/A |
-| zettabgp | Stale (2022), no active maintenance | Implement in-tree with nom |
-| num_enum | Overkill for current scale; adds proc-macro compile time | match on u8 constants |
-| chrono | Not needed until operational timestamps are required | std::time::Instant for timers |
+| `openssl` | Heavyweight TLS library; MD5/AO are kernel-computed, not userspace crypto | `libc` setsockopt — kernel does the crypto |
+| `hmac` / `md-5` crates | TCP-MD5 signature is computed by the kernel, not application | `libc::setsockopt(TCP_MD5SIG)` with the key — kernel handles HMAC-MD5 |
+| `ring` / `rustls` | Same as openssl — session-layer crypto, wrong abstraction for TCP options | `libc` setsockopt |
+| `nix` | Does not expose TCP_MD5SIG or TCP_AO — would need feature addition | `libc` directly |
+| `bindgen` | Overkill for 2 structs from tcp.h | Inline `#[repr(C)]` struct definitions |
 
 ---
 
-## Integration Constraints
+## Kernel Version Requirements
 
-### nom version
+| Feature | Minimum Kernel | Current Env | Status |
+|---------|---------------|-------------|--------|
+| TCP-MD5 (CONFIG_TCP_MD5SIG) | 2.6.20+ (2007) | 6.8.0 | Available |
+| TCP-MD5 prefix support | 4.14 | 6.8.0 | Available |
+| TCP-AO (CONFIG_TCP_AO) | 6.7 (Jan 2024) | 6.8.0 | Available |
 
-The existing `nom = "7"` (not `nom = "8"`) should be maintained. `nom` 8 is a significant rewrite
-with different API surface. There is no compelling reason to upgrade for v1.1 features — `nom` 7
-has all required combinators (`take`, `map`, `many0`, `all_consuming`).
+The Containerlab lab VMs inherit the host kernel (6.8.0) when using network namespaces, which is the
+standard Containerlab mode. Both features are available without any kernel patching.
 
-**Confidence: HIGH** — nom 7 API is sufficient for all planned attribute parsing.
+---
 
-### tokio features
+## Version Compatibility
 
-`tokio = { version = "1", features = ["full"] }` already includes `tokio::time` (needed for graceful
-restart timer), `tokio::sync` (channels for RIB pipeline), and `tokio::net` (TCP sockets). No feature
-additions needed.
-
-**Confidence: HIGH** — Verified against tokio 1.x feature documentation.
-
-### rtnetlink / netlink-packet-route
-
-`rtnetlink = "0.20"` and `netlink-packet-route = "0.28"` are the current versions confirmed in
-Cargo.toml. These are not affected by v1.1 BGP features (FIB sync is unchanged).
+| Package | Version | Notes |
+|---------|---------|-------|
+| `libc` | 0.2 (latest 0.2.180+) | `TCP_MD5SIG` constant available since early 0.2.x; `tcp_md5sig` struct defined in `unix/linux_like/mod.rs` |
+| tokio | 1.x (latest 1.50.0) | `TcpSocket::as_raw_fd()` and `TcpStream::as_raw_fd()` stable since tokio 1.0 |
+| socket2 | N/A (not adding) | Current 0.6.3; does not expose TCP auth options |
+| nix | N/A (not adding) | Current 0.30.1; does not expose TCP auth options |
 
 ---
 
 ## Sources
 
-- Holo BGP Cargo.toml — `https://raw.githubusercontent.com/holo-routing/holo/master/holo-bgp/Cargo.toml` — verified v1.1 attribute set; HIGH confidence
-- Holo workspace Cargo.toml — `https://raw.githubusercontent.com/holo-routing/holo/master/Cargo.toml` — workspace dependency versions (num-traits 0.2, num-derive 0.4, chrono 0.4, serde_with 3.16); HIGH confidence
-- Holo BGP attribute.rs — `https://github.com/holo-routing/holo/blob/master/holo-bgp/src/packet/attribute.rs` — confirmed EXT_COMMUNITY, LARGE_COMMUNITY, AS4_PATH, AS4_AGGREGATOR all implemented without new crates; HIGH confidence
-- RFC 4360 — BGP Extended Communities Attribute — `https://www.rfc-editor.org/rfc/rfc4360` — wire format verified; HIGH confidence
-- RFC 8092 — BGP Large Communities — `https://www.rfc-editor.org/rfc/rfc8092` — 12-byte encoding confirmed; HIGH confidence
-- RFC 6793 — BGP 4-Byte ASN — `https://www.rfc-editor.org/rfc/rfc6793.html` — AS4_PATH / AS4_AGGREGATOR semantics; HIGH confidence
-- RFC 2918 — Route Refresh — `https://datatracker.ietf.org/doc/html/rfc2918` — type code 5, 3-byte body; HIGH confidence
-- RFC 4724 — Graceful Restart — `https://www.rfc-editor.org/rfc/rfc4724.html` — capability wire format; HIGH confidence
-- RFC 7606 — Revised Error Handling — `https://www.rfc-editor.org/rfc/rfc7606` — treat-as-withdraw / attribute discard rules; HIGH confidence
-- num_enum docs.rs — `https://docs.rs/num_enum/latest/num_enum/` — v0.7.6, considered and rejected; MEDIUM confidence
-- Codebase inspection — `src/bgp/attributes.rs`, `src/bgp/capabilities.rs`, `src/bgp/messages.rs`, `src/bgp/update.rs` — confirmed existing implementation state; HIGH confidence
+- `docs.rs/libc/latest/libc/constant.TCP_MD5SIG.html` — TCP_MD5SIG = 14, available in libc 0.2.183 on Linux; HIGH confidence
+- `docs.rs/socket2/latest/socket2/struct.Socket.html` — socket2 v0.6.3 full method list inspected, no TCP auth methods; HIGH confidence
+- `github.com/nix-rust/nix/blob/master/src/sys/socket/sockopt.rs` — nix sockopt_impl! macros inspected, no TcpMd5Sig defined; HIGH confidence
+- `docs.kernel.org/networking/tcp_ao.html` — Linux kernel TCP-AO documentation, socket options TCP_AO_ADD_KEY etc.; HIGH confidence
+- `github.com/torvalds/linux/blob/master/include/uapi/linux/tcp.h` — tcp_md5sig struct (TCP_MD5SIG_MAXKEYLEN=80), tcp_ao_add struct, constant values; HIGH confidence
+- `docs.rs/tokio/latest/tokio/net/struct.TcpSocket.html` — as_raw_fd() confirmed, from_raw_fd() confirmed, tokio 1.50.0; HIGH confidence
+- `kernelnewbies.org/Linux_6.7` — TCP-AO merged in Linux 6.7; MEDIUM confidence (cross-check with LWN.net below)
+- `lwn.net/Articles/940178/` — "net/tcp: Add TCP-AO support" patch merged; HIGH confidence kernel 6.7
+- `blog.habets.se/2019/11/TCP-MD5.html` — TCP-MD5 practical implementation notes; MEDIUM confidence (older but technically accurate)
+- Codebase inspection `src/peer_manager.rs` lines 221-246 — confirmed TcpSocket::new_v4() + as_raw_fd() pattern already in use; HIGH confidence
 
 ---
 
-*Stack research for: BGP Production Readiness (v1.1)*
+*Stack research for: BGP v2.0 Graceful Restart + TCP-MD5/AO Authentication*
 *Researched: 2026-03-20*
