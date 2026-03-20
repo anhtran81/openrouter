@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v1.1
 milestone_name: BGP Production Readiness
 status: unknown
-stopped_at: "Completed 10-03-PLAN.md: AS4_PATH/AS4_AGGREGATOR parsing and RFC 6793 reconstruction"
-last_updated: "2026-03-20T02:19:21.790Z"
+stopped_at: "Completed 11-01-PLAN.md: Capability tracking and session state"
+last_updated: "2026-03-20T02:49:38.543Z"
 progress:
   total_phases: 3
   completed_phases: 1
-  total_plans: 3
-  completed_plans: 3
+  total_plans: 5
+  completed_plans: 4
 ---
 
 # Project State: OpenRouter
@@ -19,12 +19,12 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-20)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Phase 10 — attribute-completeness
+**Current focus:** Phase 11 — capability-tracking-and-session-state
 
 ## Current Position
 
-Phase: 10 (attribute-completeness) — EXECUTING
-Plan: 2 of 3
+Phase: 11 (capability-tracking-and-session-state) — EXECUTING
+Plan: 1 of 2
 
 ## Performance Metrics
 
@@ -42,6 +42,7 @@ Plan: 2 of 3
 | 12. Route Refresh + Interop | TBD | - | - |
 | Phase 10 P02 | 131 | 1 tasks | 2 files |
 | Phase 10 P03 | 8 | 2 tasks | 11 files |
+| Phase 11 P01 | 20min | 2 tasks | 14 files |
 
 ## Accumulated Context
 
@@ -56,6 +57,8 @@ Plan: 2 of 3
 - [Phase 10]: Empty ExtCommunity (0 bytes) is valid per RFC 4360 — returns ExtCommunity(vec![])
 - [Phase 10]: Phase 10 scope: peer_is_4byte populated from session capabilities in PeerInfo, but outbound pipeline hardcodes true — Phase 11 threads PeerInfo to RibManager outbound path
 - [Phase 10]: reconstruct_as4_path rebuilds AS_PATH as single AS_SEQUENCE (RFC 6793 simplification — correct for interop)
+- [Phase 11]: peer_capabilities in RibManager is strictly for outbound encoding — NOT Route Refresh gating (Phase 12)
+- [Phase 11]: PeerRuntimeState struct replaces bare String in router coordinator for hold time tracking alongside session state
 
 ### Pending Todos
 
@@ -68,6 +71,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-20T02:19:21.780Z
-Stopped at: Completed 10-03-PLAN.md: AS4_PATH/AS4_AGGREGATOR parsing and RFC 6793 reconstruction
+Last session: 2026-03-20T02:49:38.538Z
+Stopped at: Completed 11-01-PLAN.md: Capability tracking and session state
 Resume file: None

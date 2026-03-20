@@ -23,8 +23,8 @@ Requirements for BGP production readiness. Each maps to roadmap phases.
 - [x] **SESS-01**: Router parses AS4_PATH (type 17) and reconstructs canonical AS_PATH per RFC 6793 §4.2.3
 - [x] **SESS-02**: Router parses AS4_AGGREGATOR (type 18) and uses it for AGGREGATOR reconstruction
 - [x] **SESS-03**: Router strips AS4_PATH/AS4_AGGREGATOR from Adj-RIB-Out to 4-byte peers
-- [ ] **SESS-04**: Router tracks negotiated capabilities per session (route refresh, 4-byte ASN)
-- [ ] **SESS-05**: Router exposes negotiated hold time via gRPC GetOperationalState
+- [x] **SESS-04**: Router tracks negotiated capabilities per session (route refresh, 4-byte ASN)
+- [x] **SESS-05**: Router exposes negotiated hold time via gRPC GetOperationalState
 - [ ] **SESS-06**: User can configure per-peer connect-retry interval
 - [ ] **SESS-07**: Router compares MED across different ASes when always-compare-med is enabled
 
@@ -98,8 +98,8 @@ Deferred to future release. Tracked but not in current roadmap.
 | SESS-01 | Phase 10 | Complete |
 | SESS-02 | Phase 10 | Complete |
 | SESS-03 | Phase 10 | Complete |
-| SESS-04 | Phase 11 | Pending |
-| SESS-05 | Phase 11 | Pending |
+| SESS-04 | Phase 11 | Complete |
+| SESS-05 | Phase 11 | Complete |
 | SESS-06 | Phase 11 | Pending |
 | SESS-07 | Phase 11 | Pending |
 | RFRSH-01 | Phase 12 | Pending |
