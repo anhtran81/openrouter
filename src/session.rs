@@ -62,6 +62,7 @@ fn msg_to_event(msg: BgpMessage) -> Event {
         BgpMessage::Keepalive => Event::KeepaliveMsg,
         BgpMessage::Update(_payload) => Event::UpdateMsg, // fallback — normally handled before this
         BgpMessage::Notification(notif) => Event::NotifyMsg(notif),
+        BgpMessage::RouteRefresh(_) => Event::UpdateMsg, // pre-dispatched to RIB; fallback safety
     }
 }
 
@@ -333,6 +334,20 @@ pub async fn peer_session_task(
             result = framed.next() => {
                 match result {
                     Some(Ok(msg)) => {
+                        // Special handling for ROUTE-REFRESH — dispatch to RIB manager without FSM involvement
+                        if let BgpMessage::RouteRefresh(_) = msg {
+                            if let Some(ref rib_tx) = rib_tx {
+                                let peer_addr_socket = SocketAddr::new(config.address.into(), 179);
+                                if rib_tx.try_send(RibCommand::RouteRefreshReceived {
+                                    peer: peer_addr_socket,
+                                }).is_err() {
+                                    tracing::debug!(peer = %config.address, "RouteRefresh: RIB channel full or closed — ignoring");
+                                }
+                            } else {
+                                tracing::debug!(peer = %config.address, "RouteRefresh: no RIB channel — ignoring");
+                            }
+                            continue;
+                        }
                         // Special handling for UPDATE — parse and route to RIB manager
                         if let BgpMessage::Update(ref payload) = msg {
                             let payload = payload.clone();

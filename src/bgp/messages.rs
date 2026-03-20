@@ -11,6 +11,58 @@ const MSG_TYPE_OPEN: u8 = 1;
 const MSG_TYPE_UPDATE: u8 = 2;
 const MSG_TYPE_NOTIFICATION: u8 = 3;
 const MSG_TYPE_KEEPALIVE: u8 = 4;
+/// RFC 2918: Route Refresh message type
+const MSG_TYPE_ROUTE_REFRESH: u8 = 5;
+
+/// RFC 2918 / RFC 7313 Route Refresh message.
+///
+/// Wire format: 2 bytes AFI, 1 byte subtype (RFC 7313), 1 byte SAFI.
+/// Subtype 0 = normal Route Refresh, 1 = BoRR, 2 = EoRR.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RouteRefreshMessage {
+    pub afi: u16,
+    pub subtype: u8,
+    pub safi: u8,
+}
+
+impl RouteRefreshMessage {
+    /// Normal Route Refresh for IPv4 unicast (AFI=1, subtype=0, SAFI=1).
+    pub fn ipv4_unicast() -> Self {
+        Self { afi: 1, subtype: 0, safi: 1 }
+    }
+
+    /// Beginning of Route Refresh (BoRR) marker — RFC 7313.
+    pub fn borr() -> Self {
+        Self { afi: 1, subtype: 1, safi: 1 }
+    }
+
+    /// End of Route Refresh (EoRR) marker — RFC 7313.
+    pub fn eorr() -> Self {
+        Self { afi: 1, subtype: 2, safi: 1 }
+    }
+
+    /// Encode to 4-byte wire format: AFI (big-endian, 2 bytes), subtype (1 byte), SAFI (1 byte).
+    pub fn encode(&self) -> Vec<u8> {
+        vec![
+            (self.afi >> 8) as u8,
+            (self.afi & 0xFF) as u8,
+            self.subtype,
+            self.safi,
+        ]
+    }
+
+    /// Decode from wire bytes. Requires at least 4 bytes.
+    pub fn decode(data: &[u8]) -> Result<Self, BgpMessageError> {
+        if data.len() < 4 {
+            return Err(BgpMessageError::Truncated);
+        }
+        Ok(Self {
+            afi: u16::from_be_bytes([data[0], data[1]]),
+            subtype: data[2],
+            safi: data[3],
+        })
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BgpMessage {
@@ -18,6 +70,7 @@ pub enum BgpMessage {
     Update(Vec<u8>),             // opaque in Phase 1 — Phase 2 will parse UPDATE body
     Keepalive,
     Notification(NotificationMessage),
+    RouteRefresh(RouteRefreshMessage),
 }
 
 impl BgpMessage {
@@ -28,6 +81,7 @@ impl BgpMessage {
             BgpMessage::Update(data) => (MSG_TYPE_UPDATE, data.clone()),
             BgpMessage::Keepalive => (MSG_TYPE_KEEPALIVE, vec![]),
             BgpMessage::Notification(msg) => (MSG_TYPE_NOTIFICATION, msg.encode()),
+            BgpMessage::RouteRefresh(msg) => (MSG_TYPE_ROUTE_REFRESH, msg.encode()),
         };
         let total_len = BGP_HEADER_LEN + payload.len();
         let mut buf = Vec::with_capacity(total_len);
@@ -46,6 +100,7 @@ impl BgpMessage {
             MSG_TYPE_UPDATE => Ok(BgpMessage::Update(payload.to_vec())),
             MSG_TYPE_KEEPALIVE => Ok(BgpMessage::Keepalive),
             MSG_TYPE_NOTIFICATION => Ok(BgpMessage::Notification(NotificationMessage::decode(payload)?)),
+            MSG_TYPE_ROUTE_REFRESH => Ok(BgpMessage::RouteRefresh(RouteRefreshMessage::decode(payload)?)),
             unknown => Err(BgpMessageError::UnknownType(unknown)),
         }
     }
@@ -197,6 +252,67 @@ pub enum BgpMessageError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── Route Refresh tests (Task 1) ──────────────────────────────────────────
+
+    #[test]
+    fn route_refresh_ipv4_unicast_encodes_correctly() {
+        let msg = RouteRefreshMessage::ipv4_unicast();
+        // AFI=1 (0x00 0x01), subtype=0 (0x00), SAFI=1 (0x01)
+        assert_eq!(msg.encode(), vec![0x00, 0x01, 0x00, 0x01]);
+    }
+
+    #[test]
+    fn route_refresh_borr_encodes_correctly() {
+        let msg = RouteRefreshMessage::borr();
+        // AFI=1 (0x00 0x01), subtype=1 (0x01), SAFI=1 (0x01)
+        assert_eq!(msg.encode(), vec![0x00, 0x01, 0x01, 0x01]);
+    }
+
+    #[test]
+    fn route_refresh_eorr_encodes_correctly() {
+        let msg = RouteRefreshMessage::eorr();
+        // AFI=1 (0x00 0x01), subtype=2 (0x02), SAFI=1 (0x01)
+        assert_eq!(msg.encode(), vec![0x00, 0x01, 0x02, 0x01]);
+    }
+
+    #[test]
+    fn route_refresh_decode_ipv4_unicast() {
+        let decoded = RouteRefreshMessage::decode(&[0x00, 0x01, 0x00, 0x01]).unwrap();
+        assert_eq!(decoded, RouteRefreshMessage::ipv4_unicast());
+    }
+
+    #[test]
+    fn route_refresh_decode_truncated_returns_err() {
+        let result = RouteRefreshMessage::decode(&[0x00, 0x01, 0x00]);
+        assert!(result.is_err());
+        assert!(matches!(result, Err(BgpMessageError::Truncated)));
+    }
+
+    #[test]
+    fn bgp_route_refresh_encodes_with_type_5() {
+        let msg = BgpMessage::RouteRefresh(RouteRefreshMessage::ipv4_unicast());
+        let encoded = msg.encode();
+        // BGP header is 19 bytes + 4 bytes payload
+        assert_eq!(encoded.len(), BGP_HEADER_LEN + 4);
+        assert_eq!(&encoded[..16], &BGP_MARKER);
+        // type byte is at offset 18
+        assert_eq!(encoded[18], 5, "RouteRefresh type byte must be 5");
+        // payload at [19..23]
+        assert_eq!(&encoded[BGP_HEADER_LEN..], &[0x00, 0x01, 0x00, 0x01]);
+    }
+
+    #[test]
+    fn bgp_decode_type_5_produces_route_refresh_variant() {
+        let payload = &[0x00u8, 0x01, 0x00, 0x01];
+        let decoded = BgpMessage::decode(5, payload).unwrap();
+        assert!(matches!(decoded, BgpMessage::RouteRefresh(_)));
+        if let BgpMessage::RouteRefresh(rr) = decoded {
+            assert_eq!(rr, RouteRefreshMessage::ipv4_unicast());
+        }
+    }
+
+    // ── Existing tests ────────────────────────────────────────────────────────
 
     #[test]
     fn keepalive_encodes_to_19_bytes() {

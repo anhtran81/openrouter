@@ -35,6 +35,17 @@ pub enum RibCommand {
     GetLocRib {
         reply_tx: tokio::sync::oneshot::Sender<Vec<(Ipv4Network, crate::rib::types::Route)>>,
     },
+    /// RFC 2918 / RFC 7313: peer sent a ROUTE-REFRESH message.
+    /// RibManager responds by re-advertising full Adj-RIB-Out with BoRR/EoRR markers.
+    RouteRefreshReceived {
+        peer: SocketAddr,
+    },
+    /// gRPC-triggered outbound ROUTE-REFRESH send (SoftReconfigIn RPC).
+    /// Gated on peer_supports_route_refresh capability.
+    SoftReconfigIn {
+        peer_addr: SocketAddr,
+        reply_tx: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
 }
 
 pub struct RibManager {
@@ -149,6 +160,13 @@ impl RibManager {
                         .map(|(prefix, route)| (*prefix, route.clone()))
                         .collect();
                     let _ = reply_tx.send(entries);
+                }
+                RibCommand::RouteRefreshReceived { peer } => {
+                    self.handle_route_refresh_received(peer);
+                }
+                RibCommand::SoftReconfigIn { peer_addr, reply_tx } => {
+                    let result = self.handle_soft_reconfig_in(peer_addr);
+                    let _ = reply_tx.send(result);
                 }
             }
         }
@@ -410,6 +428,95 @@ impl RibManager {
             Some(best) => self.loc_rib.insert_best(prefix, best.clone()),
             None => self.loc_rib.remove(&prefix),
         }
+    }
+
+    /// RFC 2918 / RFC 7313: re-advertise full Adj-RIB-Out to the requesting peer.
+    ///
+    /// Sequence (RFC 7313 §2):
+    ///   1. Send BoRR (Beginning of Route Refresh)
+    ///   2. Send each route in Adj-RIB-Out as UPDATE messages
+    ///   3. Send EoRR (End of Route Refresh)
+    ///   4. Send End-of-RIB (empty UPDATE per RFC 4724)
+    pub fn handle_route_refresh_received(&self, peer: SocketAddr) {
+        use crate::bgp::messages::RouteRefreshMessage;
+        use crate::bgp::update::encode_update;
+        use crate::session::PeerCommand;
+
+        let sender = match self.peer_senders.get(&peer) {
+            Some(s) => s,
+            None => {
+                tracing::debug!(%peer, "RouteRefreshReceived: no sender for peer — ignoring");
+                return;
+            }
+        };
+
+        // 1. Send BoRR
+        let _ = sender.try_send(PeerCommand::SendUpdate(
+            crate::bgp::messages::BgpMessage::RouteRefresh(RouteRefreshMessage::borr()),
+        ));
+
+        // 2. Send current Adj-RIB-Out routes as UPDATE messages
+        if let Some(routes) = self.adj_rib_out.get_routes(peer) {
+            if !routes.is_empty() {
+                let route_pairs: Vec<(ipnetwork::Ipv4Network, &crate::rib::types::Route)> =
+                    routes.iter().map(|r| (r.prefix, r)).collect();
+                let update_bufs = pack_updates(&route_pairs);
+                for buf in update_bufs {
+                    let _ = sender.try_send(PeerCommand::SendUpdate(
+                        crate::bgp::messages::BgpMessage::Update(buf),
+                    ));
+                }
+            }
+        }
+
+        // 3. Send EoRR
+        let _ = sender.try_send(PeerCommand::SendUpdate(
+            crate::bgp::messages::BgpMessage::RouteRefresh(RouteRefreshMessage::eorr()),
+        ));
+
+        // 4. Send End-of-RIB (empty UPDATE — RFC 4724 §2)
+        let end_of_rib = encode_update(&crate::bgp::update::ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![],
+            nlri: vec![],
+        });
+        let _ = sender.try_send(PeerCommand::SendUpdate(
+            crate::bgp::messages::BgpMessage::Update(end_of_rib),
+        ));
+
+        tracing::debug!(%peer, "RouteRefreshReceived: sent BoRR + updates + EoRR + End-of-RIB");
+    }
+
+    /// gRPC SoftReconfigIn: send ROUTE-REFRESH to a capable peer without session teardown.
+    ///
+    /// Gated on `peer_supports_route_refresh` from the negotiated capabilities.
+    pub fn handle_soft_reconfig_in(&self, peer_addr: SocketAddr) -> Result<(), String> {
+        use crate::bgp::messages::RouteRefreshMessage;
+        use crate::session::PeerCommand;
+
+        let peer_info = match self.peer_capabilities.get(&peer_addr) {
+            Some(info) => info,
+            None => return Err(format!("Peer {} not found", peer_addr)),
+        };
+
+        if !peer_info.peer_supports_route_refresh {
+            return Err(format!(
+                "Peer {} does not support Route Refresh (RFC 2918)",
+                peer_addr
+            ));
+        }
+
+        let sender = match self.peer_senders.get(&peer_addr) {
+            Some(s) => s,
+            None => return Err(format!("No active session for peer {}", peer_addr)),
+        };
+
+        let _ = sender.try_send(PeerCommand::SendUpdate(
+            crate::bgp::messages::BgpMessage::RouteRefresh(RouteRefreshMessage::ipv4_unicast()),
+        ));
+
+        tracing::info!(%peer_addr, "SoftReconfigIn: sent ROUTE-REFRESH");
+        Ok(())
     }
 
     /// Encode Adj-RIB-Out routes and dispatch PeerCommand::SendUpdate to each peer's session task.
