@@ -5,6 +5,7 @@ use tokio::net::TcpStream;
 use tokio_util::codec::Framed;
 
 use crate::bgp::attributes::UpdateParseError;
+use crate::bgp::capabilities::Capability;
 use crate::bgp::codec::BgpCodec;
 use crate::bgp::fsm::{Action, Event, Fsm, State};
 use crate::bgp::messages::{BgpMessage, NotificationMessage, OpenMessage};
@@ -168,10 +169,12 @@ async fn execute_actions(
                 let remote_as = peer_open.my_as as u32;
                 let local_as = session_state.local_as;
                 session_state.peer_is_ibgp = remote_as == local_as;
+                let peer_is_4byte = peer_open.capabilities.iter().any(|c| matches!(c, Capability::FourOctetAsn(_)));
                 session_state.peer_info = Some(PeerInfo {
                     peer_addr: SocketAddr::new((*peer_addr).into(), 179),
                     bgp_id: peer_open.bgp_id,
                     remote_as,
+                    peer_is_4byte,
                 });
                 session_state.remote_as = remote_as;
 

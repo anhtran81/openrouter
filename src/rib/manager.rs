@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use tokio::sync::mpsc;
 use ipnetwork::Ipv4Network;
 use crate::bgp::attributes::{PathAttribute, AsPath, AsPathSegment};
-use crate::bgp::update::{ParsedUpdate, encode_update};
+use crate::bgp::update::{ParsedUpdate, encode_update, reconstruct_as4_path};
 use crate::rib::types::{Route, RouteSource, PeerInfo};
 use crate::rib::{AdjRibIn, LocRib, AdjRibOut};
 use crate::decision::select_best;
@@ -193,7 +193,9 @@ impl RibManager {
                 if let Some(out_route) = policy::apply_outbound(best_route, &peer_policy, &self.policy_db) {
                     let out_route = if peer_policy.is_ebgp {
                         let local_address = self.local_address_for_peer(peer_addr);
-                        apply_ebgp_outbound_attrs(out_route, self.config.local_as, local_address)
+                        // Phase 10: hardcode peer_is_4byte=true (all lab peers are 4-byte-capable)
+                        // Phase 11 will thread PeerInfo to RibManager for per-peer capability tracking.
+                        apply_ebgp_outbound_attrs(out_route, self.config.local_as, local_address, true)
                     } else {
                         // RR: add ORIGINATOR_ID and prepend CLUSTER_ID before next-hop-self
                         let own_cluster_id = self.effective_cluster_id();
@@ -236,11 +238,13 @@ impl RibManager {
     pub fn handle_update(
         &mut self,
         peer: SocketAddr,
-        update: ParsedUpdate,
+        mut update: ParsedUpdate,
         peer_info: PeerInfo,
         route_source: RouteSource,
     ) {
         use std::time::Instant;
+        // RFC 6793: reconstruct canonical AS_PATH from AS4_PATH if present
+        reconstruct_as4_path(&mut update.attributes);
         // 1. Process withdrawals
         for prefix in &update.withdrawn {
             self.adj_rib_in.withdraw(peer, prefix);
@@ -480,7 +484,7 @@ fn apply_ibgp_outbound_attrs(mut route: Route, local_address: std::net::Ipv4Addr
 ///   2. Rewrite NEXT_HOP to local interface address (or add it if absent).
 ///   3. Strip LOCAL_PREF — MUST NOT be sent to eBGP peers (RFC 4271 §5.1.5).
 /// Always operates on a clone — never mutates Loc-RIB.
-fn apply_ebgp_outbound_attrs(mut route: crate::rib::types::Route, local_as: u32, local_address: std::net::Ipv4Addr) -> crate::rib::types::Route {
+fn apply_ebgp_outbound_attrs(mut route: crate::rib::types::Route, local_as: u32, local_address: std::net::Ipv4Addr, peer_is_4byte: bool) -> crate::rib::types::Route {
     let mut as_path_found = false;
     let mut next_hop_found = false;
 
@@ -516,6 +520,14 @@ fn apply_ebgp_outbound_attrs(mut route: crate::rib::types::Route, local_as: u32,
     route.attributes.retain(|a| !matches!(a, PathAttribute::LocalPref(_)));
     // Strip RR attributes (OPTIONAL | non-transitive — MUST NOT cross AS boundary per RFC 4456)
     route.attributes.retain(|a| !matches!(a, PathAttribute::OriginatorId(_) | PathAttribute::ClusterList(_)));
+    // RFC 6793: strip AS4_PATH and AS4_AGGREGATOR for 4-byte-capable peers
+    // (they understand native 4-byte ASNs; AS4_ attrs are only for 2-byte intermediaries)
+    if peer_is_4byte {
+        route.attributes.retain(|a| !matches!(
+            a,
+            PathAttribute::As4Path(_) | PathAttribute::As4Aggregator { .. }
+        ));
+    }
 
     route
 }
@@ -586,6 +598,7 @@ mod tests {
             peer_addr: peer,
             bgp_id: ip,
             remote_as: 65001,
+            peer_is_4byte: true,
         }
     }
 
@@ -1441,7 +1454,7 @@ mod tests {
             PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
         ]);
         let local_address: std::net::Ipv4Addr = "10.0.0.5".parse().unwrap();
-        let result = apply_ebgp_outbound_attrs(route, 65000, local_address);
+        let result = apply_ebgp_outbound_attrs(route, 65000, local_address, true);
 
         let as_path = result.attributes.iter().find_map(|a| {
             if let PathAttribute::AsPath(p) = a { Some(p) } else { None }
@@ -1461,7 +1474,7 @@ mod tests {
             PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
         ]);
         let local_address: std::net::Ipv4Addr = "10.0.0.5".parse().unwrap();
-        let result = apply_ebgp_outbound_attrs(route, 65000, local_address);
+        let result = apply_ebgp_outbound_attrs(route, 65000, local_address, true);
 
         let as_path_count = result.attributes.iter()
             .filter(|a| matches!(a, PathAttribute::AsPath(_)))
@@ -1486,7 +1499,7 @@ mod tests {
             PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
         ]);
         let local_address: std::net::Ipv4Addr = "10.0.0.5".parse().unwrap();
-        let result = apply_ebgp_outbound_attrs(route, 65000, local_address);
+        let result = apply_ebgp_outbound_attrs(route, 65000, local_address, true);
 
         let as_path = result.attributes.iter().find_map(|a| {
             if let PathAttribute::AsPath(p) = a { Some(p) } else { None }
@@ -1506,7 +1519,7 @@ mod tests {
             PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
         ]);
         let local_address: std::net::Ipv4Addr = "10.0.0.2".parse().unwrap();
-        let result = apply_ebgp_outbound_attrs(route, 65000, local_address);
+        let result = apply_ebgp_outbound_attrs(route, 65000, local_address, true);
 
         let nh = result.attributes.iter().find_map(|a| {
             if let PathAttribute::NextHop(ip) = a { Some(ip) } else { None }
@@ -1520,7 +1533,7 @@ mod tests {
             PathAttribute::Origin(Origin::Igp),
         ]);
         let local_address: std::net::Ipv4Addr = "10.0.0.2".parse().unwrap();
-        let result = apply_ebgp_outbound_attrs(route, 65000, local_address);
+        let result = apply_ebgp_outbound_attrs(route, 65000, local_address, true);
 
         let nh_count = result.attributes.iter()
             .filter(|a| matches!(a, PathAttribute::NextHop(_)))
@@ -1541,7 +1554,7 @@ mod tests {
             PathAttribute::Community(vec![0xFFFF_FF01]),
         ]);
         let local_address: std::net::Ipv4Addr = "10.0.0.2".parse().unwrap();
-        let result = apply_ebgp_outbound_attrs(route, 65000, local_address);
+        let result = apply_ebgp_outbound_attrs(route, 65000, local_address, true);
 
         assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::Origin(Origin::Igp))),
             "Origin must be unchanged");
@@ -1797,7 +1810,7 @@ mod tests {
             PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
         ]);
         let local_addr: std::net::Ipv4Addr = "10.0.0.5".parse().unwrap();
-        let result = apply_ebgp_outbound_attrs(route, 65000, local_addr);
+        let result = apply_ebgp_outbound_attrs(route, 65000, local_addr, true);
         let has_lp = result.attributes.iter().any(|a| matches!(a, PathAttribute::LocalPref(_)));
         assert!(!has_lp, "LocalPref MUST NOT be sent to eBGP peers (RFC 4271 §5.1.5)");
     }
@@ -2237,7 +2250,7 @@ mod tests {
             PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
         ]);
         let local_addr: std::net::Ipv4Addr = "10.0.0.2".parse().unwrap();
-        let result = apply_ebgp_outbound_attrs(route, 65000, local_addr);
+        let result = apply_ebgp_outbound_attrs(route, 65000, local_addr, true);
         let has_orig = result.attributes.iter().any(|a| matches!(a, PathAttribute::OriginatorId(_)));
         assert!(!has_orig, "ORIGINATOR_ID must be stripped from eBGP outbound");
     }
@@ -2249,7 +2262,7 @@ mod tests {
             PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
         ]);
         let local_addr: std::net::Ipv4Addr = "10.0.0.2".parse().unwrap();
-        let result = apply_ebgp_outbound_attrs(route, 65000, local_addr);
+        let result = apply_ebgp_outbound_attrs(route, 65000, local_addr, true);
         let has_cl = result.attributes.iter().any(|a| matches!(a, PathAttribute::ClusterList(_)));
         assert!(!has_cl, "CLUSTER_LIST must be stripped from eBGP outbound");
     }
@@ -2265,7 +2278,7 @@ mod tests {
             PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
             PathAttribute::AtomicAggregate,
         ]);
-        let result = apply_ebgp_outbound_attrs(route, 65000, "10.0.0.2".parse().unwrap());
+        let result = apply_ebgp_outbound_attrs(route, 65000, "10.0.0.2".parse().unwrap(), true);
         assert!(
             result.attributes.iter().any(|a| matches!(a, PathAttribute::AtomicAggregate)),
             "AtomicAggregate must survive apply_ebgp_outbound_attrs"
@@ -2281,7 +2294,7 @@ mod tests {
             PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
             PathAttribute::Aggregator { asn: 65001, addr: "10.0.0.1".parse().unwrap() },
         ]);
-        let result = apply_ebgp_outbound_attrs(route, 65000, "10.0.0.2".parse().unwrap());
+        let result = apply_ebgp_outbound_attrs(route, 65000, "10.0.0.2".parse().unwrap(), true);
         assert!(
             result.attributes.iter().any(|a| matches!(a, PathAttribute::Aggregator { asn: 65001, .. })),
             "Aggregator must survive apply_ebgp_outbound_attrs with asn=65001"
@@ -2318,6 +2331,37 @@ mod tests {
             result.attributes.iter().any(|a| matches!(a, PathAttribute::Aggregator { asn: 65001, .. })),
             "Aggregator must survive apply_ibgp_outbound_attrs with asn=65001"
         );
+    }
+
+    // ── AS4 stripping tests ──────────────────────────────────────────────────
+
+    #[test]
+    fn strip_as4_for_4byte_peer() {
+        let route = make_minimal_route(vec![
+            PathAttribute::Origin(Origin::Igp),
+            PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
+            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+            PathAttribute::As4Path(AsPath(vec![AsPathSegment::Sequence(vec![131072])])),
+            PathAttribute::As4Aggregator { asn: 131072, addr: "10.0.0.1".parse().unwrap() },
+        ]);
+        let result = apply_ebgp_outbound_attrs(route, 65000, "10.0.0.2".parse().unwrap(), true);
+        assert!(!result.attributes.iter().any(|a| matches!(a, PathAttribute::As4Path(_))),
+            "As4Path must be stripped for 4-byte-capable peer");
+        assert!(!result.attributes.iter().any(|a| matches!(a, PathAttribute::As4Aggregator { .. })),
+            "As4Aggregator must be stripped for 4-byte-capable peer");
+    }
+
+    #[test]
+    fn keep_as4_for_2byte_peer() {
+        let route = make_minimal_route(vec![
+            PathAttribute::Origin(Origin::Igp),
+            PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
+            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+            PathAttribute::As4Path(AsPath(vec![AsPathSegment::Sequence(vec![131072])])),
+        ]);
+        let result = apply_ebgp_outbound_attrs(route, 65000, "10.0.0.2".parse().unwrap(), false);
+        assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::As4Path(_))),
+            "As4Path must be preserved for 2-byte peer");
     }
 }
 
@@ -2413,6 +2457,7 @@ mod soft_reconfig_tests {
                 peer_addr: peer_addr(),
                 bgp_id: "10.0.0.2".parse().unwrap(),
                 remote_as: 65001,
+                peer_is_4byte: true,
             },
             received_at: Instant::now(),
         }

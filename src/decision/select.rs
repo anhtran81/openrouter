@@ -109,6 +109,7 @@ mod tests {
             peer_addr: SocketAddr::new(std::net::IpAddr::V4(peer_ip), 179),
             bgp_id,
             remote_as: 65001,
+            peer_is_4byte: true,
         }
     }
 

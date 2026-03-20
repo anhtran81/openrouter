@@ -22,6 +22,8 @@ pub struct PeerInfo {
     pub peer_addr: SocketAddr,
     pub bgp_id: Ipv4Addr,
     pub remote_as: u32,
+    /// Whether the peer advertised FourOctetAsn capability in OPEN.
+    pub peer_is_4byte: bool,
 }
 
 /// A BGP route stored in one of the RIB tables.
@@ -122,6 +124,7 @@ mod tests {
             peer_addr: SocketAddr::from_str("10.0.0.1:179").unwrap(),
             bgp_id: Ipv4Addr::new(10, 0, 0, 1),
             remote_as: 65001,
+            peer_is_4byte: true,
         }
     }
 

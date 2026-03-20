@@ -111,6 +111,7 @@ mod tests {
                 peer_addr: peer,
                 bgp_id: Ipv4Addr::new(10, 0, 0, 1),
                 remote_as: 65001,
+                peer_is_4byte: true,
             },
             received_at: Instant::now(),
         }
