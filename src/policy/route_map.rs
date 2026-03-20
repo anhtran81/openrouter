@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use crate::config::types::{MatchClause, SetAction, RouteMapEntry, PrefixListEntry, PolicyAction};
 use crate::policy::prefix_list::evaluate_prefix_list;
 use crate::rib::types::Route;
-use crate::bgp::attributes::PathAttribute;
+use crate::bgp::attributes::{LargeCommunity, PathAttribute};
 
 /// Evaluate all match clauses for `entry` against `route`.
 /// Returns true if ALL clauses match (AND logic), or entry has no clauses (unconditional match).
@@ -40,6 +40,28 @@ fn entry_matches_route(
                     }
                     None => false,
                 }
+            }
+            MatchClause::ExtCommunity { type_byte, subtype_byte } => {
+                route.attributes.iter().any(|attr| {
+                    if let PathAttribute::ExtCommunity(communities) = attr {
+                        communities.iter().any(|ec| ec[0] == *type_byte && ec[1] == *subtype_byte)
+                    } else {
+                        false
+                    }
+                })
+            }
+            MatchClause::LargeCommunity { global_admin, local_data_1, local_data_2 } => {
+                route.attributes.iter().any(|attr| {
+                    if let PathAttribute::LargeCommunity(lcs) = attr {
+                        lcs.iter().any(|lc| {
+                            lc.global_admin == *global_admin
+                                && local_data_1.is_none_or(|v| lc.local_data_1 == v)
+                                && local_data_2.is_none_or(|v| lc.local_data_2 == v)
+                        })
+                    } else {
+                        false
+                    }
+                })
             }
         };
         if !matched { return false; }
@@ -83,6 +105,72 @@ fn apply_set_actions(attrs: &mut Vec<PathAttribute>, actions: &[SetAction]) {
                     .find(|a| matches!(a, PathAttribute::Community(_)))
                 {
                     existing.retain(|v| !values.contains(v));
+                }
+            }
+            SetAction::ExtCommunityReplace { values } => {
+                attrs.retain(|a| !matches!(a, PathAttribute::ExtCommunity(_)));
+                attrs.push(PathAttribute::ExtCommunity(values.iter().map(|v| v.0).collect()));
+            }
+            SetAction::ExtCommunityAdd { values } => {
+                if let Some(PathAttribute::ExtCommunity(existing)) = attrs.iter_mut()
+                    .find(|a| matches!(a, PathAttribute::ExtCommunity(_)))
+                {
+                    for v in values {
+                        if !existing.contains(&v.0) {
+                            existing.push(v.0);
+                        }
+                    }
+                } else {
+                    attrs.push(PathAttribute::ExtCommunity(values.iter().map(|v| v.0).collect()));
+                }
+            }
+            SetAction::LargeCommunityReplace { values } => {
+                attrs.retain(|a| !matches!(a, PathAttribute::LargeCommunity(_)));
+                let lcs = values.iter().map(|v| LargeCommunity {
+                    global_admin: v.global_admin,
+                    local_data_1: v.local_data_1,
+                    local_data_2: v.local_data_2,
+                }).collect();
+                attrs.push(PathAttribute::LargeCommunity(lcs));
+            }
+            SetAction::LargeCommunityAdd { values } => {
+                if let Some(PathAttribute::LargeCommunity(existing)) = attrs.iter_mut()
+                    .find(|a| matches!(a, PathAttribute::LargeCommunity(_)))
+                {
+                    for v in values {
+                        let lc = LargeCommunity {
+                            global_admin: v.global_admin,
+                            local_data_1: v.local_data_1,
+                            local_data_2: v.local_data_2,
+                        };
+                        if !existing.iter().any(|e| {
+                            e.global_admin == lc.global_admin
+                                && e.local_data_1 == lc.local_data_1
+                                && e.local_data_2 == lc.local_data_2
+                        }) {
+                            existing.push(lc);
+                        }
+                    }
+                } else {
+                    let lcs = values.iter().map(|v| LargeCommunity {
+                        global_admin: v.global_admin,
+                        local_data_1: v.local_data_1,
+                        local_data_2: v.local_data_2,
+                    }).collect();
+                    attrs.push(PathAttribute::LargeCommunity(lcs));
+                }
+            }
+            SetAction::LargeCommunityRemove { values } => {
+                if let Some(PathAttribute::LargeCommunity(existing)) = attrs.iter_mut()
+                    .find(|a| matches!(a, PathAttribute::LargeCommunity(_)))
+                {
+                    existing.retain(|lc| {
+                        !values.iter().any(|v| {
+                            v.global_admin == lc.global_admin
+                                && v.local_data_1 == lc.local_data_1
+                                && v.local_data_2 == lc.local_data_2
+                        })
+                    });
                 }
             }
         }
@@ -371,5 +459,235 @@ mod tests {
         assert!(route.attributes.iter().any(|a| matches!(a, PathAttribute::LocalPref(100))));
         // Clone has new value
         assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::LocalPref(300))));
+    }
+
+    // ── ExtCommunity match tests ─────────────────────────────────────────────
+
+    #[test]
+    fn ext_community_match_type_subtype_matches() {
+        // type_byte=0x00, subtype_byte=0x02 (route target style)
+        let ec: [u8; 8] = [0x00, 0x02, 0x00, 0x00, 0xfd, 0xe8, 0x00, 0x64];
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![
+            MatchClause::ExtCommunity { type_byte: 0x00, subtype_byte: 0x02 },
+        ], vec![])];
+        let route = make_route("10.0.0.0/24", vec![PathAttribute::ExtCommunity(vec![ec])]);
+        assert!(evaluate_route_map(&entries, &empty_prefix_lists(), &route).is_some());
+    }
+
+    #[test]
+    fn ext_community_match_no_attr_returns_none() {
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![
+            MatchClause::ExtCommunity { type_byte: 0x00, subtype_byte: 0x02 },
+        ], vec![])];
+        // No ExtCommunity attribute in route
+        let route = make_route("10.0.0.0/24", vec![]);
+        assert!(evaluate_route_map(&entries, &empty_prefix_lists(), &route).is_none());
+    }
+
+    #[test]
+    fn ext_community_match_wrong_subtype_no_match() {
+        let ec: [u8; 8] = [0x00, 0x03, 0x00, 0x00, 0xfd, 0xe8, 0x00, 0x64]; // subtype 3
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![
+            MatchClause::ExtCommunity { type_byte: 0x00, subtype_byte: 0x02 }, // looking for subtype 2
+        ], vec![])];
+        let route = make_route("10.0.0.0/24", vec![PathAttribute::ExtCommunity(vec![ec])]);
+        assert!(evaluate_route_map(&entries, &empty_prefix_lists(), &route).is_none());
+    }
+
+    // ── LargeCommunity match tests ───────────────────────────────────────────
+
+    #[test]
+    fn large_community_match_global_admin_only() {
+        use crate::bgp::attributes::LargeCommunity;
+        let lc = LargeCommunity { global_admin: 65000, local_data_1: 100, local_data_2: 200 };
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![
+            MatchClause::LargeCommunity { global_admin: 65000, local_data_1: None, local_data_2: None },
+        ], vec![])];
+        let route = make_route("10.0.0.0/24", vec![PathAttribute::LargeCommunity(vec![lc])]);
+        assert!(evaluate_route_map(&entries, &empty_prefix_lists(), &route).is_some());
+    }
+
+    #[test]
+    fn large_community_match_exact_triple() {
+        use crate::bgp::attributes::LargeCommunity;
+        let lc = LargeCommunity { global_admin: 65000, local_data_1: 100, local_data_2: 200 };
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![
+            MatchClause::LargeCommunity { global_admin: 65000, local_data_1: Some(100), local_data_2: Some(200) },
+        ], vec![])];
+        let route = make_route("10.0.0.0/24", vec![PathAttribute::LargeCommunity(vec![lc])]);
+        assert!(evaluate_route_map(&entries, &empty_prefix_lists(), &route).is_some());
+    }
+
+    #[test]
+    fn large_community_match_wrong_local_data_no_match() {
+        use crate::bgp::attributes::LargeCommunity;
+        let lc = LargeCommunity { global_admin: 65000, local_data_1: 999, local_data_2: 200 };
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![
+            MatchClause::LargeCommunity { global_admin: 65000, local_data_1: Some(100), local_data_2: Some(200) },
+        ], vec![])];
+        let route = make_route("10.0.0.0/24", vec![PathAttribute::LargeCommunity(vec![lc])]);
+        assert!(evaluate_route_map(&entries, &empty_prefix_lists(), &route).is_none());
+    }
+
+    // ── ExtCommunity set action tests ────────────────────────────────────────
+
+    #[test]
+    fn set_action_ext_community_add_creates_if_absent() {
+        use crate::config::types::ExtCommunityHex;
+        let ec_bytes: [u8; 8] = [0x00, 0x02, 0x00, 0x00, 0xfd, 0xe8, 0x00, 0x64];
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![], vec![
+            SetAction::ExtCommunityAdd { values: vec![ExtCommunityHex(ec_bytes)] },
+        ])];
+        let route = make_route("10.0.0.0/24", vec![]);
+        let result = evaluate_route_map(&entries, &empty_prefix_lists(), &route).unwrap();
+        let found = result.attributes.iter().any(|a| {
+            if let PathAttribute::ExtCommunity(ecs) = a { ecs.contains(&ec_bytes) } else { false }
+        });
+        assert!(found, "ExtCommunityAdd should create attribute when absent");
+    }
+
+    #[test]
+    fn set_action_ext_community_add_appends_no_duplicates() {
+        use crate::config::types::ExtCommunityHex;
+        let existing: [u8; 8] = [0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01];
+        let new_ec: [u8; 8] = [0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02];
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![], vec![
+            SetAction::ExtCommunityAdd { values: vec![
+                ExtCommunityHex(existing), // duplicate
+                ExtCommunityHex(new_ec),
+            ]},
+        ])];
+        let route = make_route("10.0.0.0/24", vec![PathAttribute::ExtCommunity(vec![existing])]);
+        let result = evaluate_route_map(&entries, &empty_prefix_lists(), &route).unwrap();
+        let ecs: Vec<_> = result.attributes.iter()
+            .filter_map(|a| if let PathAttribute::ExtCommunity(v) = a { Some(v) } else { None })
+            .collect();
+        assert_eq!(ecs.len(), 1);
+        assert_eq!(ecs[0].len(), 2, "should have 2 entries (no duplicate)");
+    }
+
+    #[test]
+    fn set_action_ext_community_replace() {
+        use crate::config::types::ExtCommunityHex;
+        let old_ec: [u8; 8] = [0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01];
+        let new_ec: [u8; 8] = [0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02];
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![], vec![
+            SetAction::ExtCommunityReplace { values: vec![ExtCommunityHex(new_ec)] },
+        ])];
+        let route = make_route("10.0.0.0/24", vec![PathAttribute::ExtCommunity(vec![old_ec])]);
+        let result = evaluate_route_map(&entries, &empty_prefix_lists(), &route).unwrap();
+        let ecs: Vec<_> = result.attributes.iter()
+            .filter_map(|a| if let PathAttribute::ExtCommunity(v) = a { Some(v) } else { None })
+            .collect();
+        assert_eq!(ecs.len(), 1);
+        assert_eq!(ecs[0], &vec![new_ec]);
+    }
+
+    // ── LargeCommunity set action tests ─────────────────────────────────────
+
+    #[test]
+    fn set_action_large_community_add_creates_if_absent() {
+        use crate::config::types::LargeCommunityConfig;
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![], vec![
+            SetAction::LargeCommunityAdd { values: vec![
+                LargeCommunityConfig { global_admin: 65000, local_data_1: 1, local_data_2: 2 },
+            ]},
+        ])];
+        let route = make_route("10.0.0.0/24", vec![]);
+        let result = evaluate_route_map(&entries, &empty_prefix_lists(), &route).unwrap();
+        let found = result.attributes.iter().any(|a| {
+            if let PathAttribute::LargeCommunity(lcs) = a {
+                lcs.iter().any(|lc| lc.global_admin == 65000 && lc.local_data_1 == 1 && lc.local_data_2 == 2)
+            } else { false }
+        });
+        assert!(found, "LargeCommunityAdd should create attribute when absent");
+    }
+
+    #[test]
+    fn set_action_large_community_add_appends_no_duplicates() {
+        use crate::bgp::attributes::LargeCommunity;
+        use crate::config::types::LargeCommunityConfig;
+        let existing = LargeCommunity { global_admin: 65000, local_data_1: 1, local_data_2: 2 };
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![], vec![
+            SetAction::LargeCommunityAdd { values: vec![
+                LargeCommunityConfig { global_admin: 65000, local_data_1: 1, local_data_2: 2 }, // dup
+                LargeCommunityConfig { global_admin: 65000, local_data_1: 3, local_data_2: 4 }, // new
+            ]},
+        ])];
+        let route = make_route("10.0.0.0/24", vec![PathAttribute::LargeCommunity(vec![existing])]);
+        let result = evaluate_route_map(&entries, &empty_prefix_lists(), &route).unwrap();
+        let lcs: Vec<_> = result.attributes.iter()
+            .filter_map(|a| if let PathAttribute::LargeCommunity(v) = a { Some(v) } else { None })
+            .collect();
+        assert_eq!(lcs.len(), 1);
+        assert_eq!(lcs[0].len(), 2, "should have 2 entries (no duplicate)");
+    }
+
+    #[test]
+    fn set_action_large_community_replace() {
+        use crate::bgp::attributes::LargeCommunity;
+        use crate::config::types::LargeCommunityConfig;
+        let old_lc = LargeCommunity { global_admin: 65000, local_data_1: 1, local_data_2: 2 };
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![], vec![
+            SetAction::LargeCommunityReplace { values: vec![
+                LargeCommunityConfig { global_admin: 99999, local_data_1: 10, local_data_2: 20 },
+            ]},
+        ])];
+        let route = make_route("10.0.0.0/24", vec![PathAttribute::LargeCommunity(vec![old_lc])]);
+        let result = evaluate_route_map(&entries, &empty_prefix_lists(), &route).unwrap();
+        let lcs: Vec<_> = result.attributes.iter()
+            .filter_map(|a| if let PathAttribute::LargeCommunity(v) = a { Some(v) } else { None })
+            .collect();
+        assert_eq!(lcs.len(), 1);
+        assert_eq!(lcs[0].len(), 1);
+        assert_eq!(lcs[0][0].global_admin, 99999);
+    }
+
+    #[test]
+    fn set_action_large_community_remove() {
+        use crate::bgp::attributes::LargeCommunity;
+        use crate::config::types::LargeCommunityConfig;
+        let lc1 = LargeCommunity { global_admin: 65000, local_data_1: 1, local_data_2: 2 };
+        let lc2 = LargeCommunity { global_admin: 65000, local_data_1: 3, local_data_2: 4 };
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![], vec![
+            SetAction::LargeCommunityRemove { values: vec![
+                LargeCommunityConfig { global_admin: 65000, local_data_1: 1, local_data_2: 2 },
+            ]},
+        ])];
+        let route = make_route("10.0.0.0/24", vec![PathAttribute::LargeCommunity(vec![lc1, lc2])]);
+        let result = evaluate_route_map(&entries, &empty_prefix_lists(), &route).unwrap();
+        let lcs: Vec<_> = result.attributes.iter()
+            .filter_map(|a| if let PathAttribute::LargeCommunity(v) = a { Some(v) } else { None })
+            .collect();
+        assert_eq!(lcs.len(), 1);
+        assert_eq!(lcs[0].len(), 1);
+        assert_eq!(lcs[0][0].local_data_1, 3); // lc1 removed, lc2 remains
+    }
+
+    // ── Full evaluate_route_map integration ──────────────────────────────────
+
+    #[test]
+    fn full_evaluate_ext_community_match_large_community_set() {
+        use crate::bgp::attributes::LargeCommunity;
+        use crate::config::types::{ExtCommunityHex, LargeCommunityConfig};
+        let ec: [u8; 8] = [0x00, 0x02, 0x00, 0x00, 0xfd, 0xe8, 0x00, 0x64];
+        let entries = vec![make_entry(10, PolicyAction::Permit, vec![
+            MatchClause::ExtCommunity { type_byte: 0x00, subtype_byte: 0x02 },
+        ], vec![
+            SetAction::LargeCommunityAdd { values: vec![
+                LargeCommunityConfig { global_admin: 65000, local_data_1: 1, local_data_2: 99 },
+            ]},
+        ])];
+        let route = make_route("10.0.0.0/24", vec![PathAttribute::ExtCommunity(vec![ec])]);
+        let result = evaluate_route_map(&entries, &empty_prefix_lists(), &route).unwrap();
+        // Should still have ExtCommunity
+        assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::ExtCommunity(_))));
+        // Should have new LargeCommunity
+        let found = result.attributes.iter().any(|a| {
+            if let PathAttribute::LargeCommunity(lcs) = a {
+                lcs.iter().any(|lc| lc.global_admin == 65000 && lc.local_data_2 == 99)
+            } else { false }
+        });
+        assert!(found);
     }
 }
