@@ -160,7 +160,11 @@ Plans:
   2. A peer that did not advertise Route Refresh capability (code 2) in its OPEN does not receive ROUTE-REFRESH messages from the router
   3. Per-peer connect-retry interval is configurable and the router uses the configured value when reconnecting after a session drop
   4. When always-compare-med is enabled, the router selects the correct best path across routes from different ASes based on MED comparison
-**Plans**: TBD
+**Plans:** 2 plans
+
+Plans:
+- [ ] 11-01-PLAN.md — Expand PeerInfo capabilities + fix hardcoded peer_is_4byte + gRPC hold time
+- [ ] 11-02-PLAN.md — Configurable connect-retry interval + always-compare-med
 
 ---
 
@@ -206,8 +210,8 @@ Plans:
 | 7. Route Reflector | v1.0 | 2/2 | Complete | 2026-03-19 |
 | 8. NETCONF/YANG Management Interface | v1.0 | 3/3 | Complete | 2026-03-19 |
 | 9. Integration Lab Validation | v1.0 | 2/2 | Complete | 2026-03-19 |
-| 10. Attribute Completeness | 3/3 | Complete   | 2026-03-20 | - |
-| 11. Capability Tracking and Session State | v1.1 | 0/TBD | Not started | - |
+| 10. Attribute Completeness | 3/3 | Complete    | 2026-03-20 | - |
+| 11. Capability Tracking and Session State | v1.1 | 0/2 | Not started | - |
 | 12. Route Refresh, MRAI, Policy, and Interop Validation | v1.1 | 0/TBD | Not started | - |
 
 ---
