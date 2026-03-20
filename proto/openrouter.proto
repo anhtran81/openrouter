@@ -5,6 +5,7 @@ service ManagementService {
   rpc GetConfig (GetConfigRequest) returns (GetConfigResponse);
   rpc EditConfig (EditConfigRequest) returns (EditConfigResponse);
   rpc Get (GetRequest) returns (GetResponse);
+  rpc SoftReconfigIn (SoftReconfigInRequest) returns (SoftReconfigInResponse);
 }
 
 // ── Config messages ──────────────────────────────────────────────────────────
@@ -69,4 +70,15 @@ message RibEntry {
 message OperationalState {
   repeated BgpNeighborSummary neighbors = 1;
   repeated RibEntry loc_rib = 2;
+}
+
+// ── SoftReconfigIn messages ───────────────────────────────────────────────────
+
+message SoftReconfigInRequest {
+  string peer_address = 1;
+}
+
+message SoftReconfigInResponse {
+  bool success = 1;
+  string error = 2;
 }

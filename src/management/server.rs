@@ -6,6 +6,7 @@ use openrouter_v1::management_service_server::ManagementService;
 use openrouter_v1::{
     GetConfigRequest, GetConfigResponse, EditConfigRequest, EditConfigResponse,
     GetRequest, GetResponse,
+    SoftReconfigInRequest, SoftReconfigInResponse,
 };
 use tonic::{Request, Response, Status};
 use tokio::sync::mpsc;
@@ -70,6 +71,32 @@ impl ManagementService for ManagementServer {
         let ops = reply_rx.await
             .map_err(|_| Status::internal("no response from router"))?;
         Ok(Response::new(ops_state_to_proto_response(ops)))
+    }
+
+    async fn soft_reconfig_in(
+        &self,
+        request: Request<SoftReconfigInRequest>,
+    ) -> Result<Response<SoftReconfigInResponse>, Status> {
+        let peer_str = request.into_inner().peer_address;
+        // Append :179 if no port specified
+        let addr_str = if peer_str.contains(':') {
+            peer_str.clone()
+        } else {
+            format!("{}:179", peer_str)
+        };
+        let peer_addr: std::net::SocketAddr = addr_str
+            .parse()
+            .map_err(|e| Status::invalid_argument(format!("invalid peer_address '{}': {}", peer_str, e)))?;
+
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        self.management_tx
+            .send(ManagementCommand::SoftReconfigIn { peer_addr, reply_tx })
+            .await
+            .map_err(|_| Status::internal("management channel closed"))?;
+        match reply_rx.await.map_err(|_| Status::internal("no response from router"))? {
+            Ok(()) => Ok(Response::new(SoftReconfigInResponse { success: true, error: String::new() })),
+            Err(e) => Ok(Response::new(SoftReconfigInResponse { success: false, error: e })),
+        }
     }
 }
 

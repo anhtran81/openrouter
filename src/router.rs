@@ -132,6 +132,16 @@ impl Router {
                                 }
                             }
                         }
+                        ManagementCommand::SoftReconfigIn { peer_addr, reply_tx } => {
+                            // Relay to RibManager which checks capability and sends ROUTE-REFRESH
+                            match rib_tx_for_grpc.send(RibCommand::SoftReconfigIn { peer_addr, reply_tx }).await {
+                                Ok(()) => {}
+                                Err(e) => {
+                                    tracing::error!("SoftReconfigIn: RibManager channel error: {e}");
+                                    // reply_tx was moved into the send; can't reply on error
+                                }
+                            }
+                        }
                         ManagementCommand::GetOperationalState { reply_tx } => {
                             // Query Loc-RIB from RibManager via oneshot
                             let (loc_rib_tx, loc_rib_rx) = tokio::sync::oneshot::channel();

@@ -21,4 +21,9 @@ pub enum ManagementCommand {
     GetOperationalState {
         reply_tx: oneshot::Sender<OperationalState>,
     },
+    /// RFC 2918: trigger ROUTE-REFRESH to a capable peer from gRPC without session teardown.
+    SoftReconfigIn {
+        peer_addr: std::net::SocketAddr,
+        reply_tx: oneshot::Sender<Result<(), String>>,
+    },
 }

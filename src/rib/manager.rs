@@ -2669,4 +2669,186 @@ mod soft_reconfig_tests {
         assert!(mgr.loc_rib.best_for_prefix(&prefix()).is_some(),
             "route should persist after second PERMIT-ALL reconfig");
     }
+
+}
+
+// ── RFC 2918 / 7313 route_refresh handler tests ──────────────────────────────
+
+#[cfg(test)]
+mod route_refresh_tests {
+    use super::*;
+    use std::net::SocketAddr;
+    use std::time::Instant;
+    use ipnetwork::Ipv4Network;
+    use tokio::sync::mpsc;
+    use crate::rib::types::{Route, RouteSource, PeerInfo};
+    use crate::bgp::attributes::{PathAttribute, Origin};
+    use crate::config::types::RouterConfig;
+    use crate::session::PeerCommand;
+    use crate::bgp::messages::BgpMessage;
+
+    fn rr_peer() -> SocketAddr {
+        "10.0.0.5:179".parse().unwrap()
+    }
+
+    fn unknown_peer() -> SocketAddr {
+        "192.168.99.1:179".parse().unwrap()
+    }
+
+    fn base_config() -> RouterConfig {
+        RouterConfig {
+            router_id: "10.0.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![],
+            prefix_lists: vec![],
+            route_maps: vec![],
+            connected_prefixes: vec![],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+        }
+    }
+
+    fn make_mgr_with_peer(supports_rr: bool) -> (RibManager, mpsc::Receiver<PeerCommand>) {
+        let (_rib_tx, rib_rx) = mpsc::channel::<RibCommand>(8);
+        let mut mgr = RibManager::new(rib_rx, base_config());
+        let (peer_tx, peer_rx) = mpsc::channel::<PeerCommand>(32);
+        let info = PeerInfo {
+            peer_addr: rr_peer(),
+            bgp_id: "10.0.0.5".parse().unwrap(),
+            remote_as: 65001,
+            peer_is_4byte: true,
+            peer_supports_route_refresh: supports_rr,
+        };
+        mgr.peer_senders.insert(rr_peer(), peer_tx);
+        mgr.peer_capabilities.insert(rr_peer(), info);
+        (mgr, peer_rx)
+    }
+
+    fn make_route(prefix: Ipv4Network) -> Route {
+        Route {
+            prefix,
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::NextHop("10.0.0.5".parse().unwrap()),
+            ],
+            source: RouteSource::Ebgp { remote_as: 65001 },
+            peer_info: PeerInfo {
+                peer_addr: rr_peer(),
+                bgp_id: "10.0.0.5".parse().unwrap(),
+                remote_as: 65001,
+                peer_is_4byte: true,
+                peer_supports_route_refresh: true,
+            },
+            received_at: Instant::now(),
+        }
+    }
+
+    #[tokio::test]
+    async fn route_refresh_received_empty_adj_rib_out_sends_borr_eorr_end_of_rib() {
+        // Empty Adj-RIB-Out: expect BoRR, EoRR, End-of-RIB (3 messages total)
+        let (mgr, mut peer_rx) = make_mgr_with_peer(true);
+        mgr.handle_route_refresh_received(rr_peer());
+
+        let mut msgs = Vec::new();
+        while let Ok(m) = peer_rx.try_recv() {
+            msgs.push(m);
+        }
+
+        assert_eq!(msgs.len(), 3,
+            "empty adj_rib_out -> BoRR + EoRR + End-of-RIB = 3 messages, got {}", msgs.len());
+
+        // msg[0] = BoRR (subtype=1)
+        match &msgs[0] {
+            PeerCommand::SendUpdate(BgpMessage::RouteRefresh(rr)) => {
+                assert_eq!(rr.subtype, 1, "first message must be BoRR (subtype=1)");
+            }
+            other => panic!("expected RouteRefresh BoRR, got {:?}", other),
+        }
+        // msg[1] = EoRR (subtype=2)
+        match &msgs[1] {
+            PeerCommand::SendUpdate(BgpMessage::RouteRefresh(rr)) => {
+                assert_eq!(rr.subtype, 2, "second message must be EoRR (subtype=2)");
+            }
+            other => panic!("expected RouteRefresh EoRR, got {:?}", other),
+        }
+        // msg[2] = End-of-RIB (empty UPDATE)
+        match &msgs[2] {
+            PeerCommand::SendUpdate(BgpMessage::Update(buf)) => {
+                assert!(!buf.is_empty(), "End-of-RIB UPDATE buffer must not be empty");
+            }
+            other => panic!("expected Update (End-of-RIB), got {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn route_refresh_received_with_routes_sends_borr_updates_eorr_end_of_rib() {
+        let (mut mgr, mut peer_rx) = make_mgr_with_peer(true);
+        let prefix: Ipv4Network = "10.1.0.0/24".parse().unwrap();
+        mgr.adj_rib_out.set_routes(rr_peer(), vec![make_route(prefix)]);
+        mgr.handle_route_refresh_received(rr_peer());
+
+        let mut msgs = Vec::new();
+        while let Ok(m) = peer_rx.try_recv() {
+            msgs.push(m);
+        }
+
+        // Expect: BoRR + at least 1 UPDATE + EoRR + End-of-RIB = at least 4
+        assert!(msgs.len() >= 4,
+            "BoRR + UPDATE(s) + EoRR + End-of-RIB expected, got {}", msgs.len());
+
+        // First = BoRR
+        match &msgs[0] {
+            PeerCommand::SendUpdate(BgpMessage::RouteRefresh(rr)) => {
+                assert_eq!(rr.subtype, 1, "first message must be BoRR");
+            }
+            other => panic!("expected BoRR, got {:?}", other),
+        }
+        // Second-to-last = EoRR
+        let second_last = &msgs[msgs.len() - 2];
+        match second_last {
+            PeerCommand::SendUpdate(BgpMessage::RouteRefresh(rr)) => {
+                assert_eq!(rr.subtype, 2, "second-to-last message must be EoRR");
+            }
+            other => panic!("expected EoRR, got {:?}", other),
+        }
+        // Last = End-of-RIB (empty UPDATE)
+        match msgs.last().unwrap() {
+            PeerCommand::SendUpdate(BgpMessage::Update(_)) => {}
+            other => panic!("expected End-of-RIB UPDATE, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn soft_reconfig_in_capable_peer_sends_route_refresh() {
+        let (mgr, mut peer_rx) = make_mgr_with_peer(true);
+        let result = mgr.handle_soft_reconfig_in(rr_peer());
+        assert!(result.is_ok(), "capable peer should succeed, got {:?}", result);
+
+        let msg = peer_rx.try_recv().expect("should have received a RouteRefresh message");
+        match msg {
+            PeerCommand::SendUpdate(BgpMessage::RouteRefresh(rr)) => {
+                assert_eq!(rr.subtype, 0, "SoftReconfigIn sends normal ROUTE-REFRESH (subtype=0)");
+                assert_eq!(rr.afi, 1, "AFI must be 1 (IPv4)");
+                assert_eq!(rr.safi, 1, "SAFI must be 1 (unicast)");
+            }
+            other => panic!("expected RouteRefresh, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn soft_reconfig_in_non_capable_peer_returns_err() {
+        let (mgr, mut peer_rx) = make_mgr_with_peer(false);
+        let result = mgr.handle_soft_reconfig_in(rr_peer());
+        assert!(result.is_err(), "non-capable peer must return Err");
+        assert!(peer_rx.try_recv().is_err(), "no message should be sent to non-capable peer");
+    }
+
+    #[test]
+    fn soft_reconfig_in_unknown_peer_returns_err() {
+        let (mgr, _peer_rx) = make_mgr_with_peer(true);
+        let result = mgr.handle_soft_reconfig_in(unknown_peer());
+        assert!(result.is_err(), "unknown peer must return Err");
+    }
 }
