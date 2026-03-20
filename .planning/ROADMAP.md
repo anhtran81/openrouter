@@ -141,8 +141,13 @@ Plans:
   2. A route carrying Large Communities (type 32) received from an FRR peer is re-advertised to other peers with the communities intact and unchanged
   3. A route received with unknown optional-transitive attributes is re-advertised with those attributes forwarded and the PARTIAL bit set, not silently dropped
   4. ATOMIC_AGGREGATE and AGGREGATOR attributes present on a received route appear in the UPDATE re-advertised to peers
-  5. In a topology with a simulated 2-byte ASN intermediate peer, AS_PATH reconstruction per RFC 6793 §4.2.3 produces the correct canonical path, and AS4_PATH/AS4_AGGREGATOR are stripped before sending to 4-byte peers
-**Plans**: TBD
+  5. In a topology with a simulated 2-byte ASN intermediate peer, AS_PATH reconstruction per RFC 6793 SS4.2.3 produces the correct canonical path, and AS4_PATH/AS4_AGGREGATOR are stripped before sending to 4-byte peers
+**Plans:** 3 plans
+
+Plans:
+- [ ] 10-01-PLAN.md — Fix unknown optional-transitive forwarding + PARTIAL bit + ATOMIC_AGGREGATE/AGGREGATOR pass-through tests
+- [ ] 10-02-PLAN.md — Extended Communities (type 16) and Large Communities (type 32) parse/encode
+- [ ] 10-03-PLAN.md — AS4_PATH/AS4_AGGREGATOR parsing, RFC 6793 reconstruction, outbound stripping
 
 ---
 
@@ -201,11 +206,11 @@ Plans:
 | 7. Route Reflector | v1.0 | 2/2 | Complete | 2026-03-19 |
 | 8. NETCONF/YANG Management Interface | v1.0 | 3/3 | Complete | 2026-03-19 |
 | 9. Integration Lab Validation | v1.0 | 2/2 | Complete | 2026-03-19 |
-| 10. Attribute Completeness | v1.1 | 0/TBD | Not started | - |
+| 10. Attribute Completeness | v1.1 | 0/3 | In progress | - |
 | 11. Capability Tracking and Session State | v1.1 | 0/TBD | Not started | - |
 | 12. Route Refresh, MRAI, Policy, and Interop Validation | v1.1 | 0/TBD | Not started | - |
 
 ---
 
 *Roadmap updated: 2026-03-20*
-*v1.1 phases: 10–12 | Granularity: fine | v1.1 coverage: 29/29 requirements*
+*v1.1 phases: 10-12 | Granularity: fine | v1.1 coverage: 29/29 requirements*
