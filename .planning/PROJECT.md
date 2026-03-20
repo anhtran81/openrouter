@@ -12,31 +12,34 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 
 ### Validated
 
-(None yet — ship to validate)
+<!-- Shipped in v1.0 and confirmed working -->
+
+- ✓ BGP session establishment (OPEN, UPDATE, KEEPALIVE, NOTIFICATION) — v1.0
+- ✓ eBGP peering with external peers — v1.0
+- ✓ iBGP peering with internal peers — v1.0
+- ✓ Route reflector support for iBGP scalability — v1.0
+- ✓ BGP path selection algorithm (full decision process) — v1.0
+- ✓ Route filtering (prefix lists, route maps) — v1.0
+- ✓ BGP RIB management (Adj-RIB-In, Loc-RIB, Adj-RIB-Out) — v1.0
+- ✓ Next-hop-self for iBGP — v1.0
+- ✓ Local preference for iBGP path selection — v1.0
+- ✓ Multiple simultaneous BGP peers — v1.0
+- ✓ Packet forwarding based on learned routes (FIB) — v1.0
+- ✓ NETCONF/YANG management interface for configuration — v1.0
+- ✓ Unit and integration test suite for protocol correctness — v1.0
+- ✓ Virtual lab topology (Containerlab) for end-to-end testing with FRR peers — v1.0
 
 ### Active
 
-- [ ] BGP session establishment (OPEN, UPDATE, KEEPALIVE, NOTIFICATION)
-- [ ] eBGP peering with external peers
-- [ ] iBGP peering with internal peers
-- [ ] Route reflector support for iBGP scalability
-- [ ] BGP path selection algorithm (full decision process)
-- [ ] Route filtering (prefix lists, route maps)
-- [ ] BGP RIB management (Adj-RIB-In, Loc-RIB, Adj-RIB-Out)
-- [ ] Next-hop-self for iBGP
-- [ ] Local preference for iBGP path selection
-- [ ] Multiple simultaneous BGP peers
-- [ ] Packet forwarding based on learned routes (FIB)
-- [ ] NETCONF/YANG management interface for configuration
-- [ ] Unit and integration test suite for protocol correctness
-- [ ] Virtual lab topology (Containerlab) for end-to-end testing with FRR peers
+<!-- v1.1 scope — BGP production readiness -->
+
+(Defining requirements for v1.1)
 
 ### Out of Scope
 
 - OSPF/IS-IS — deferred to v2 (BGP first approach)
 - MPLS/Segment Routing — deferred to v2+
 - Custom hardware/ASIC/FPGA acceleration — software only
-- Production deployment — this is a learning project
 - High availability / graceful restart — v2 concern
 - IPv6 / multiprotocol BGP — v2 (focus on IPv4 BGP first)
 - BMP/RPKI — advanced BGP features for later
@@ -61,11 +64,22 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 
 | Decision | Rationale | Outcome |
 |----------|-----------|---------|
-| BGP first, other protocols later | Most interesting for ISP work, manageable scope | — Pending |
-| Rust for implementation | Memory safety + performance + learning Rust networking | — Pending |
-| Software-only on commodity hardware | Keeps scope to code, no hardware complexity | — Pending |
-| eBGP + iBGP with route reflector in v1 | Deep enough to be meaningful, covers real ISP patterns | — Pending |
-| Containerlab for integration testing | Industry standard for network lab testing | — Pending |
+| BGP first, other protocols later | Most interesting for ISP work, manageable scope | ✓ Good |
+| Rust for implementation | Memory safety + performance + learning Rust networking | ✓ Good |
+| Software-only on commodity hardware | Keeps scope to code, no hardware complexity | ✓ Good |
+| eBGP + iBGP with route reflector in v1 | Deep enough to be meaningful, covers real ISP patterns | ✓ Good |
+| Containerlab for integration testing | Industry standard for network lab testing | ✓ Good |
+| Harden BGP before new protocols in v1.1 | Missing attributes/features limit interop with production peers | — Pending |
+
+## Current Milestone: v1.1 BGP Production Readiness
+
+**Goal:** Make the BGP implementation production-grade by adding missing attributes, capabilities, and protocol features needed for real-world interoperability.
+
+**Target features:**
+- Additional BGP path attributes (ATOMIC_AGGREGATE, AGGREGATOR, extended communities, etc.)
+- Missing BGP capabilities and protocol features
+- Production-grade error handling and edge cases
+- Enhanced interoperability with FRR/BIRD peers
 
 ---
-*Last updated: 2026-03-19 after initialization*
+*Last updated: 2026-03-20 after v1.1 milestone start*
