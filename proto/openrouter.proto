@@ -56,6 +56,7 @@ message BgpNeighborSummary {
   string peer_address = 1;
   string state = 2;
   uint64 prefixes_received = 3;
+  uint32 negotiated_hold_time = 4;  // seconds, 0 when session not Established
 }
 
 message RibEntry {
