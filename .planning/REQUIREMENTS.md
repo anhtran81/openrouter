@@ -77,33 +77,33 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| GR-01 | — | Pending |
-| GR-02 | — | Pending |
-| GR-03 | — | Pending |
-| GR-04 | — | Pending |
-| GR-05 | — | Pending |
-| GR-06 | — | Pending |
-| GR-07 | — | Pending |
-| GR-08 | — | Pending |
-| GR-09 | — | Pending |
-| GR-10 | — | Pending |
-| GR-11 | — | Pending |
-| GR-12 | — | Pending |
-| GR-13 | — | Pending |
-| GR-14 | — | Pending |
-| GR-15 | — | Pending |
-| AUTH-01 | — | Pending |
-| AUTH-02 | — | Pending |
-| AUTH-03 | — | Pending |
-| AUTH-04 | — | Pending |
-| OBS-01 | — | Pending |
-| OBS-02 | — | Pending |
+| GR-01 | Phase 14 | Pending |
+| GR-02 | Phase 14 | Pending |
+| GR-03 | Phase 14 | Pending |
+| GR-04 | Phase 14 | Pending |
+| GR-05 | Phase 14 | Pending |
+| GR-06 | Phase 14 | Pending |
+| GR-07 | Phase 14 | Pending |
+| GR-08 | Phase 15 | Pending |
+| GR-09 | Phase 15 | Pending |
+| GR-10 | Phase 15 | Pending |
+| GR-11 | Phase 15 | Pending |
+| GR-12 | Phase 15 | Pending |
+| GR-13 | Phase 15 | Pending |
+| GR-14 | Phase 14 | Pending |
+| GR-15 | Phase 14 | Pending |
+| AUTH-01 | Phase 13 | Pending |
+| AUTH-02 | Phase 13 | Pending |
+| AUTH-03 | Phase 13 | Pending |
+| AUTH-04 | Phase 13 | Pending |
+| OBS-01 | Phase 16 | Pending |
+| OBS-02 | Phase 16 | Pending |
 
 **Coverage:**
 - v2.0 requirements: 21 total
-- Mapped to phases: 0
-- Unmapped: 21 ⚠️
+- Mapped to phases: 21
+- Unmapped: 0 ✓
 
 ---
 *Requirements defined: 2026-03-20*
-*Last updated: 2026-03-20 after initial definition*
+*Last updated: 2026-03-20 after roadmap creation*
