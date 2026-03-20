@@ -293,20 +293,20 @@ pub fn parse_update(payload: &[u8], _peer_is_ibgp: bool) -> Result<ParsedUpdate,
         let value = &attr_data[attr_cursor..attr_cursor + attr_len];
         attr_cursor += attr_len;
 
-        let attr = match type_code {
-            attr_type::ORIGIN          => parse_origin(value)?,
-            attr_type::AS_PATH         => parse_as_path(value)?,
-            attr_type::NEXT_HOP        => parse_next_hop(value)?,
-            attr_type::MED             => parse_med(value)?,
-            attr_type::LOCAL_PREF      => parse_local_pref(value)?,
-            attr_type::ATOMIC_AGGREGATE => parse_atomic_aggregate(value)?,
-            attr_type::AGGREGATOR      => parse_aggregator(value)?,
-            attr_type::COMMUNITY       => parse_community(value)?,
+        let attr_opt: Option<PathAttribute> = match type_code {
+            attr_type::ORIGIN          => Some(parse_origin(value)?),
+            attr_type::AS_PATH         => Some(parse_as_path(value)?),
+            attr_type::NEXT_HOP        => Some(parse_next_hop(value)?),
+            attr_type::MED             => Some(parse_med(value)?),
+            attr_type::LOCAL_PREF      => Some(parse_local_pref(value)?),
+            attr_type::ATOMIC_AGGREGATE => Some(parse_atomic_aggregate(value)?),
+            attr_type::AGGREGATOR      => Some(parse_aggregator(value)?),
+            attr_type::COMMUNITY       => Some(parse_community(value)?),
             attr_type::ORIGINATOR_ID   => {
                 if value.len() != 4 {
                     return Err(UpdateParseError::AttributeDiscard);
                 }
-                PathAttribute::OriginatorId(Ipv4Addr::new(value[0], value[1], value[2], value[3]))
+                Some(PathAttribute::OriginatorId(Ipv4Addr::new(value[0], value[1], value[2], value[3])))
             }
             attr_type::CLUSTER_LIST    => {
                 if value.len() % 4 != 0 {
@@ -315,23 +315,32 @@ pub fn parse_update(payload: &[u8], _peer_is_ibgp: bool) -> Result<ParsedUpdate,
                 let ids: Vec<Ipv4Addr> = value.chunks(4)
                     .map(|c| Ipv4Addr::new(c[0], c[1], c[2], c[3]))
                     .collect();
-                PathAttribute::ClusterList(ids)
+                Some(PathAttribute::ClusterList(ids))
             }
             _ => {
-                // Unknown attribute: apply RFC 7606 §3 rules
+                // Unknown attribute: RFC 4271 §5.1.8 / RFC 7606 §3 rules
                 let is_optional   = flags.contains(AttrFlags::OPTIONAL);
                 let is_transitive = flags.contains(AttrFlags::TRANSITIVE);
                 if is_optional && is_transitive {
-                    return Err(UpdateParseError::TreatAsWithdraw);
-                } else if is_optional && !is_transitive {
-                    return Err(UpdateParseError::AttributeDiscard);
+                    // Forward with PARTIAL bit set (RFC 4271 §5.1.8)
+                    let forwarding_flags = flags_byte | AttrFlags::PARTIAL.bits();
+                    Some(PathAttribute::Unknown {
+                        flags: forwarding_flags,
+                        type_code,
+                        value: value.to_vec(),
+                    })
+                } else if is_optional {
+                    // Non-transitive unknown optional: discard silently
+                    None
                 } else {
-                    // Well-known unknown: treat as session reset
+                    // Well-known unknown: TreatAsWithdraw
                     return Err(UpdateParseError::TreatAsWithdraw);
                 }
             }
         };
-        attributes.push(attr);
+        if let Some(attr) = attr_opt {
+            attributes.push(attr);
+        }
     }
 
     // ── 4. NLRI ──────────────────────────────────────────────────────────
