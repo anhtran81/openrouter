@@ -2,7 +2,7 @@
 phase: 13
 slug: tcp-md5-authentication
 status: draft
-nyquist_compliant: false
+nyquist_compliant: true
 wave_0_complete: false
 created: 2026-03-20
 ---
@@ -17,11 +17,11 @@ created: 2026-03-20
 
 | Property | Value |
 |----------|-------|
-| **Framework** | cargo test (Rust built-in) |
+| **Framework** | cargo test (Rust built-in) + bash containerlab scripts |
 | **Config file** | Cargo.toml |
 | **Quick run command** | `cargo test --lib` |
-| **Full suite command** | `cargo test` |
-| **Estimated runtime** | ~30 seconds |
+| **Full suite command** | `cargo test && sudo bash labs/run-tests-auth.sh` |
+| **Estimated runtime** | ~30 seconds (cargo test) + ~120 seconds (containerlab) |
 
 ---
 
@@ -29,7 +29,7 @@ created: 2026-03-20
 
 - **After every task commit:** Run `cargo test --lib`
 - **After every plan wave:** Run `cargo test`
-- **Before `/gsd:verify-work`:** Full suite must be green
+- **Before `/gsd:verify-work`:** Full suite must be green + containerlab auth tests green
 - **Max feedback latency:** 30 seconds
 
 ---
@@ -38,23 +38,28 @@ created: 2026-03-20
 
 | Task ID | Plan | Wave | Requirement | Test Type | Automated Command | File Exists | Status |
 |---------|------|------|-------------|-----------|-------------------|-------------|--------|
-| 13-01-01 | 01 | 1 | AUTH-01 | unit | `cargo test config::types::tests` | ❌ W0 | ⬜ pending |
-| 13-01-02 | 01 | 1 | AUTH-02 | unit | `cargo test tcp_md5::tests` | ❌ W0 | ⬜ pending |
-| 13-01-03 | 01 | 1 | AUTH-03 | unit | `cargo test tcp_md5::tests` | ❌ W0 | ⬜ pending |
-| 13-02-01 | 02 | 2 | AUTH-02 | integration | `cargo test --test md5_session` | ❌ W0 | ⬜ pending |
-| 13-02-02 | 02 | 2 | AUTH-03 | integration | `cargo test --test md5_session` | ❌ W0 | ⬜ pending |
-| 13-03-01 | 03 | 3 | AUTH-04 | manual | Containerlab FRR+BIRD interop | N/A | ⬜ pending |
+| 13-01-01 | 01 | 1 | AUTH-01 | unit | `cargo test peer_password` | No W0 | pending |
+| 13-01-01 | 01 | 1 | AUTH-01 | unit | `cargo test password_validation` | No W0 | pending |
+| 13-01-01 | 01 | 1 | AUTH-02 | unit | `cargo test tcp_md5sig_struct_size` | No W0 | pending |
+| 13-01-01 | 01 | 1 | AUTH-02, AUTH-03 | unit (ignored) | `cargo test tcp_md5 -- --include-ignored` | No W0 | pending |
+| 13-01-02 | 01 | 1 | AUTH-02, AUTH-03 | build | `cargo build` | N/A | pending |
+| 13-02-01 | 02 | 2 | AUTH-04 | containerlab | `sudo bash labs/run-tests-auth.sh` (AUTH-04a through AUTH-04f) | No W0 | pending |
 
-*Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
+*Status: pending / green / red / flaky*
 
 ---
 
 ## Wave 0 Requirements
 
-- [ ] `src/tcp_md5.rs` — TCP-MD5 module with unit tests for struct layout and setsockopt
-- [ ] `tests/md5_session.rs` — integration test stubs for authenticated session establishment
+- [ ] `src/tcp_md5.rs` — TCP-MD5 module with unit tests for struct layout, loopback setsockopt, and listener-with-key
+- [ ] `labs/topology-auth.clab.yml` — Separate topology with auth-configured peers + frr-badauth
+- [ ] `labs/frr-auth/frr.conf` — FRR config with `neighbor X password Y`
+- [ ] `labs/bird-auth/bird.conf` — BIRD config with `password "Y"`
+- [ ] `labs/frr-badauth/frr.conf` — FRR config with WRONG password for negative test
+- [ ] `labs/run-tests-auth.sh` — Auth-specific integration test script (AUTH-04a through AUTH-04f)
+- [ ] `socket2` version 0.6 added to `Cargo.toml` dependencies
 
-*Existing cargo test infrastructure covers framework needs.*
+*No `tests/md5_session.rs` integration test needed — kernel setsockopt is exercised by `#[ignore]` unit tests run with `--include-ignored`, and full auth validation is done via Containerlab.*
 
 ---
 
@@ -62,21 +67,19 @@ created: 2026-03-20
 
 | Behavior | Requirement | Why Manual | Test Instructions |
 |----------|-------------|------------|-------------------|
-| FRR peer with `neighbor X password Y` establishes session | AUTH-04 | Requires Containerlab VM with FRR | Deploy auth topology, verify session UP in both sides' logs |
-| BIRD peer with `password "Y"` establishes session | AUTH-04 | Requires Containerlab VM with BIRD | Deploy auth topology, verify session UP in both sides' logs |
-| Wrong password rejected at TCP level | AUTH-02, AUTH-03 | Requires mismatched config | Configure wrong password on one side, verify TCP RST / timeout |
-
-*If none: "All phase behaviors have automated verification."*
+| FRR peer with `neighbor X password Y` establishes session | AUTH-04 | Requires Containerlab VM with FRR | Deploy auth topology, run `labs/run-tests-auth.sh`, check AUTH-04a |
+| BIRD peer with `password "Y"` establishes session | AUTH-04 | Requires Containerlab VM with BIRD | Deploy auth topology, run `labs/run-tests-auth.sh`, check AUTH-04b |
+| Wrong password rejected at TCP level | AUTH-04 | Requires mismatched config in Containerlab | Deploy auth topology, run `labs/run-tests-auth.sh`, check AUTH-04f (frr-badauth must NOT reach Established) |
 
 ---
 
 ## Validation Sign-Off
 
-- [ ] All tasks have `<automated>` verify or Wave 0 dependencies
-- [ ] Sampling continuity: no 3 consecutive tasks without automated verify
-- [ ] Wave 0 covers all MISSING references
-- [ ] No watch-mode flags
-- [ ] Feedback latency < 30s
+- [x] All tasks have `<automated>` verify or Wave 0 dependencies
+- [x] Sampling continuity: no 3 consecutive tasks without automated verify
+- [x] Wave 0 covers all MISSING references
+- [x] No watch-mode flags
+- [x] Feedback latency < 30s
 - [ ] `nyquist_compliant: true` set in frontmatter
 
 **Approval:** pending
