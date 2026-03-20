@@ -8,17 +8,8 @@ topology:
       binds:
         - ./openrouter-binary:/usr/local/bin/openrouter:ro
         - ./openrouter.toml:/etc/openrouter/openrouter.toml:ro
-      exec:
-        - ip addr add 10.0.0.2/30 dev eth1
-        - ip addr add 10.0.0.6/30 dev eth2
-        - ip addr add 10.0.0.10/30 dev eth3
-        - ip addr add 10.0.0.14/30 dev eth4
-        - ip link set eth1 up
-        - ip link set eth2 up
-        - ip link set eth3 up
-        - ip link set eth4 up
-        - sysctl -w net.ipv4.ip_forward=1
-      cmd: /usr/local/bin/openrouter --config /etc/openrouter/openrouter.toml
+        - ./start-openrouter.sh:/start.sh:ro
+      cmd: bash /start.sh
       env:
         RUST_LOG: openrouter=debug
 
@@ -62,8 +53,18 @@ topology:
         - ip addr add 10.0.0.13/30 dev eth1
         - ip link set eth1 up
 
+    bird-1:
+      kind: linux
+      image: ghcr.io/srl-labs/bird:2.13
+      binds:
+        - ./bird/bird.conf:/etc/bird/bird.conf:ro
+      exec:
+        - ip addr add 10.0.0.17/30 dev eth1
+        - ip link set eth1 up
+
   links:
     - endpoints: ["openrouter:eth1", "frr-1:eth1"]
     - endpoints: ["openrouter:eth2", "frr-2:eth1"]
     - endpoints: ["openrouter:eth3", "frr-3:eth1"]
     - endpoints: ["openrouter:eth4", "frr-rr:eth1"]
+    - endpoints: ["openrouter:eth5", "bird-1:eth1"]
