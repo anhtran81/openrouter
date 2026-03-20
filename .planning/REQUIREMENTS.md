@@ -20,9 +20,9 @@ Requirements for BGP production readiness. Each maps to roadmap phases.
 
 ### Session & Capability
 
-- [ ] **SESS-01**: Router parses AS4_PATH (type 17) and reconstructs canonical AS_PATH per RFC 6793 §4.2.3
-- [ ] **SESS-02**: Router parses AS4_AGGREGATOR (type 18) and uses it for AGGREGATOR reconstruction
-- [ ] **SESS-03**: Router strips AS4_PATH/AS4_AGGREGATOR from Adj-RIB-Out to 4-byte peers
+- [x] **SESS-01**: Router parses AS4_PATH (type 17) and reconstructs canonical AS_PATH per RFC 6793 §4.2.3
+- [x] **SESS-02**: Router parses AS4_AGGREGATOR (type 18) and uses it for AGGREGATOR reconstruction
+- [x] **SESS-03**: Router strips AS4_PATH/AS4_AGGREGATOR from Adj-RIB-Out to 4-byte peers
 - [ ] **SESS-04**: Router tracks negotiated capabilities per session (route refresh, 4-byte ASN)
 - [ ] **SESS-05**: Router exposes negotiated hold time via gRPC GetOperationalState
 - [ ] **SESS-06**: User can configure per-peer connect-retry interval
@@ -95,9 +95,9 @@ Deferred to future release. Tracked but not in current roadmap.
 | ATTR-06 | Phase 10 | Complete |
 | ATTR-07 | Phase 10 | Complete |
 | ATTR-08 | Phase 10 | Complete |
-| SESS-01 | Phase 10 | Pending |
-| SESS-02 | Phase 10 | Pending |
-| SESS-03 | Phase 10 | Pending |
+| SESS-01 | Phase 10 | Complete |
+| SESS-02 | Phase 10 | Complete |
+| SESS-03 | Phase 10 | Complete |
 | SESS-04 | Phase 11 | Pending |
 | SESS-05 | Phase 11 | Pending |
 | SESS-06 | Phase 11 | Pending |

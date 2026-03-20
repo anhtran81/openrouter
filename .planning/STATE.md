@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v1.1
 milestone_name: BGP Production Readiness
 status: unknown
-stopped_at: "Completed 10-02-PLAN.md: ExtCommunity and LargeCommunity parse/encode"
-last_updated: "2026-03-20T02:08:38.304Z"
+stopped_at: "Completed 10-03-PLAN.md: AS4_PATH/AS4_AGGREGATOR parsing and RFC 6793 reconstruction"
+last_updated: "2026-03-20T02:19:21.790Z"
 progress:
   total_phases: 3
-  completed_phases: 0
+  completed_phases: 1
   total_plans: 3
-  completed_plans: 2
+  completed_plans: 3
 ---
 
 # Project State: OpenRouter
@@ -41,6 +41,7 @@ Plan: 2 of 3
 | 11. Capability Tracking | TBD | - | - |
 | 12. Route Refresh + Interop | TBD | - | - |
 | Phase 10 P02 | 131 | 1 tasks | 2 files |
+| Phase 10 P03 | 8 | 2 tasks | 11 files |
 
 ## Accumulated Context
 
@@ -53,6 +54,8 @@ Plan: 2 of 3
 - 2026-03-20: Do NOT advertise GR capability (code 64) or Enhanced Route Refresh capability (code 70) in v1.1 — GR without full EoR causes 120s+ stale route retention; code 70 hits FRR bug #16126
 - [Phase 10]: ExtCommunity stored as Vec<[u8; 8]> opaque bytes — type field interpretation deferred to Phase 12 policy matching
 - [Phase 10]: Empty ExtCommunity (0 bytes) is valid per RFC 4360 — returns ExtCommunity(vec![])
+- [Phase 10]: Phase 10 scope: peer_is_4byte populated from session capabilities in PeerInfo, but outbound pipeline hardcodes true — Phase 11 threads PeerInfo to RibManager outbound path
+- [Phase 10]: reconstruct_as4_path rebuilds AS_PATH as single AS_SEQUENCE (RFC 6793 simplification — correct for interop)
 
 ### Pending Todos
 
@@ -65,6 +68,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-20T02:08:38.298Z
-Stopped at: Completed 10-02-PLAN.md: ExtCommunity and LargeCommunity parse/encode
+Last session: 2026-03-20T02:19:21.780Z
+Stopped at: Completed 10-03-PLAN.md: AS4_PATH/AS4_AGGREGATOR parsing and RFC 6793 reconstruction
 Resume file: None
