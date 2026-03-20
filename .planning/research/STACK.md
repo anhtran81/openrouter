@@ -1,239 +1,263 @@
-# Technology Stack
+# Stack Research
 
-**Project:** OpenRouter — Open Standards Network Router (BGP)
-**Researched:** 2026-03-19
-**Research method:** WebSearch + WebFetch (crates.io, docs.rs, GitHub, official project repos)
-
----
-
-## Recommended Stack
-
-### Async Runtime
-
-| Technology | Version | Purpose | Why |
-|------------|---------|---------|-----|
-| tokio | 1.48+ (current stable) | Async I/O, TCP sockets, timers, task scheduling | De-facto standard for async Rust. BGP session management requires handling many simultaneous peer connections, keepalive timers, and connection retries — all async-natural problems. Tokio is used by every serious Rust networking project including RustyBGP, Holo, and bgpd-rs. Alternatives (async-std, smol) have smaller ecosystems and less networking-specific support. |
-
-**Confidence: HIGH** — Verified via official docs, confirmed as runtime used by all known Rust BGP implementations.
+**Domain:** BGP Production Readiness (v1.1) — additions to existing BGP router
+**Researched:** 2026-03-20
+**Confidence:** HIGH
 
 ---
 
-### BGP Protocol Layer
+## Context
 
-**Do not use an existing BGP library as the core. Build the FSM from scratch.**
+This document covers only NEW stack needs for v1.1. The existing stack (Rust, Tokio, bytes, tokio-util,
+nom, bitflags, ipnetwork, iptrie, rtnetlink, tonic, mockall, anyhow, thiserror, tracing) is validated and
+unchanged. The codebase already has: BGP FSM, UPDATE parser, RIB pipeline, policy engine, FIB sync,
+eBGP/iBGP/RR, gRPC management, and capability negotiation for 4-byte ASN + route refresh.
 
-Rationale: The project's stated goal is to deeply understand BGP by implementing it. Existing libraries either are:
-- Full daemons (RustyBGP) — you would be configuring someone else's code, not learning
-- Stale codecs (bgp-rs, zettabgp) — last released 2021-2022, limited maintenance
-- MRT/dump-file parsers (bgpkit-parser) — wrong use case entirely
-
-The correct approach is to implement the BGP-4 FSM yourself (RFC 4271), using low-level building blocks for byte handling and protocol framing:
-
-| Technology | Version | Purpose | Why |
-|------------|---------|---------|-----|
-| bytes | 1.x | Efficient byte buffer management (BytesMut, Bytes) | Zero-copy byte manipulation for BGP message encoding/decoding. Used by Holo, tokio-util, and every serious network stack in Rust. Avoids Vec<u8> copies when parsing wire format. |
-| tokio-util | 0.7.x | Codec + Framing (Encoder/Decoder traits, Framed) | BGP messages are length-prefixed (19-byte marker + 2-byte length). `tokio_util::codec::Framed` handles the read-buffer accumulation problem cleanly, letting you implement a `BgpCodec` that handles message boundaries without manual buffering. |
-| nom | 7.x | Parser combinators for BGP attribute parsing | BGP UPDATE messages contain variable-length path attributes with complex nested structure. `nom` is the standard Rust tool for binary protocol parsing — zero-copy, composable, well-tested. Alternative (manual indexing) is error-prone and verbose. |
-| bitflags | 2.x | BGP flag fields (path attribute flags, etc.) | BGP path attributes have 8-bit flag fields. `bitflags!` macro creates type-safe flag types that map directly to wire format. Used by Holo for the same purpose. |
-
-**Confidence: HIGH** — `bytes`, `tokio-util`, `bitflags` are confirmed by Holo's Cargo.toml as the exact crates used in production Rust routing. `nom` is the standard for binary protocol parsing in Rust.
-
-**Reference implementation to study (not copy):** [holo-routing/holo](https://github.com/holo-routing/holo) — the most complete Rust routing stack, MIT-licensed, implements BGP + OSPF + IS-IS + VRRP.
+The question is: what, if anything, needs to be ADDED to the Cargo.toml for v1.1?
 
 ---
 
-### IP Prefix / Routing Table (FIB)
+## Verdict: No New Crates Required
 
-| Technology | Version | Purpose | Why |
-|------------|---------|---------|-----|
-| ipnetwork | 0.20.x | IP address + prefix type (IpNetwork, Ipv4Network) | Standard Rust IP network type used across the ecosystem (rtnetlink, holo, etc.). Provides `Ipv4Network`, `Ipv6Network`, and subnet math. |
-| iptrie | 0.11.1 | FIB/RIB data structure for longest-prefix match lookups | Best-in-class performance for real BGP routing tables (as opposed to random data). Implements both Patricia Trie (for mutable RIB) and LC-Trie (for optimized FIB lookups). Released Jan 2026 — actively maintained. This is the right choice for a BGP RIB (Adj-RIB-In, Loc-RIB, Adj-RIB-Out) implementation. |
-
-**Confidence: MEDIUM-HIGH** — `ipnetwork` confirmed by Holo Cargo.toml. `iptrie` confirmed via docs.rs (v0.11.1, Jan 2026, active). `prefix-trie` is Holo's choice but benchmarks show `iptrie`'s LC-Trie outperforms it for real BGP tables.
-
-**Why not prefix-trie:** Holo uses it, and it has a good API, but for real BGP-scale routing tables (800k+ IPv4 prefixes), LC-Trie benchmarks better. Use `iptrie` for Loc-RIB and FIB; `iptrie`'s Patricia trie for the mutable Adj-RIB structures.
+After surveying what v1.1 needs and what the existing stack provides, **all v1.1 features can be built
+using only crates already in Cargo.toml.** The rationale for each feature area is below.
 
 ---
 
-### Linux Kernel Route Integration
+## Feature-by-Feature Stack Analysis
 
-| Technology | Version | Purpose | Why |
-|------------|---------|---------|-----|
-| rtnetlink | 0.14.x | Install routes into Linux kernel FIB via Netlink | BGP-learned routes must be programmed into the kernel so actual traffic is forwarded. `rtnetlink` provides `RouteHandle::add()` / `RouteHandle::del()` which is equivalent to `ip route add`. This is the standard Rust interface to the kernel routing table. Used by Holo. |
+### 1. Additional Path Attributes (ATOMIC_AGGREGATE, AGGREGATOR, Extended Communities, Large Communities)
 
-**Confidence: HIGH** — Confirmed by Holo workspace Cargo.toml. This is the only serious option for Linux kernel route programming in Rust.
+**Existing support:** The codebase already has `PathAttribute::AtomicAggregate` and
+`PathAttribute::Aggregator` variants in `attributes.rs`. These just need to be wired into the UPDATE
+parser (`update.rs`).
 
----
+**Extended communities (type 16, RFC 4360):** An 8-byte value per community entry. Parsing is:
+read attribute body, split into 8-byte chunks, represent as `Vec<u64>` or `Vec<[u8;8]>`. No library
+needed — `nom` (already present) handles this with `nom::multi::many0` + `nom::bytes::complete::take`.
 
-### Data Plane / Packet Forwarding
+**Large communities (type 32, RFC 8092):** A 12-byte value per community (Global Admin 4 bytes +
+Local Data Part 1 4 bytes + Local Data Part 2 4 bytes). Same approach — `nom` parses fixed-size chunks.
+No library needed.
 
-| Technology | Version | Purpose | Why |
-|------------|---------|---------|-----|
-| tun-tap | 0.1.x | Create TUN virtual interface for packet I/O | For forwarding actual IP packets in a virtual lab, a TUN interface captures packets from the kernel and injects processed packets back. Simpler than raw sockets for learning purposes. Works well with tokio via `tokio::io::unix::AsyncFd`. |
+**4-byte AS_PATH / AS4_PATH (type 17) / AS4_AGGREGATOR (type 18):** The existing `AsPath` struct already
+stores ASNs as `u32` (4-byte). AS4_PATH is parsed identically to AS_PATH. No new data structures or
+libraries needed.
 
-**Note:** For a learning/lab project peering with FRR in Containerlab, the Linux kernel's own forwarding (via `ip_forward`) handles the data plane once routes are installed via rtnetlink. The TUN interface is needed only if you want to implement your own forwarding logic — this is a phase 2 concern. Phase 1 can rely entirely on kernel forwarding.
+**What to add to `PathAttribute` enum:**
+```rust
+ExtCommunity(Vec<[u8; 8]>),           // type 16, RFC 4360
+LargeCommunity(Vec<LargeCommunity>),   // type 32, RFC 8092
+As4Path(AsPath),                       // type 17, RFC 6793
+As4Aggregator { asn: u32, addr: Ipv4Addr }, // type 18, RFC 6793
+```
 
-**Confidence: MEDIUM** — tun-tap crate is lightly maintained (last release ~2021) but the underlying Linux API is stable. For kernel-assisted forwarding, no extra crate is needed beyond rtnetlink.
+No new crate. `nom` + `bytes` + existing `bitflags` handle all parsing.
 
----
-
-### NETCONF/YANG Management Interface
-
-This is the most underdeveloped area of the Rust ecosystem.
-
-| Technology | Version | Purpose | Why |
-|------------|---------|---------|-----|
-| yang4 | 0.x (holo-maintained) | Rust bindings to libyang4 C library | The only production-grade YANG library for Rust. Used by the Holo routing suite. `yang4` is an FFI wrapper around `libyang` (the reference C implementation). Requires `libyang4` as a system dependency. Provides schema loading, data tree validation, and YANG data manipulation. |
-| tokio + custom XML/SSH | — | NETCONF transport (SSH + XML) | There is no mature Rust NETCONF *server* library. The correct approach is to build a minimal NETCONF server: SSH listener (via `russh` or `openssh`), XML parser (via `quick-xml`), and YANG-validated data trees (via `yang4`). |
-| quick-xml | 0.36.x | XML parsing and generation | NETCONF uses XML encoding. `quick-xml` is the fastest, most actively maintained XML parser in Rust. Required for NETCONF message parsing. |
-
-**Confidence: MEDIUM** — `yang4` confirmed from Holo's Cargo.toml. NETCONF server is build-from-scratch territory; no off-the-shelf Rust NETCONF server exists. ipSpace.net blog (Jun 2025) confirms NETCONF tooling remains sparse. This is the highest-risk stack component.
-
-**Alternative if NETCONF is descoped for MVP:** Implement a simple gRPC API using `tonic` (as RustyBGP does) for initial management. Add NETCONF/YANG in a later phase when the BGP core is stable.
+**Confidence: HIGH** — Verified against Holo BGP `holo-bgp/src/packet/attribute.rs`, which implements
+all of these using only the same building-block crates.
 
 ---
 
-### Configuration
+### 2. 4-Byte ASN Capability Negotiation
 
-| Technology | Version | Purpose | Why |
-|------------|---------|---------|-----|
-| serde | 1.x | Serialization framework | Universal Rust serialization. Required by almost every other crate. Derive macros eliminate boilerplate. |
-| serde_json | 1.x | JSON config/API responses | For API responses and debug output |
-| toml | 0.8.x | Static configuration file format | TOML is the idiomatic Rust config format (used by Cargo itself). BGP peer configuration (neighbor addresses, AS numbers, route policies) maps cleanly to TOML tables. |
-| clap | 4.6.x | CLI argument parsing and daemon flags | Standard Rust CLI library. Used for `--config`, `--log-level`, `--foreground` flags. Derive API reduces boilerplate. |
+**Status: Already implemented.** `capabilities.rs` already parses and encodes capability code 65
+(FourOctetAsn). `messages.rs` already sets `my_as = AS_TRANS` when the local ASN > 65535. The v1.1
+work is extending the UPDATE parser to correctly handle AS4_PATH/AS4_AGGREGATOR path attributes
+when speaking with 2-byte-only peers — this is pure protocol logic with no new library dependency.
 
-**Confidence: HIGH** — All are industry-standard Rust crates with verified current versions.
+**Confidence: HIGH** — Code inspection confirms implementation is present.
 
 ---
 
-### Observability
+### 3. Route Refresh (RFC 2918)
 
-| Technology | Version | Purpose | Why |
-|------------|---------|---------|-----|
-| tracing | 0.1.x | Structured, async-aware logging and spans | Unlike `log`, `tracing` is async-context-aware — it correctly associates log events with the BGP peer task that emitted them. Essential for debugging multi-peer BGP sessions. Tokio integrates natively with tracing. Used by Holo. |
-| tracing-subscriber | 0.3.x | Log output formatting and filtering | Provides env-filter (e.g. `RUST_LOG=openrouter=debug,tokio=warn`) and pretty-print formatter. Required companion to `tracing`. |
+**Status: Capability already negotiated.** `capabilities.rs` already encodes/decodes capability code 2
+(RouteRefresh). The v1.1 work is:
+1. Add `BgpMessage::RouteRefresh` variant to `messages.rs` (type code 5, body = AFI 2 bytes + SAFI 1 byte)
+2. Handle incoming ROUTE-REFRESH in the FSM: re-walk Adj-RIB-Out and re-advertise all routes to peer
 
-**Confidence: HIGH** — Confirmed by Holo Cargo.toml. Tokio team maintains `tracing` as the official async logging solution.
+Both are pure protocol logic. `bytes` already in use for encoding. No new crate needed.
 
----
-
-### Error Handling
-
-| Technology | Version | Purpose | Why |
-|------------|---------|---------|-----|
-| thiserror | 2.x | Typed error definitions for library/protocol code | Use for BGP-specific error types (`BgpParseError`, `SessionError`, `RibError`). Typed errors enable pattern-matching on error variants in protocol logic. |
-| anyhow | 2.x | Error context propagation in application code | Use in `main.rs`, daemon startup, config loading. `anyhow::Context` adds location/context without boilerplate. Do not use in the BGP protocol library modules — use `thiserror` there. |
-
-**Confidence: HIGH** — Both confirmed as the 2025 consensus pattern for Rust error handling.
+**Confidence: HIGH** — RFC 2918 is simple (3-byte body). Tokio timers already handle FSM timing.
 
 ---
 
-### Testing Infrastructure
+### 4. Graceful Restart (RFC 4724)
 
-| Technology | Version | Purpose | Why |
-|------------|---------|---------|-----|
-| Containerlab | current | Virtual lab topology for end-to-end BGP peering tests | Industry standard for containerized network lab testing. Spin up FRR containers as BGP peers, connect to the OpenRouter container, verify session establishment and route exchange. YAML topology files are reproducible. |
-| FRRouting (FRR) | current | Reference BGP implementation for interop testing | The benchmark for BGP correctness. If OpenRouter peers with FRR and exchanges routes correctly, the implementation is correct. FRR containers are available as Docker images. |
-| tokio-test | 0.4.x | Async test utilities | `tokio::test` macro for async unit tests of BGP FSM logic without spawning full sockets. |
-| mockall | 0.12.x | Mock trait implementations | Mock network connections and kernel interfaces in unit tests to test FSM transitions in isolation. |
+**Scope for v1.1:** Advertise the Graceful Restart capability in OPEN messages and handle the
+Receiving Speaker role (retain stale routes when peer restarts, honor the restart timer).
+Full Restarting Speaker role (preserving FIB across own restart) is out of scope for v1.1 per
+PROJECT.md's "Out of Scope" list — "High availability / graceful restart — v2 concern."
 
-**Confidence: HIGH for Containerlab + FRR** — Confirmed as the standard approach by multiple sources. FRR's Docker image is the canonical BGP interop target.
+**What v1.1 needs (Receiving Speaker only):**
+- Add capability code 64 to `capabilities.rs` (Graceful Restart capability encoding)
+- Add a `stale` flag to RIB route entries to mark routes from a restarting peer
+- Use `tokio::time::sleep` (already available via `tokio = { version = "1", features = ["full"] }`)
+  for the restart timer — no additional timer library needed
+
+No new crate needed. The graceful restart capability wire format (capability code 64, RFC 4724 §3)
+is a simple TLV with a 2-byte restart flags+time field plus per-AFI entries.
+
+**Confidence: HIGH** — RFC 4724 capability is straightforward. Tokio timers are already present.
+Full GR (Restarting Speaker) is correctly deferred to v2.
+
+---
+
+### 5. Enhanced Error Handling (RFC 7606)
+
+**Status: Partially implemented.** `attributes.rs` already defines `UpdateParseError` with
+`TreatAsWithdraw`, `AttributeDiscard`, and `SessionReset(NotificationMessage)` variants — exactly
+the three RFC 7606 error handling outcomes.
+
+The v1.1 work is ensuring the UPDATE parser correctly applies these outcomes per RFC 7606 §7:
+- `ORIGIN`, `AS_PATH`, `NEXT_HOP`, `MULTI_EXIT_DISC`, `LOCAL_PREF` malformation → `TreatAsWithdraw`
+- `ATOMIC_AGGREGATE`, `AGGREGATOR` malformation → `AttributeDiscard`
+- Unknown optional transitive → forward with PARTIAL bit set (already handled by `Unknown` variant)
+
+**What to add:**
+- Extend `parse_path_attributes()` in `update.rs` to return per-attribute error disposition
+- Correct CEASE NOTIFICATION subcodes (RFC 4486) for the FSM
+
+No new crate needed. `thiserror` (already present) handles typed error propagation.
+
+**Confidence: HIGH** — The error type framework already exists; implementation is protocol logic.
+
+---
+
+### 6. FRR/BIRD Interoperability Improvements
+
+**Common interop failures (from FRR issue tracker and BGP community reports):**
+
+1. **Capability handling in OPEN:** Peers send capabilities that the implementation doesn't recognize.
+   Fix: ensure unknown capabilities are silently ignored (RFC 5492) — already implemented in
+   `capabilities.rs` with `tracing::debug!` for unknowns.
+
+2. **MP-BGP capability (code 1):** FRR always advertises multiprotocol extensions even for IPv4 unicast.
+   The `capabilities.rs` already parses code 1 (`MultiprotocolExtensions`). The FSM needs to handle
+   receiving this capability without erroring.
+
+3. **Route Refresh negotiation:** FRR sends ROUTE-REFRESH messages when it wants a full re-advertisement.
+   This requires the Route Refresh message handler (see item 3 above).
+
+4. **4-byte ASN interop:** Peers that only support 2-byte ASNs need AS4_PATH handling. Already partly
+   covered by the AS_TRANS mechanism.
+
+No new crate needed. All interop improvements are protocol logic fixes.
+
+**Confidence: MEDIUM** — Based on documented FRR behavior and RFC 5492. Specific interop bugs
+may be discovered in lab testing that require additional investigation.
+
+---
+
+## Recommended Cargo.toml Delta
+
+```toml
+# No additions required for v1.1 features.
+# All implementation is pure protocol logic using existing building blocks.
+```
+
+The existing `Cargo.toml` is sufficient:
+
+```toml
+[dependencies]
+tokio       = { version = "1", features = ["full"] }   # timers for GR restart timer
+tokio-util  = { version = "0.7", features = ["codec"] } # BGP framing
+bytes       = "1"                                        # byte manipulation
+nom         = "7"                                        # attribute parsing
+bitflags    = "2"                                        # attribute flags
+ipnetwork   = "0.20"                                     # IP prefix types
+thiserror   = "2"                                        # typed errors
+tracing     = "0.1"                                      # structured logging
+```
 
 ---
 
 ## Alternatives Considered
 
-| Category | Recommended | Alternative | Why Not |
-|----------|-------------|-------------|---------|
-| Async runtime | tokio | async-std | Smaller ecosystem, less networking-specific tooling, most network crates target tokio specifically |
-| BGP core | Build from scratch | RustyBGP (reuse) | Daemon, not library; defeats the learning goal; gRPC-centric architecture not suitable for embedding |
-| BGP core | Build from scratch | zettabgp | Last release Oct 2022, 16 GitHub stars, limited community; codec-only (no FSM), would still need full FSM impl |
-| BGP core | Build from scratch | bgp-rs | Last actively updated ~2021, archived-feeling state |
-| FIB/LPM | iptrie | prefix-trie | prefix-trie is Holo's choice and has a cleaner API, but LC-Trie in iptrie outperforms for real BGP table sizes |
-| FIB/LPM | iptrie | ip_network_table-deps-treebitmap | Tree-bitmap wins on random prefixes but LC-Trie wins on real BGP tables (structured prefix distribution) |
-| YANG | yang4 | yang2 | yang4 is the updated successor maintained by holo-routing; yang2 appears superseded |
-| Packet framing | tokio-util Framed | manual BytesMut slicing | Framed + Codec pattern eliminates the partial-read buffer management problem that plagues manual implementations |
-| Logging | tracing | log + env_logger | log crate is not async-context-aware; loses task/peer association in multi-peer scenarios |
-| NETCONF transport | build custom | netconf-rs | netconf-rs (jiegec) is client-only, not a server implementation |
-| Config format | TOML | YAML/JSON | TOML is idiomatic for Rust daemons; human-readable; maps cleanly to BGP config structure |
-| Error handling | thiserror + anyhow | failure, error-chain | Both deprecated; thiserror+anyhow is the 2025 consensus |
+### num_enum / num-derive for type codes
+
+**Option:** Add `num_enum = "0.7"` to derive `TryFromPrimitive` / `IntoPrimitive` for BGP type code
+enums (attribute types, capability codes, error codes).
+
+**Decision: Not needed.** The codebase uses `match` on raw `u8` values for type dispatch, which is
+idiomatic Rust for protocol parsers. The existing approach (constants in `pub mod attr_type { ... }`)
+is clear and requires no additional dependency. The `num_enum` crate adds value when you have many
+numeric enum conversions with complex fallback logic — not the case here.
+
+**If the codebase grows to 20+ attribute types:** `num_enum = "0.7"` would reduce boilerplate in
+`TryFrom<u8>` conversions. This is a nice-to-have, not a requirement.
+
+### chrono for timestamps
+
+**Option:** Add `chrono = "0.4"` for route age tracking (used by Holo BGP).
+
+**Decision: Not needed for v1.1.** Route age / uptime tracking is useful for operational state
+reporting but is not required for protocol correctness features targeted in v1.1. Defer to v1.2
+or later when the management interface needs route timestamps.
+
+### serde_with for IP address serialization
+
+**Option:** Add `serde_with = "3"` for ergonomic serde of IP addresses and community values.
+
+**Decision: Not needed for v1.1.** The management interface uses gRPC/protobuf (not JSON/serde)
+for operational state. Serde is only used for config file parsing (TOML), where `Ipv4Addr`'s
+default `Display`/`FromStr` via the toml crate is sufficient.
 
 ---
 
-## Installation
+## What NOT to Add
 
-```toml
-[dependencies]
-# Async runtime
-tokio = { version = "1", features = ["full"] }
-
-# Protocol byte handling
-bytes = "1"
-tokio-util = { version = "0.7", features = ["codec"] }
-nom = "7"
-bitflags = "2"
-
-# Networking / IP types
-ipnetwork = "0.20"
-iptrie = "0.11"
-
-# Linux kernel integration
-rtnetlink = "0.14"
-
-# YANG/NETCONF
-yang4 = "0.4"
-quick-xml = "0.36"
-
-# Configuration
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-toml = "0.8"
-clap = { version = "4", features = ["derive"] }
-
-# Observability
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
-# Error handling
-thiserror = "2"
-anyhow = "2"
-
-[dev-dependencies]
-tokio = { version = "1", features = ["test-util"] }
-mockall = "0.12"
-```
-
-> **Note:** Verify all version numbers with `cargo search <crate>` before starting — versions listed are current as of March 2026 research but patch versions increment frequently.
+| Avoid | Why | Use Instead |
+|-------|-----|-------------|
+| bgp-rs | Last updated 2022, no extended community / large community support, codec-only | Implement in-tree with nom |
+| bgpkit-parser | MRT file parser — wrong use case | N/A |
+| zettabgp | Stale (2022), no active maintenance | Implement in-tree with nom |
+| num_enum | Overkill for current scale; adds proc-macro compile time | match on u8 constants |
+| chrono | Not needed until operational timestamps are required | std::time::Instant for timers |
 
 ---
 
-## Key Architecture Decision: No BGP Library
+## Integration Constraints
 
-The single most important stack decision for this project: **implement the BGP-4 FSM, message codec, and RIB yourself.** Use only low-level building blocks (`bytes`, `tokio-util`, `nom`, `bitflags`).
+### nom version
 
-This is correct because:
-1. The project goal is understanding BGP by building it
-2. Existing BGP libraries are either daemons (not embeddable), unmaintained, or incomplete
-3. The BGP wire format is well-specified (RFC 4271) and tractable to implement correctly
-4. The Holo project proves this approach works at production quality in Rust
+The existing `nom = "7"` (not `nom = "8"`) should be maintained. `nom` 8 is a significant rewrite
+with different API surface. There is no compelling reason to upgrade for v1.1 features — `nom` 7
+has all required combinators (`take`, `map`, `many0`, `all_consuming`).
 
-The `holo-routing/holo` repository is the most valuable reference — it implements BGP, OSPF, IS-IS, and YANG management in Rust with exactly the same stack recommended here.
+**Confidence: HIGH** — nom 7 API is sufficient for all planned attribute parsing.
+
+### tokio features
+
+`tokio = { version = "1", features = ["full"] }` already includes `tokio::time` (needed for graceful
+restart timer), `tokio::sync` (channels for RIB pipeline), and `tokio::net` (TCP sockets). No feature
+additions needed.
+
+**Confidence: HIGH** — Verified against tokio 1.x feature documentation.
+
+### rtnetlink / netlink-packet-route
+
+`rtnetlink = "0.20"` and `netlink-packet-route = "0.28"` are the current versions confirmed in
+Cargo.toml. These are not affected by v1.1 BGP features (FIB sync is unchanged).
 
 ---
 
 ## Sources
 
-- [tokio releases/changelog](https://github.com/tokio-rs/tokio/blob/master/tokio/CHANGELOG.md) — verified v1.48+ current, MEDIUM-HIGH confidence
-- [Holo BGP Cargo.toml](https://raw.githubusercontent.com/holo-routing/holo/master/holo-bgp/Cargo.toml) — production Rust BGP dependency reference, HIGH confidence
-- [Holo workspace Cargo.toml](https://raw.githubusercontent.com/holo-routing/holo/master/Cargo.toml) — full workspace deps, HIGH confidence
-- [holo-routing/holo GitHub](https://github.com/holo-routing/holo) — Holo routing suite overview, HIGH confidence
-- [iptrie on lib.rs](https://lib.rs/crates/iptrie) — v0.11.1, Jan 2026, actively maintained, HIGH confidence
-- [prefix-trie on docs.rs](https://docs.rs/prefix-trie) — v0.8.1, benchmark data, MEDIUM confidence
-- [zettabgp on GitHub](https://github.com/wladwm/zettabgp) — v0.3.0 Oct 2022, limited maintenance, HIGH confidence for "avoid" recommendation
-- [bgpd-rs on GitHub](https://github.com/thepacketgeek/bgpd-rs) — last commit Feb 2021, stale, HIGH confidence for "avoid" recommendation
-- [RustyBGP on GitHub](https://github.com/osrg/rustybgp) — daemon (not library), updated Jan 2025, HIGH confidence
-- [yang4 on docs.rs](https://docs.rs/yang4) — holo-maintained bindings to libyang4, MEDIUM confidence
-- [tokio-util codec docs](https://docs.rs/tokio-util/latest/tokio_util/codec/index.html) — Framed + Codec pattern, HIGH confidence
-- [crates.io BGP keyword](https://crates.io/keywords/bgp) — ecosystem survey, MEDIUM confidence
-- [Containerlab BGP FRR examples](https://containerlab.dev/lab-examples/srl-frr/) — integration test approach, HIGH confidence
-- [ipSpace.net NETCONF tooling 2025](https://blog.ipspace.net/2025/06/netconf-tooling/) — NETCONF ecosystem sparseness, MEDIUM confidence
+- Holo BGP Cargo.toml — `https://raw.githubusercontent.com/holo-routing/holo/master/holo-bgp/Cargo.toml` — verified v1.1 attribute set; HIGH confidence
+- Holo workspace Cargo.toml — `https://raw.githubusercontent.com/holo-routing/holo/master/Cargo.toml` — workspace dependency versions (num-traits 0.2, num-derive 0.4, chrono 0.4, serde_with 3.16); HIGH confidence
+- Holo BGP attribute.rs — `https://github.com/holo-routing/holo/blob/master/holo-bgp/src/packet/attribute.rs` — confirmed EXT_COMMUNITY, LARGE_COMMUNITY, AS4_PATH, AS4_AGGREGATOR all implemented without new crates; HIGH confidence
+- RFC 4360 — BGP Extended Communities Attribute — `https://www.rfc-editor.org/rfc/rfc4360` — wire format verified; HIGH confidence
+- RFC 8092 — BGP Large Communities — `https://www.rfc-editor.org/rfc/rfc8092` — 12-byte encoding confirmed; HIGH confidence
+- RFC 6793 — BGP 4-Byte ASN — `https://www.rfc-editor.org/rfc/rfc6793.html` — AS4_PATH / AS4_AGGREGATOR semantics; HIGH confidence
+- RFC 2918 — Route Refresh — `https://datatracker.ietf.org/doc/html/rfc2918` — type code 5, 3-byte body; HIGH confidence
+- RFC 4724 — Graceful Restart — `https://www.rfc-editor.org/rfc/rfc4724.html` — capability wire format; HIGH confidence
+- RFC 7606 — Revised Error Handling — `https://www.rfc-editor.org/rfc/rfc7606` — treat-as-withdraw / attribute discard rules; HIGH confidence
+- num_enum docs.rs — `https://docs.rs/num_enum/latest/num_enum/` — v0.7.6, considered and rejected; MEDIUM confidence
+- Codebase inspection — `src/bgp/attributes.rs`, `src/bgp/capabilities.rs`, `src/bgp/messages.rs`, `src/bgp/update.rs` — confirmed existing implementation state; HIGH confidence
+
+---
+
+*Stack research for: BGP Production Readiness (v1.1)*
+*Researched: 2026-03-20*

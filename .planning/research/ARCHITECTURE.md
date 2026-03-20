@@ -1,832 +1,432 @@
-# Architecture Patterns: Software BGP Router in Rust
+# Architecture Research
 
-**Domain:** Software BGP Router (Rust)
-**Researched:** 2026-03-19
-**Overall Confidence:** HIGH
-
----
-
-## Executive Summary
-
-Every production software router separates three planes: management (configuration and monitoring), control (routing protocol logic), and data (packet forwarding). For a Rust BGP implementation targeting ISP-scale correctness, the right architecture is a single-process multi-task design using Tokio async tasks as actors — one actor per BGP peer, plus a central RIB manager actor, plus a FIB sync task. This maps cleanly to how FRRouting structures its BGP daemon (three pthreads: main, I/O, keepalives) while taking advantage of Rust's ownership model to avoid the class of bugs FRR encounters in C.
-
-BIRD, FRR, GoBGP, and RustyBGP all converge on the same core decomposition: session state machine, route tables (Adj-RIB-In / Loc-RIB / Adj-RIB-Out), a decision process, and a kernel interface. The differences are implementation language and concurrency model, not fundamental architecture. This design follows the same model.
+**Domain:** BGP Router — production readiness features (v1.1)
+**Researched:** 2026-03-20
+**Confidence:** HIGH (based on direct source code analysis of the existing codebase)
 
 ---
 
-## How Reference Implementations Are Structured
+## Context: This Is a Subsequent Milestone
 
-### FRRouting (FRR)
-
-**Process model:** Multi-process suite. Each protocol (bgpd, ospfd, isisd, etc.) runs as a separate OS process. A central broker daemon called Zebra collects routes from all protocol daemons and manages the RIB-to-FIB transition. Daemons communicate with Zebra over Unix domain sockets using a custom protocol (ZAPI).
-
-**BGP daemon (bgpd) internals:** Three POSIX threads:
-1. **Main thread** — drives all BGP protocol logic via an event loop (`lib/event.c`). Handles peer state machines, route processing, timers, and peering connections.
-2. **I/O thread** — dedicated to packet read/write so network I/O does not block protocol processing.
-3. **Keepalives thread** — generates periodic KEEPALIVE messages to all established peers without threadmaster overhead.
-
-**Event loop:** Every FRR daemon runs a threadmaster (`struct event_loop`). Tasks are scheduled as READ, WRITE, TIMER, or EVENT. The loop calls `event_fetch()` (priority: events > timers > I/O) then `event_call()`. Inter-thread communication works by scheduling tasks on another thread's threadmaster — essentially typed message passing without explicit queues.
-
-**RIB/FIB separation:** Protocol daemons install routes into Zebra's RIB. Zebra selects winners by administrative distance and pushes the FIB to the Linux kernel via Netlink (RTM_NEWROUTE/RTM_DELROUTE). The RIB stores all routes from all protocols; the FIB is the winning subset.
-
-**Management plane:** YANG-modeled northbound API. Callbacks are protocol-agnostic — the same YANG callback works for NETCONF, RESTCONF, gRPC, or CLI. Uses libyang for YANG schema and instance data management.
-
-**Lesson for OpenRouter:** FRR's 3-thread BGP model maps directly to Tokio's task model. The separation of I/O thread from protocol processing thread prevents keepalive starvation under heavy UPDATE load — replicate this by keeping the TCP socket I/O and the FSM event processing in the same task but using `tokio::select!` to interleave them, and by treating keepalive generation as a separate timer future.
-
-### BIRD Internet Routing Daemon
-
-**Process model:** Single process (all protocols in one daemon). Historically single-threaded with an event-driven scheduler. BIRD 3.0 (released December 2024) added cooperative multithreading enabling 5000+ BGP peers while maintaining the event-driven core.
-
-**Core architecture:**
-- A central routing table (or multiple tables for policy routing)
-- Protocol modules import routes into and export routes from tables
-- A filter engine (BIRD's own language) applied on import/export
-- Event scheduler — protocol FSMs are triggered by network events and timers; long computations are split into segments linked by events to prevent CPU starvation
-
-**Table model:** BIRD's internal table is more like a Loc-RIB. Protocols connect to tables via channels (import/export). Filters on these channels correspond to inbound and outbound policy.
-
-**Lesson for OpenRouter:** BIRD's channel/filter model is a clean abstraction for the RIB pipeline. The equivalent in Rust is: each peer sends into an "import channel" (applying inbound policy), the RIB table computes best paths, and export to each peer goes through an "export channel" (applying outbound policy). Each channel is a typed Rust function, not a configuration object.
-
-### GoBGP
-
-**Process model:** Library-first design. GoBGP's core is a Go package (`pkg/server`) that can be embedded into applications. The daemon is just a thin wrapper. API-first: gRPC is the primary management interface, not CLI.
-
-**Internal structure:**
-- `pkg/server` — BGP server lifecycle, peer management
-- `pkg/packet/bgp` — wire encode/decode
-- Internal RIB with import/export policy hooks
-- Policy engine: import policy runs before best-path calculation; export policy runs before UPDATE generation
-
-**Lesson for OpenRouter:** GoBGP's library-first design is worth emulating. Structuring the BGP implementation as a Rust library crate (`openrouter-bgp`) with the binary being a thin driver enables independent testing of protocol logic. The gRPC-first management interface is an alternative to NETCONF — for a learning project, NETCONF/YANG is more instructive, but the API-first principle is sound.
-
-### RustyBGP
-
-**Process model:** Single Rust binary, Tokio async, designed explicitly for multicore exploitation.
-
-**Module structure:**
-```
-daemon/     — main BGP daemon (rustybgpd)
-api/        — gRPC API compatible with GoBGP interface
-packet/     — BGP packet parsing and construction
-table/      — routing table and path storage
-config/     — TOML/YAML configuration
-```
-
-**Lesson for OpenRouter:** RustyBGP demonstrates that a clean Rust BGP implementation can have a very flat module structure. The `packet/` and `table/` separation maps directly to the `bgp/` and `rib/` split recommended below. RustyBGP's decision to be gRPC-compatible with GoBGP is a pragmatic interop choice; OpenRouter should target NETCONF/YANG instead for learning value.
+This document covers **how v1.1 features integrate with the existing v1.0 architecture**, not the architecture from scratch. All analysis is grounded in the actual source tree. Feature additions must fit the existing Tokio actor model without architectural rewrites.
 
 ---
 
-## System Architecture
+## Existing Architecture (v1.0 Baseline)
 
-### Plane Separation
+### System Overview
 
 ```
-┌──────────────────────────────────────────────────────────────┐
-│                      MANAGEMENT PLANE                        │
-│  ┌────────────────────────────────────────────────────────┐  │
-│  │   NETCONF/YANG Server  (config + operational state)    │  │
-│  │   SSH transport  •  get-config / edit-config / get     │  │
-│  └────────────────────────────────────────────────────────┘  │
-│                             │                                 │
-│                    Config Store (Arc<RwLock<Config>>)         │
-│                             │ config read / change command    │
-├─────────────────────────────┼────────────────────────────────┤
-│                       CONTROL PLANE                          │
-│                             │                                 │
-│  ┌──────────────────┐       │       ┌─────────────────────┐  │
-│  │  Peer Manager    │◄──────┘       │   RIB Manager       │  │
-│  │                  │               │   (actor task)      │  │
-│  │  spawn/track     │               │                     │  │
-│  │  peer tasks      │               │  Adj-RIB-In[n]      │  │
-│  └───────┬──────────┘               │  Loc-RIB            │  │
-│          │ spawn per peer           │  Adj-RIB-Out[n]     │  │
-│          ▼                          └─────────┬───────────┘  │
-│  ┌──────────────────┐    PeerEvent            │               │
-│  │  Peer Task       │───────────────────────► │               │
-│  │  (actor task)    │◄────────────────────────│               │
-│  │                  │    SendUpdate command    │               │
-│  │  BGP FSM         │                         │               │
-│  │  TCP I/O         │               ┌─────────▼───────────┐  │
-│  │  Timers          │               │   Policy Engine     │  │
-│  └──────────────────┘               │   Decision Process  │  │
-│   (one per peer)                    └─────────┬───────────┘  │
-│                                               │               │
-├───────────────────────────────────────────────┼──────────────┤
-│                     FIB SYNC LAYER            │               │
-│  ┌────────────────────────────────────────────▼───────────┐  │
-│  │  FIB Sync Task  (rtnetlink crate)                      │  │
-│  │  RTM_NEWROUTE / RTM_DELROUTE → Linux kernel            │  │
-│  └────────────────────────────────────────────────────────┘  │
-├──────────────────────────────────────────────────────────────┤
-│                       DATA PLANE                             │
-│  ┌──────────────────────────────────────────────────────┐    │
-│  │  Linux kernel IP forwarding  (FIB lookup + routing)  │    │
-│  └──────────────────────────────────────────────────────┘    │
-└──────────────────────────────────────────────────────────────┘
++------------------------------------------------------------------+
+|                        Management Layer                           |
+|  management/server.rs — gRPC server (tonic)                      |
+|  Sends: RibCommand::GetLocRib, RibCommand::SoftReconfig          |
++---------------------+--------------------------------------------+
+                      | mpsc (rib_tx)
++---------------------v--------------------------------------------+
+|                     Coordination Layer                            |
+|  router.rs — wires all actors together, owns config              |
+|  peer_manager.rs — spawns/restarts peer session tasks            |
++-----+------------------------------------------+-----------------+
+      | mpsc (peer_tx/PeerEvent)                  | mpsc (rib_tx/RibCommand)
++-----v------------------+               +--------v----------------+
+|   BGP Session Layer    |               |      RIB Layer          |
+|  session.rs            |               |  rib/manager.rs         |
+|  (one task per peer)   |               |  adj_rib_in.rs          |
+|  bgp/fsm.rs (pure)     |               |  loc_rib.rs             |
+|  bgp/codec.rs          |               |  adj_rib_out.rs         |
+|  bgp/messages.rs       |               |  decision/select.rs     |
+|  bgp/update.rs         |               |  policy/engine.rs       |
+|  bgp/attributes.rs     |               +--------+----------------+
+|  bgp/capabilities.rs   |                        | mpsc (fib_tx/FibCommand)
++------------------------+               +--------v----------------+
+                                         |      FIB Layer          |
+                                         |  fib/task.rs            |
+                                         |  fib/netlink.rs         |
+                                         +-------------------------+
 ```
 
-**Key principle:** The data plane is the Linux kernel. OpenRouter does not forward packets itself. It manages the kernel's FIB via Netlink. This is exactly how FRR works.
+### Component Responsibilities
 
-### Component Boundaries
+| Component | Module | Responsibility | Communication |
+|-----------|--------|---------------|---------------|
+| FSM | `bgp/fsm.rs` | Pure state machine — no I/O, returns `Vec<Action>` | Called by `session.rs` |
+| Session task | `session.rs` | Drives FSM, owns TCP framing, forwards UPDATEs to RIB | `PeerEvent` to `router.rs`; `RibCommand` to `RibManager` |
+| Codec | `bgp/codec.rs` | Framed BGP message boundary detection (marker + length) | Used by `session.rs` via `tokio_util::codec::Framed` |
+| Message types | `bgp/messages.rs` | OPEN/UPDATE/KEEPALIVE/NOTIFICATION encode+decode | Used by FSM and session |
+| UPDATE parser | `bgp/update.rs` | TLV path attribute parse + encode; RFC 7606 error classification | Called in `session.rs` UPDATE handler |
+| Attributes | `bgp/attributes.rs` | `PathAttribute` enum, `AttrFlags` bitflags, `UpdateParseError` | Shared across bgp + rib modules |
+| Capabilities | `bgp/capabilities.rs` | OPEN optional-parameter encode/decode | Used by `messages.rs` and `fsm.rs` |
+| RIB Manager | `rib/manager.rs` | Processes `RibCommand` messages, drives decision process, propagates to peers and FIB | Actor task; `mpsc::Receiver<RibCommand>` |
+| Adj-RIB-In | `rib/adj_rib_in.rs` | Per-peer store of received routes (pre-policy) | Owned by `RibManager` |
+| Loc-RIB | `rib/loc_rib.rs` | Best-path routes after decision process | Owned by `RibManager` |
+| Adj-RIB-Out | `rib/adj_rib_out.rs` | Per-peer advertised routes (post-policy) | Owned by `RibManager` |
+| Decision | `decision/select.rs` | 9-step BGP path selection (pure function) | Called by `RibManager` |
+| Policy | `policy/engine.rs` | Prefix list + route map evaluation | Called by `RibManager` |
+| FIB task | `fib/task.rs` | Receives `FibCommand`, batches netlink calls | Actor task |
+| Netlink | `fib/netlink.rs` | Actual rtnetlink route install/remove | Called by FIB task |
+| Config | `config/types.rs` | `RouterConfig` + `PeerConfig` + policy config deserialization | Shared across all modules |
+| Management | `management/server.rs` | gRPC server for get/edit config, get-rib | Actor task |
 
-| Component | Responsibility | Communicates With |
-|-----------|---------------|-------------------|
-| Peer Task | TCP session, BGP FSM, message encode/decode, hold timer, keepalive timer | RIB Manager via PeerEvent channel; receives SendUpdate from RIB |
-| RIB Manager | Owns all route state: Adj-RIB-In, Loc-RIB, Adj-RIB-Out; runs decision process; invokes policy; triggers FIB sync | Receives from all Peer Tasks; sends to Peer Tasks; sends to FIB Sync |
-| Policy Engine | Pure transform functions: inbound filter (Adj-In → Loc-RIB), outbound filter (Loc-RIB → Adj-Out) | Called by RIB Manager; reads from Config Store |
-| Decision Process | RFC 4271 §9.1 path selection over Adj-RIB-In entries for a prefix | Called by RIB Manager; pure function, no side effects |
-| FIB Sync Task | Reconciles Loc-RIB best paths with Linux kernel routing table | Receives RouteInstall/RouteDelete from RIB Manager; owns rtnetlink socket |
-| NETCONF Server | SSH listener; handles get-config, edit-config, get RPC; validates YANG | Reads Config Store; sends config change commands to Router coordinator |
-| Peer Manager | Spawns peer tasks for configured peers; accepts incoming connections; monitors peer health | Owns collection of JoinHandles; restarts tasks on crash |
-| Config Store | Authoritative running configuration; peer definitions, policies, router identity | Read by all components; written only via NETCONF or CLI |
+### Key Invariants (Must Not Break)
+
+- **FSM is pure**: `bgp/fsm.rs` has no I/O, no tokio, no channels — only `handle(Event) -> Vec<Action>`. New features cannot put I/O into the FSM.
+- **Session task is the only BGP I/O actor**: All TCP reads/writes go through `Framed<TcpStream, BgpCodec>` in `session.rs`. No other module touches the TCP stream.
+- **RibManager is single-threaded**: All RIB state is owned by one task. Concurrent access does not exist. This is intentional and must be preserved.
+- **Channel types are stable contracts**: `RibCommand`, `PeerCommand`, `PeerEvent`, `FibCommand` are the inter-actor protocol. Adding variants is backward-compatible; removing or renaming is not.
 
 ---
 
-## Recommended Crate Structure
+## Feature Integration Analysis
 
-Single binary crate for v1. Extract library crates only when protocol logic is stable and reusable boundaries are clear.
+### Feature 1: Additional Path Attributes (Extended Communities, Large Communities)
 
-```
-openrouter/
-├── Cargo.toml
-├── src/
-│   ├── main.rs                  # Init: load config, build runtime, spawn tasks
-│   ├── router.rs                # Top-level coordinator: wires subsystems together
-│   │
-│   ├── bgp/                     # BGP wire protocol — pure encode/decode + FSM
-│   │   ├── mod.rs
-│   │   ├── messages.rs          # OPEN, UPDATE, KEEPALIVE, NOTIFICATION types
-│   │   ├── attributes.rs        # AS_PATH, NEXT_HOP, LOCAL_PREF, MED, COMMUNITIES, etc.
-│   │   ├── capabilities.rs      # BGP capability negotiation (RFC 5492)
-│   │   ├── fsm.rs               # 6-state FSM: Idle→Connect→Active→OpenSent→OpenConfirm→Established
-│   │   ├── session.rs           # Tokio task: owns TCP socket, drives FSM, manages timers
-│   │   └── timer.rs             # HoldTimer, KeepaliveTimer, ConnectRetryTimer as Tokio futures
-│   │
-│   ├── rib/                     # Routing Information Base — RFC 4271 §3.2
-│   │   ├── mod.rs
-│   │   ├── path.rs              # Route type: Prefix + PathAttributes + metadata
-│   │   ├── adj_rib_in.rs        # Per-peer received routes (raw, pre-policy)
-│   │   ├── loc_rib.rs           # Best-path selected routes (post-decision)
-│   │   ├── adj_rib_out.rs       # Per-peer routes to advertise (post-outbound-policy)
-│   │   ├── table.rs             # Prefix-keyed storage: HashMap<Prefix, Vec<Route>>
-│   │   └── manager.rs           # RIB actor task: owns all three tables, drives pipeline
-│   │
-│   ├── decision/                # BGP path selection — RFC 4271 §9.1
-│   │   ├── mod.rs               # Entry point: select_best(candidates: &[Route]) -> Option<&Route>
-│   │   └── comparators.rs       # Each step as a separate compare function; composable
-│   │
-│   ├── policy/                  # Route filtering and manipulation
-│   │   ├── mod.rs               # apply_inbound / apply_outbound: (Route, Config) -> Option<Route>
-│   │   ├── prefix_list.rs       # Prefix range matching
-│   │   ├── route_map.rs         # Ordered match/set clause evaluation
-│   │   └── community.rs         # Community list matching and manipulation
-│   │
-│   ├── fib/                     # Kernel forwarding table sync
-│   │   ├── mod.rs
-│   │   ├── netlink.rs           # rtnetlink: RTM_NEWROUTE, RTM_DELROUTE async wrappers
-│   │   └── sync.rs              # FIB sync actor: receives route events, reconciles kernel state
-│   │
-│   ├── netconf/                 # Management plane — NETCONF/YANG
-│   │   ├── mod.rs
-│   │   ├── server.rs            # SSH listener + session management
-│   │   ├── rpc.rs               # get-config, edit-config, get handlers
-│   │   └── yang.rs              # YANG model bindings; validate config against schema
-│   │
-│   ├── config/                  # Configuration types and loading
-│   │   ├── mod.rs
-│   │   ├── types.rs             # RouterConfig, PeerConfig, PolicyConfig (serde-deserializable)
-│   │   └── loader.rs            # TOML/YAML → config types; validation
-│   │
-│   └── peer_manager.rs          # Spawn/restart peer tasks; handle incoming TCP connections
-│
-└── tests/
-    ├── bgp_parser_tests.rs      # Unit: parse known-good/bad BGP byte sequences
-    ├── fsm_tests.rs             # Unit: FSM state transitions without TCP
-    ├── decision_tests.rs        # Unit: path selection with constructed route sets
-    ├── policy_tests.rs          # Unit: filter/transform route attributes
-    ├── rib_pipeline_tests.rs    # Integration: UPDATE in → Loc-RIB out, no TCP
-    └── interop/                 # Integration: Containerlab topology tests
-        └── frr_peer_test.rs
-```
+**What needs changing:**
 
-### Module Design Rationale
+| Change | Where | Scope |
+|--------|-------|-------|
+| Add `ExtendedCommunity(Vec<u64>)` and `LargeCommunity(Vec<[u32;3]>)` variants to `PathAttribute` enum | `bgp/attributes.rs` | Additive — existing arms unaffected |
+| Add type code constants (`EXTENDED_COMMUNITY = 16`, `LARGE_COMMUNITY = 32`) | `bgp/attributes.rs` | Additive |
+| Add `parse_extended_community()` and `parse_large_community()` functions | `bgp/update.rs` | Additive — plugs into existing match arm |
+| Add encode arms for the new variants | `bgp/update.rs` `encode_attribute()` | Additive match arms |
+| Add match/set clauses for extended communities in policy | `config/types.rs` + `policy/engine.rs` | Additive enum variants |
+| Add community filtering to policy engine | `policy/engine.rs` | Additive match clauses |
 
-- **`bgp/`** knows nothing about RIB. It only knows about wire encoding and FSM state. This means the parser can be tested with raw bytes, no network needed.
-- **`rib/`** knows nothing about TCP. The RIB manager receives typed `PeerEvent` messages. This means the RIB pipeline can be tested by injecting events directly.
-- **`decision/`** is a set of pure functions over route data. No state, no I/O. Every decision step is independently unit-testable.
-- **`policy/`** is also pure functions. `apply_inbound(route, config) -> Option<Route>`. Property-based testing works well here.
-- **`fib/`** hides the Netlink dependency behind a trait, enabling a `MockFib` in tests.
-- **`netconf/`** is the only component that needs an SSH library. Isolated here so SSH complexity cannot bleed into protocol logic.
+**No changes needed in**: `session.rs`, `fsm.rs`, `rib/manager.rs`, `fib/`, `management/`
+
+**Key constraint**: The existing `Unknown { flags, type_code, value }` variant already handles unknown optional-transitive attributes by preserving them. Extended communities currently fall through to this arm. The migration path is: add the new variant, move the existing Unknown forwarding logic, add tests.
+
+**Data flow**: Unchanged. `parse_update()` already returns `Vec<PathAttribute>` which flows through `RibCommand::UpdateReceived` -> `RibManager` -> `AdjRibIn` -> decision process. The new attribute variants ride the same path.
 
 ---
 
-## Core Architectural Patterns
+### Feature 2: Capability Negotiation Improvements
 
-### Pattern 1: Actor Per Peer (Tokio Task + mpsc Channel)
+**Current state**: `capabilities.rs` parses codes 1 (MP-BGP), 2 (RouteRefresh), 65 (4-byte ASN). Unknown codes are silently discarded. The FSM's `build_open()` always advertises all three capabilities regardless of configuration.
 
-**What it is:** Each BGP peer runs as an independent Tokio task that owns the TCP socket, drives the FSM, and communicates with the RIB manager exclusively via typed channels.
+**What needs changing for v1.1:**
 
-**Why this matters:** A peer crash (panic), stall, or hold-timer expiry must not affect other peers. Channel isolation guarantees this — the RIB manager detects the channel close (when the peer task drops its sender) as a `SessionDown` event.
+| Change | Where | Scope |
+|--------|-------|-------|
+| Store negotiated capabilities on session establishment | `session.rs` via `SessionState` struct | Add `negotiated_caps: Vec<Capability>` field |
+| Pass negotiated capabilities in `ReportSessionEstablished` action | `bgp/fsm.rs` `Action` enum | Additive field on existing variant |
+| Make capability advertisement configurable per-peer | `config/types.rs` `PeerConfig` | Add optional `capabilities` field |
+| Track whether peer negotiated RouteRefresh | `session.rs` `SessionState` | Boolean flag, set from peer's OPEN |
+| Track whether peer negotiated 4-byte ASN | `session.rs` `SessionState` | Boolean flag; already effectively assumed true |
 
-**Modeled from:** FRR's I/O thread per peer + main BGP thread. GoBGP's goroutine-per-peer model.
+**No new module needed.** Capability state belongs in `SessionState` in `session.rs` — it is session-scoped, not router-scoped. The `RibManager` does not need to know about capabilities; capability-driven behavior (e.g., do not send RouteRefresh if not negotiated) is enforced in the session layer.
 
-```rust
-// Messages a peer sends to the RIB manager
-enum PeerEvent {
-    RouteReceived {
-        peer_id: PeerId,
-        nlri: Vec<Prefix>,
-        attrs: PathAttributes,
-    },
-    RouteWithdrawn {
-        peer_id: PeerId,
-        nlri: Vec<Prefix>,
-    },
-    SessionEstablished {
-        peer_id: PeerId,
-        open_msg: OpenMessage,
-    },
-    SessionDown {
-        peer_id: PeerId,
-        reason: SessionDownReason,
-    },
-}
+**Data flow change**: `Action::ReportSessionEstablished` currently carries `negotiated_hold_time` and `peer_open`. Adding `negotiated_caps: Vec<Capability>` is backward-compatible. `PeerManager` and `RibManager` receive this event; they can ignore the new field until they need it.
 
-// Commands the RIB manager sends to a peer
-enum RouterCommand {
-    SendUpdate {
-        nlri: Vec<Prefix>,
-        attrs: PathAttributes,
-    },
-    SendWithdraw {
-        nlri: Vec<Prefix>,
-    },
-    SoftReset,
-    HardReset,
-}
+---
 
-// Spawned once per configured peer
-async fn peer_task(
-    config: PeerConfig,
-    rib_tx: mpsc::Sender<PeerEvent>,
-    mut cmd_rx: mpsc::Receiver<RouterCommand>,
-) {
-    let mut fsm = Fsm::new(&config);
-    loop {
-        tokio::select! {
-            event = fsm.next_event() => {
-                let actions = fsm.handle(event);
-                for action in actions {
-                    process_action(action, &rib_tx, &config).await;
-                }
-            }
-            cmd = cmd_rx.recv() => {
-                match cmd {
-                    Some(RouterCommand::SoftReset) => fsm.soft_reset(),
-                    None => break, // channel closed = shutdown
-                    _ => {}
-                }
-            }
-        }
-    }
-}
-```
+### Feature 3: Route Refresh (RFC 2918)
 
-### Pattern 2: RIB as an Actor Task
+**What it is**: A new BGP message type (code 5) that asks a peer to re-send its entire Adj-RIB-Out. Used instead of session teardown to update policy without downtime. The peer replies by sending all currently active routes, then an End-of-RIB marker (empty UPDATE).
 
-**What it is:** The RIB is not a shared data structure behind a Mutex. It is a dedicated Tokio task that owns all RIB state. All other components communicate with it via channels.
+**New component required: `BgpMessage::RouteRefresh`**
 
-**Why this matters:** Avoids lock contention when multiple peer tasks receive updates concurrently. Provides a single serialization point for route state changes. Simplifies reasoning about RIB consistency.
-
-**Modeled from:** FRR Zebra's role as the central RIB broker.
+The current `BgpMessage` enum in `messages.rs` has four variants. Route Refresh requires a fifth:
 
 ```rust
-async fn rib_manager_task(
-    mut peer_rx: mpsc::Receiver<PeerEvent>,
-    fib_tx: mpsc::Sender<FibEvent>,
-    peer_handles: Arc<PeerHandles>,  // map from PeerId to cmd sender
-    config: Arc<RwLock<RouterConfig>>,
-) {
-    let mut rib = Rib::new();
-    while let Some(event) = peer_rx.recv().await {
-        match event {
-            PeerEvent::RouteReceived { peer_id, nlri, attrs } => {
-                let cfg = config.read().await;
-                // 1. Store raw in Adj-RIB-In
-                rib.adj_in[peer_id].insert(&nlri, attrs.clone());
-                // 2. Apply inbound policy
-                if let Some(filtered_attrs) = apply_inbound_policy(peer_id, &attrs, &cfg) {
-                    // 3. Run decision process
-                    if rib.loc_rib.consider(nlri, peer_id, filtered_attrs) {
-                        // 4. Loc-RIB changed: sync FIB and regenerate Adj-Out
-                        fib_tx.send(FibEvent::RouteChanged(nlri, rib.loc_rib.best(nlri))).await.ok();
-                        rebuild_adj_out_and_send(&mut rib, &nlri, &peer_handles, &cfg).await;
-                    }
-                }
-            }
-            PeerEvent::SessionDown { peer_id, .. } => {
-                // Withdraw all routes received from this peer
-                let affected_prefixes = rib.adj_in[peer_id].drain_all();
-                for prefix in affected_prefixes {
-                    // re-run decision; may find alternate best path
-                    rib.loc_rib.recompute(prefix, &rib.adj_in);
-                }
-            }
-            // ...
-        }
-    }
-}
+// In bgp/messages.rs
+pub const MSG_TYPE_ROUTE_REFRESH: u8 = 5;
+
+// New variant in BgpMessage enum
+RouteRefresh { afi: u16, safi: u8 },
 ```
 
-### Pattern 3: Three-Table RIB Pipeline (RFC 4271 §3.2)
+**Integration points:**
 
-**What it is:** Routes flow through exactly three tables: Adj-RIB-In (raw received) → inbound policy + decision process → Loc-RIB (best paths) → outbound policy → Adj-RIB-Out (what to advertise). Never short-circuit this pipeline.
+| Change | Where | Why |
+|--------|-------|-----|
+| Add `MSG_TYPE_ROUTE_REFRESH = 5` constant | `bgp/messages.rs` | Wire protocol |
+| Add `BgpMessage::RouteRefresh { afi, safi }` variant | `bgp/messages.rs` | New message type |
+| Add encode/decode for RouteRefresh (3-byte payload: AFI hi, AFI lo, SAFI) | `bgp/messages.rs` | Wire protocol |
+| Add `Event::RouteRefreshMsg` to FSM event set | `bgp/fsm.rs` | FSM must handle this event in Established state |
+| Handle `RouteRefreshMsg` in Established state: stay Established, reset hold timer, return RequestRouteRefresh action | `bgp/fsm.rs` | RFC 2918 section 3 |
+| Add `Action::RequestRouteRefresh { peer: SocketAddr }` | `bgp/fsm.rs` | Session task needs to trigger RIB resend |
+| Route-refresh message dispatch in session select! loop | `session.rs` | Parse RouteRefresh, fire FSM event, execute Action |
+| `RibCommand::RouteRefreshRequested { peer }` | `rib/manager.rs` | RIB Manager re-sends full Adj-RIB-Out to that peer |
+| Check `peer_negotiated_route_refresh` before sending RouteRefresh | `session.rs` `SessionState` | RFC 2918: only send if capability was negotiated |
 
-**Why this matters:** Storing raw received routes in Adj-RIB-In enables soft-reset (re-applying policy without tearing down TCP sessions). Storing outbound routes in Adj-RIB-Out makes UPDATE generation deterministic and auditable.
+**End-of-RIB marker**: An empty UPDATE (withdrawn_len=0, attr_len=0, no NLRI) signals EOR after a route refresh. The UPDATE parser already handles this without error. The `RibManager` must send this marker after re-advertising all routes.
 
-**Modeled from:** Exactly as specified in RFC 4271 §3.2. Both FRR and BIRD implement this model. The RFC explicitly notes that implementations need not keep three physical copies — but the logical separation must be preserved.
+**Build dependency**: Requires capability tracking (Feature 2) to be in place first, because sending RouteRefresh to a peer that did not negotiate the capability is an error.
 
-```rust
-struct Rib {
-    // Per-peer: raw routes as received (before inbound policy)
-    adj_in: HashMap<PeerId, AdjRibIn>,
-    // Best path for each prefix (after decision process)
-    loc_rib: LocRib,
-    // Per-peer: routes to advertise (after outbound policy)
-    adj_out: HashMap<PeerId, AdjRibOut>,
-}
+---
 
-struct LocRib {
-    // prefix -> (best_peer_id, best_attrs)
-    table: HashMap<Prefix, BestPath>,
-}
+### Feature 4: Graceful Restart (RFC 4724)
 
-impl LocRib {
-    /// Returns true if the best path for this prefix changed.
-    fn consider(&mut self, prefix: Prefix, peer_id: PeerId, attrs: PathAttributes) -> bool {
-        let candidates = self.gather_candidates(prefix);
-        let new_best = select_best_path(&candidates);
-        if new_best != self.table.get(&prefix) {
-            self.table.insert(prefix, new_best);
-            true
-        } else {
-            false
-        }
-    }
-}
-```
+**Status per PROJECT.md / REQUIREMENTS.md**: Explicitly out of scope. The REQUIREMENTS.md `Out of Scope` table documents the reasoning: "Documented interop issues, harmful in BFD scenarios, not needed for learning." This feature should not be implemented.
 
-### Pattern 4: Event-Driven FSM (RFC 4271 §8)
+**Note for capability handling**: The Graceful Restart capability (code 64) is currently silently ignored in `capabilities.rs` (the existing test at line 108-118 explicitly validates this). This behavior is correct and must be preserved.
 
-**What it is:** The BGP FSM transitions between 6 states (Idle, Connect, Active, OpenSent, OpenConfirm, Established) in response to discrete events. No polling. Events include TCP connect/disconnect, received BGP messages, and timer expiries.
+---
 
-**Why this matters:** The RFC defines BGP behavior in terms of exactly these events and transitions. An FSM that matches the RFC structure can be validated against it line by line. This is the single most important architectural decision for protocol correctness.
-
-**FSM states and key transitions (RFC 4271 §8.2.2):**
+## Revised System Overview (v1.1)
 
 ```
-Idle ──[AutomaticStart]──► Connect
-Connect ──[TcpConnectionConfirmed]──► OpenSent  (send OPEN)
-Connect ──[TcpConnectionFails]──► Active
-Active ──[TcpConnectionConfirmed]──► OpenSent   (send OPEN)
-OpenSent ──[BGPOpen]──► OpenConfirm              (send KEEPALIVE)
-OpenConfirm ──[KeepAliveMsg]──► Established
-Established ──[UpdateMsg]──► Established         (process UPDATE)
-Established ──[HoldTimer_Expires]──► Idle        (send NOTIFICATION)
-Any ──[ManualStop]──► Idle                       (send NOTIFICATION if connected)
-```
-
-```rust
-#[derive(Debug, Clone, PartialEq)]
-enum State { Idle, Connect, Active, OpenSent, OpenConfirm, Established }
-
-#[derive(Debug)]
-enum Event {
-    AutomaticStart,
-    ManualStop,
-    TcpConnectionEstablished,
-    TcpConnectionFails,
-    BgpOpen(OpenMessage),
-    BgpKeepalive,
-    BgpUpdate(UpdateMessage),
-    BgpNotification(NotificationMessage),
-    HoldTimerExpired,
-    KeepaliveTimerExpired,
-    ConnectRetryTimerExpired,
-}
-
-// FSM returns actions rather than performing them (pure transition function)
-#[derive(Debug)]
-enum Action {
-    SendOpen(OpenMessage),
-    SendKeepalive,
-    SendNotification(NotificationMessage),
-    SendUpdate(UpdateMessage),
-    InitiateTcpConnection(SocketAddr),
-    StartHoldTimer(Duration),
-    ResetHoldTimer,
-    StartKeepaliveTimer(Duration),
-    CancelTimers,
-    ReportSessionEstablished,
-    ReportSessionDown(SessionDownReason),
-}
-
-impl Fsm {
-    fn handle(&mut self, event: Event) -> Vec<Action> {
-        use State::*;
-        use Event::*;
-        match (&self.state, event) {
-            (Idle, AutomaticStart) => {
-                self.state = Connect;
-                vec![Action::InitiateTcpConnection(self.peer_addr)]
-            }
-            (OpenSent, BgpOpen(msg)) => {
-                // Validate OPEN: check AS number, hold time, BGP ID
-                if let Err(e) = self.validate_open(&msg) {
-                    self.state = Idle;
-                    return vec![Action::SendNotification(e.into()), Action::CancelTimers];
-                }
-                self.negotiated_hold_time = std::cmp::min(self.hold_time, msg.hold_time);
-                self.state = OpenConfirm;
-                vec![
-                    Action::SendKeepalive,
-                    Action::StartHoldTimer(self.negotiated_hold_time),
-                    Action::StartKeepaliveTimer(self.negotiated_hold_time / 3),
-                ]
-            }
-            (OpenConfirm, BgpKeepalive) => {
-                self.state = Established;
-                vec![Action::ResetHoldTimer, Action::ReportSessionEstablished]
-            }
-            (Established, HoldTimerExpired) => {
-                self.state = Idle;
-                vec![
-                    Action::SendNotification(Notification::hold_timer_expired()),
-                    Action::CancelTimers,
-                    Action::ReportSessionDown(SessionDownReason::HoldTimerExpired),
-                ]
-            }
-            _ => vec![], // unhandled events are ignored per RFC
-        }
-    }
-}
-```
-
-### Pattern 5: Policy as Pure Transform Functions
-
-**What it is:** Policy (prefix-lists, route-maps) is a pure function: `(Route, &PolicyConfig) -> Option<Route>`. `None` means reject. `Some(r)` means accept, `r` may have modified attributes (e.g., LOCAL_PREF set by route-map).
-
-**Why this matters:** Pure functions are trivially unit-tested without any BGP session state. Composable via iterator chains. No hidden state mutations.
-
-```rust
-/// Apply inbound policy. Returns None to reject, Some(modified_route) to accept.
-fn apply_inbound_policy(
-    peer_id: PeerId,
-    route: &Route,
-    config: &RouterConfig,
-) -> Option<Route> {
-    let peer_cfg = config.peer(peer_id)?;
-    let policy = peer_cfg.inbound_policy.as_ref()?;
-
-    // Prefix-list check
-    if let Some(pl) = &policy.prefix_list {
-        if !prefix_list_match(pl, route.prefix) {
-            return None;
-        }
-    }
-
-    // Route-map evaluation (ordered match/set clauses)
-    let mut modified = route.clone();
-    for clause in &policy.route_map.clauses {
-        if clause.matches(&modified) {
-            clause.apply(&mut modified);
-            return match clause.action {
-                RouteMapAction::Permit => Some(modified),
-                RouteMapAction::Deny => None,
-            };
-        }
-    }
-    Some(modified) // implicit permit if no clause matches
-}
-```
-
-### Pattern 6: FIB Sync as a Reconcile Actor
-
-**What it is:** A dedicated task owns the Netlink socket and maintains a "last-pushed" snapshot of the kernel FIB. When the RIB manager notifies it of a best-path change, it computes the diff and issues only the necessary RTM_NEWROUTE/RTM_DELROUTE calls.
-
-**Why this matters:** Prevents duplicate route additions (Netlink returns errors for duplicates). Makes FIB sync idempotent and recoverable after kernel hiccups.
-
-```rust
-async fn fib_sync_task(
-    mut rx: mpsc::Receiver<FibEvent>,
-    netlink: rtnetlink::Handle,
-) {
-    let mut pushed: HashMap<Prefix, NextHop> = HashMap::new();
-
-    while let Some(event) = rx.recv().await {
-        match event {
-            FibEvent::BestPathChanged { prefix, next_hop: Some(nh) } => {
-                if pushed.get(&prefix) != Some(&nh) {
-                    if pushed.contains_key(&prefix) {
-                        netlink.route().del(prefix.into()).execute().await.ok();
-                    }
-                    netlink.route().add()
-                        .destination_prefix(prefix.addr(), prefix.len())
-                        .gateway(nh.addr)
-                        .execute().await.ok();
-                    pushed.insert(prefix, nh);
-                }
-            }
-            FibEvent::BestPathChanged { prefix, next_hop: None } => {
-                // No path remains — remove from kernel
-                if pushed.remove(&prefix).is_some() {
-                    netlink.route().del(prefix.into()).execute().await.ok();
-                }
-            }
-        }
-    }
-}
++------------------------------------------------------------------+
+|                        Management Layer                           |
+|  management/server.rs (unchanged)                                |
++---------------------+--------------------------------------------+
+                      |
++---------------------v--------------------------------------------+
+|                     Coordination Layer                            |
+|  router.rs, peer_manager.rs (unchanged)                          |
++-----+------------------------------------------+-----------------+
+      |                                           |
++-----v------------------+               +--------v----------------+
+|   BGP Session Layer    |               |      RIB Layer          |
+|  session.rs            |               |  rib/manager.rs         |
+|    + negotiated_caps   |               |    + RouteRefresh resend|
+|  bgp/fsm.rs            |               |    + EOR marker send    |
+|    + RouteRefreshMsg   |               +-------------------------+
+|    event + action      |
+|  bgp/messages.rs       |
+|    + RouteRefresh msg  |
+|  bgp/update.rs         |
+|    + ExtCommunity      |
+|    + LargeCommunity    |
+|  bgp/attributes.rs     |
+|    + new PathAttribute |
+|      variants          |
+|  bgp/capabilities.rs   |
+|    (unchanged)         |
++------------------------+
 ```
 
 ---
 
-## Data Flow
-
-### Inbound UPDATE (route received from peer)
+## Recommended Project Structure (v1.1 additions)
 
 ```
-[TCP socket bytes]
-  → bgp::messages::parse_update() → UpdateMessage
-  → fsm::handle(BgpUpdate) → [Established, record, reset hold timer]
-  → PeerEvent::RouteReceived { peer_id, nlri, attrs }
-  → rib_manager_task (channel recv)
-    → adj_in[peer_id].insert(nlri, attrs)           // store raw
-    → policy::apply_inbound(peer_id, attrs, cfg)    // filter/modify
-    → loc_rib.consider(nlri, peer_id, filtered)     // decision process
-    → if best path changed:
-        → FibEvent::BestPathChanged → fib_sync_task
-          → rtnetlink RTM_NEWROUTE → Linux kernel FIB
-        → for each other peer:
-            → adj_out[peer_id].rebuild(loc_rib, outbound_policy)
-            → RouterCommand::SendUpdate → peer_task
-              → bgp::messages::encode_update() → bytes → TCP
+src/
+├── bgp/
+│   ├── attributes.rs     # ADD: ExtendedCommunity, LargeCommunity variants + type codes
+│   ├── capabilities.rs   # UNCHANGED (already correct)
+│   ├── codec.rs          # UNCHANGED
+│   ├── fsm.rs            # MODIFY: RouteRefreshMsg event, RequestRouteRefresh action
+│   ├── messages.rs       # MODIFY: BgpMessage::RouteRefresh variant + encode/decode
+│   ├── mod.rs            # UNCHANGED
+│   └── update.rs         # MODIFY: parse/encode extended + large community attrs
+├── config/
+│   └── types.rs          # MODIFY: optional PeerConfig capability config field
+├── rib/
+│   └── manager.rs        # MODIFY: handle RouteRefreshRequested, send EOR marker
+├── session.rs            # MODIFY: SessionState + RouteRefresh dispatch in select! loop
+└── policy/
+    └── engine.rs         # MODIFY: extended community match/set support
 ```
 
-### Session Down (peer crashed or hold timer expired)
+No new source files are required for v1.1.
+
+---
+
+## Data Flow Changes
+
+### Extended Communities Flow
 
 ```
-[Hold timer expires OR TCP EOF]
-  → fsm transitions to Idle
-  → PeerEvent::SessionDown { peer_id }
-  → rib_manager_task
-    → for each prefix in adj_in[peer_id]:
-        → loc_rib.recompute(prefix)       // find next-best or remove
-        → if changed: propagate to FIB + other peers
-    → adj_in[peer_id].clear()
-  → peer_manager: restart peer task after ConnectRetry timer
+TCP stream
+  -> session.rs: parse_update() called on UPDATE payload
+  -> bgp/update.rs: parse_extended_community() matches type code 16
+  -> PathAttribute::ExtendedCommunity(Vec<u64>) added to attributes vec
+  -> RibCommand::UpdateReceived { update: ParsedUpdate { attributes } }
+  -> RibManager -> AdjRibIn -> decision process -> policy engine
+  -> AdjRibOut -> encode_update() -> BgpMessage::Update -> TCP stream
 ```
 
-### Configuration Change via NETCONF
+Same flow as existing Community attribute. No new channels or actors needed.
+
+### Route Refresh Flow (inbound: peer requests refresh)
 
 ```
-[NETCONF edit-config RPC (SSH)]
-  → netconf::rpc::handle_edit_config()
-  → yang::validate(new_config)
-  → config_store.write(new_config)
-  → router_coordinator.send(ConfigChange::PolicyUpdated(peer_id))
-    → rib_manager: re-apply inbound/outbound policy for affected peers
-      → soft-reset: replay adj_in routes through new policy → rebuild loc_rib
+TCP stream (peer sends ROUTE-REFRESH message type 5)
+  -> session.rs Framed: decodes to BgpMessage::RouteRefresh { afi, safi }
+  -> fsm.handle(Event::RouteRefreshMsg) returns Action::RequestRouteRefresh { peer }
+  -> execute_actions: rib_tx.send(RibCommand::RouteRefreshRequested { peer })
+  -> RibManager: iterates current AdjRibOut[peer] entries
+  -> RibManager: sends each route via PeerCommand::SendUpdate to session task
+  -> RibManager: sends empty UPDATE (End-of-RIB marker) as final PeerCommand::SendUpdate
+```
+
+### Route Refresh Flow (outbound: we trigger a refresh)
+
+```
+Policy change or soft-reconfig event
+  -> session.rs: framed.send(BgpMessage::RouteRefresh { afi: 1, safi: 1 })
+     (only if session_state.peer_supports_route_refresh == true)
+  -> peer responds with full route dump followed by EOR
+  -> session.rs processes each UPDATE through normal parse_update() path
+```
+
+### Capability Negotiation Flow (enhanced)
+
+```
+FSM Established: OpenConfirm + KeepaliveMsg received
+  -> Action::ReportSessionEstablished { negotiated_hold_time, peer_open }
+  -> session.rs execute_actions:
+       session_state.peer_supports_route_refresh =
+           peer_open.capabilities.iter().any(|c| matches!(c, Capability::RouteRefresh))
+  -> PeerEvent::SessionEstablished { peer_open } forwarded to PeerManager (unchanged)
 ```
 
 ---
 
-## Testing Strategy per Component
+## Build Order Considering Dependencies
 
-### Unit-Testable Without Tokio Runtime
+The dependency graph for v1.1 features is shallow. No feature requires a new actor or new channel type.
 
-These components are pure functions or pure state. Test with `#[test]`, no async:
+### Phase 1: Additional Path Attributes (no dependencies)
 
-| Component | What to Test | Approach |
-|-----------|-------------|----------|
-| `bgp/messages.rs` | Parse known-good BGP bytes (captured from Wireshark/tcpdump) | Assert field values from fixed byte arrays |
-| `bgp/messages.rs` | Parse known-bad BGP bytes → correct error | Feed RFC-mandated error cases |
-| `bgp/attributes.rs` | AS_PATH serialization round-trip | Encode then decode, assert equal |
-| `bgp/fsm.rs` | All 6×N state transitions from RFC §8.2.2 | Construct FSM, call `handle(event)`, assert new state + actions |
-| `decision/` | Path selection tie-breaking order | Construct `Vec<Route>` with controlled attributes, assert winner |
-| `policy/` | Prefix-list match/deny, route-map set LOCAL_PREF | Feed routes, assert accept/reject and attribute mutations |
-| `rib/loc_rib.rs` | Best path changes when better path arrives | Insert routes, verify `consider()` return value and table state |
+**Files touched**: `bgp/attributes.rs`, `bgp/update.rs`, `policy/engine.rs`, `config/types.rs`
 
-### Integration-Testable Without Network (tokio::test)
+Build first because:
+- Purely additive to existing types — no API breakage, no risk of breaking existing tests
+- Unblocks policy engine improvements for extended community matching
+- No dependency on capability tracking or RouteRefresh
+- Tests use the existing `parse_update()` / `encode_update()` functions unchanged
 
-These components need a Tokio runtime but not real TCP/netlink:
+**Acceptance**: Round-trip encode/decode tests for ExtendedCommunity and LargeCommunity. Policy engine test matching on extended community value.
 
-| Component | What to Test | Approach |
-|-----------|-------------|----------|
-| `rib/manager.rs` | UPDATE in → Loc-RIB updated correctly | Inject `PeerEvent` into channel, read FibEvent output |
-| `rib/manager.rs` | SessionDown withdraws routes from Loc-RIB | Inject SessionDown after RouteReceived, verify Loc-RIB empty |
-| Full RIB pipeline | Multi-peer eBGP path selection | Simulate 3 peers sending competing routes via channels |
-| Route reflector | ORIGINATOR_ID + CLUSTER_LIST set correctly | Verify UPDATE attributes on outgoing messages |
+### Phase 2: Capability Tracking (prerequisite for RouteRefresh)
 
-**Mock pattern for FIB:**
-```rust
-#[cfg(test)]
-struct MockFib {
-    routes: Arc<Mutex<HashMap<Prefix, NextHop>>>,
-}
+**Files touched**: `session.rs` (SessionState), `bgp/fsm.rs` (Action::ReportSessionEstablished)
 
-#[async_trait]
-impl FibInterface for MockFib {
-    async fn add_route(&self, prefix: Prefix, nh: NextHop) {
-        self.routes.lock().await.insert(prefix, nh);
-    }
-    async fn del_route(&self, prefix: Prefix) {
-        self.routes.lock().await.remove(&prefix);
-    }
-}
-```
+Build second because:
+- RouteRefresh (Phase 3) requires knowing whether the peer negotiated the capability before sending
+- Adds `peer_supports_route_refresh: bool` to `SessionState` — a small localized change
+- No new message types, no RIB changes, no new channel variants
 
-### End-to-End Tests (Containerlab)
+**Acceptance**: After session establishment, `session_state.peer_supports_route_refresh` correctly reflects what the peer advertised in its OPEN message. Unit test: mock OPEN with RouteRefresh cap -> flag is true; mock OPEN without it -> flag is false.
 
-Test against real BGP implementations:
+### Phase 3: Route Refresh Message + Protocol (depends on Phase 2)
 
-| Test | Setup | Assertion |
-|------|-------|-----------|
-| eBGP session establishment with FRR | Containerlab: openrouter + frr container, veth | Session reaches Established; FRR shows peer state Up |
-| Route exchange eBGP | FRR advertises 192.0.2.0/24 | OpenRouter Loc-RIB contains 192.0.2.0/24 with FRR as next-hop |
-| FIB installation | As above | `ip route show` on openrouter shows 192.0.2.0/24 via FRR |
-| iBGP with route reflector | 3 routers: RR (openrouter) + 2 clients (FRR) | Client 1 routes visible in Client 2 with ORIGINATOR_ID set |
-| Hold timer expiry | Kill FRR keepalive | OpenRouter withdraws routes, session resets |
-| Policy filter | Configure prefix-list denying 192.0.2.0/24 | Route not installed in Loc-RIB despite peer advertising it |
+**Files touched**: `bgp/messages.rs`, `bgp/fsm.rs`, `session.rs`, `rib/manager.rs`
+
+Build third because:
+- Requires capability tracking from Phase 2 to guard the send path
+- End-of-RIB is just an empty UPDATE — `encode_update()` with empty fields produces the correct bytes already
+- The FSM change is a single new event arm in the Established state match block
+
+**Acceptance**: Session task receives RouteRefresh from FRR -> RibManager re-sends all routes for that peer -> session task sends EOR marker. Verified in Containerlab against FRR.
+
+---
+
+## Architectural Patterns
+
+### Pattern 1: Additive Enum Variants for Wire Types
+
+**What**: Add new `PathAttribute` or `BgpMessage` variants rather than redesigning the type.
+
+**When to use**: Every new attribute or message type in v1.1.
+
+**Trade-offs**: Adding a variant requires updating `match` statements (Rust compiler enforces exhaustiveness). The `Unknown` catch-all in `PathAttribute` means the compiler will not force updates to call sites that forward unknown attributes — this is intentional for optional-transitive forwarding during incremental development.
+
+### Pattern 2: Actor State Extension via SessionState
+
+**What**: Session-scoped state (capabilities, per-peer flags) lives in `SessionState` inside `session.rs`, not in a separate module.
+
+**When to use**: Any information that is specific to one peer's session lifetime.
+
+**Trade-offs**: Keeps session-scoped state co-located with the select! loop that owns it. Avoids threading session data through channels to the RibManager (which should not care about transport-layer capabilities).
+
+### Pattern 3: Pure FSM, Impure Session Task
+
+**What**: The FSM only returns `Vec<Action>`; the session task interprets actions and performs I/O.
+
+**When to use**: Always. This is the core architectural invariant.
+
+**Trade-offs**: New FSM behaviors require both a new `Action` variant in `fsm.rs` AND new handling code in `execute_actions()` in `session.rs`. Two-file touch for every FSM-level change. The benefit is that `fsm.rs` remains unit-testable without any async runtime.
 
 ---
 
 ## Anti-Patterns
 
-### Anti-Pattern 1: Shared Mutable RIB Behind a Global Mutex
+### Anti-Pattern 1: Putting RouteRefresh Re-Advertisement in the FSM
 
-**What:** `Arc<Mutex<Rib>>` shared across all peer tasks.
+**What people do**: Implement route refresh by having the FSM generate `Action::SendMessage` variants for each route in the RIB.
 
-**Why wrong:** Every peer acquiring the same lock serializes UPDATE processing. Under heavy churn (receiving full BGP table from multiple peers simultaneously), this causes contention and potential deadlock if any task holds the lock while waiting on a channel.
+**Why it's wrong**: The FSM has no knowledge of RIB contents. It cannot enumerate routes. Route re-advertisement is a RIB-layer concern, not a protocol state machine concern.
 
-**Instead:** RIB as an actor task. Peer tasks send typed events into a channel. The RIB task is the only writer of RIB state. No lock needed.
+**Do this instead**: FSM returns `Action::RequestRouteRefresh { peer }`. Session task sends `RibCommand::RouteRefreshRequested { peer }` to RibManager. RibManager handles the re-advertisement loop.
 
-### Anti-Pattern 2: FSM State Coupled to Network I/O
+### Anti-Pattern 2: Adding Capability State to RouterConfig
 
-**What:** The FSM directly calls `socket.read()` and `socket.write()` inside state transition code.
+**What people do**: Store negotiated capabilities in `RouterConfig` or `PeerConfig`.
 
-**Why wrong:** Cannot unit-test the FSM without a real TCP connection. Cannot simulate error conditions (TCP drops, malformed messages) without network mocking.
+**Why it's wrong**: `RouterConfig` contains static operator configuration, not dynamic session state. Negotiated capabilities change every time a session is established or torn down. Mixing the two makes soft-reconfiguration (which replays `RouterConfig` without session teardown) incorrectly alter per-session state.
 
-**Instead:** FSM returns `Vec<Action>`. The session task executes actions (writes to socket). The FSM receives events from the session task (reads from socket). FSM is pure state logic.
+**Do this instead**: Store negotiated capabilities in `SessionState` in `session.rs`. `RouterConfig` may contain capability *preferences* (what to advertise in OPEN), but the *negotiated result* belongs to the session layer.
 
-### Anti-Pattern 3: Skipping Adj-RIB-In (Storing Only Post-Policy Routes)
+### Anti-Pattern 3: Bypassing Framed for New Message Types
 
-**What:** Apply inbound policy during parse and store only the filtered result.
+**What people do**: Handle RouteRefresh messages outside the `Framed<TcpStream, BgpCodec>` path, for example by calling `TcpStream::write` directly.
 
-**Why wrong:** Soft-reset (`clear ip bgp soft in`) requires replaying received routes through new policy without tearing down the TCP session. Without raw Adj-RIB-In, this is impossible — you must hard-reset (drop TCP session, lose all routes during reconvergence).
+**Why it's wrong**: Bypassing `Framed` breaks the cancel-safety guarantee of the select! loop and can interleave bytes with other messages being sent through `framed.send()`.
 
-**Instead:** Always store raw received routes in Adj-RIB-In. Apply policy when running the decision process. Soft-reset = re-run decision process over existing Adj-RIB-In with new policy.
+**Do this instead**: Add `BgpMessage::RouteRefresh` as a proper variant. The codec's encode/decode handles framing automatically. `framed.send(BgpMessage::RouteRefresh { afi: 1, safi: 1 })` is the correct send path.
 
-### Anti-Pattern 4: Blocking Syscalls in Async Tasks
+### Anti-Pattern 4: Adding Extended Communities as a Parallel Data Path
 
-**What:** Using blocking Netlink socket calls inside a `tokio::spawn` task.
+**What people do**: Create a dedicated channel or a separate `ParsedUpdate` field for extended communities.
 
-**Why wrong:** Blocks a Tokio worker thread. If the FIB sync task blocks for 100ms on a kernel call, other tasks (keepalive timers) miss their deadlines, causing spurious hold-timer expiry and peer drops.
+**Why it's wrong**: Extended communities are path attributes like any other. They belong in `Vec<PathAttribute>` inside `ParsedUpdate` which already flows through `RibCommand::UpdateReceived`. Adding a parallel path creates two code paths for the same data and doubles the maintenance surface.
 
-**Instead:** Use the `rtnetlink` crate (async Netlink). For any unavoidably blocking operation, use `tokio::task::spawn_blocking`.
-
-### Anti-Pattern 5: Sleep-Based Hold Timer
-
-**What:** `std::thread::sleep(hold_time)` per peer in a separate OS thread.
-
-**Why wrong:** OS thread-per-peer wastes resources (each thread has a ~8MB stack by default). `sleep()` is inaccurate. Hard to cancel cleanly on reset.
-
-**Instead:** `tokio::time::timeout` or `tokio::time::sleep` within the peer async task, combined with `tokio::select!`. Cancellation is natural — drop the future.
-
-```rust
-// Hold timer with tokio::select!
-loop {
-    tokio::select! {
-        msg = socket.recv_bgp_message() => {
-            // Receiving any message resets the hold timer
-            // (in practice: reset hold_timer_deadline)
-            process_message(msg, &mut fsm).await;
-        }
-        _ = tokio::time::sleep_until(hold_timer_deadline) => {
-            // Hold timer expired
-            fsm.handle(Event::HoldTimerExpired);
-            break;
-        }
-        _ = keepalive_interval.tick() => {
-            send_keepalive(&mut socket).await;
-        }
-    }
-}
-```
-
-### Anti-Pattern 6: NETCONF Server Calling BGP Internals Directly
-
-**What:** NETCONF RPC handler directly modifies peer FSM state or RIB tables.
-
-**Why wrong:** Creates tight coupling between management plane and control plane. Race conditions if NETCONF modifies a peer while the peer task is mid-transition.
-
-**Instead:** NETCONF writes to Config Store, then sends a command to the Router coordinator via channel. The coordinator decides how to apply the change (e.g., send `SoftReset` command to affected peer task). NETCONF never touches BGP session state directly.
+**Do this instead**: Add `PathAttribute::ExtendedCommunity` to the existing enum. The existing data flow handles it automatically.
 
 ---
 
-## How FRR/BIRD/GoBGP Lessons Map to This Design
+## Integration Points
 
-| Decision | FRR | BIRD | GoBGP | OpenRouter |
-|----------|-----|------|-------|------------|
-| Process model | Multi-process (one daemon per protocol) | Single process | Single process (library-embeddable) | Single process |
-| Concurrency | pthreads + event loop per thread | Cooperative multithreading (BIRD 3) | Goroutines | Tokio async tasks |
-| RIB ownership | Centralized in Zebra | Centralized in protocol tables | Centralized in server.BgpServer | Centralized in rib_manager_task |
-| I/O isolation | Dedicated I/O thread in bgpd | Event loop (non-blocking) | Per-peer goroutine | Per-peer tokio task (non-blocking) |
-| Policy model | import/export filters (YANG callbacks) | import/export filter language | import/export policy | Pure transform functions |
-| Management | YANG northbound (NETCONF, RESTCONF, gRPC) | birdc CLI + BGPd config language | gRPC API (OpenConfig) | NETCONF/YANG |
-| FIB injection | Zebra → Netlink | Protocol → Netlink directly | Application-managed | fib_sync_task → rtnetlink |
-| Test strategy | CI with unit tests + virtual lab | — | Unit + CI | Unit + Containerlab |
+### Internal Boundaries Affected by v1.1
 
----
+| Boundary | Current State | v1.1 Change |
+|----------|--------------|-------------|
+| `bgp/update.rs` -> `bgp/attributes.rs` | Parses known attrs, Unknown for rest | Add ExtCommunity + LargeCommunity parse arms; Unknown arm unchanged |
+| `session.rs` -> `rib/manager.rs` via `RibCommand` | `UpdateReceived`, `PeerUp`, `PeerDown`, `SoftReconfig`, `GetLocRib` | Add `RouteRefreshRequested { peer: SocketAddr }` variant |
+| `bgp/fsm.rs` -> `session.rs` via `Action` | Existing 14 Action variants | Add `RequestRouteRefresh { peer: SocketAddr }` variant |
+| `bgp/fsm.rs` Event | 16 Event variants including `UpdateMsg` | Add `RouteRefreshMsg` variant |
+| `bgp/messages.rs` `BgpMessage` | 4 variants (Open, Update, Keepalive, Notification) | Add `RouteRefresh { afi: u16, safi: u8 }` variant |
+| `session.rs` `SessionState` | `local_as`, `peer_is_ibgp`, `peer_info`, `remote_as` | Add `peer_supports_route_refresh: bool` |
 
-## Component Dependency Order (Build Sequence)
+### External Peer Interoperability Notes
 
-Build in this order to always have testable increments:
-
-```
-Phase 1: Types only — no I/O, no async
-    Prefix, IpAddr/Cidr types
-    PathAttributes (AS_PATH, NEXT_HOP, LOCAL_PREF, MED, COMMUNITY)
-    BGP message types (OPEN, UPDATE, KEEPALIVE, NOTIFICATION structs)
-    BGP wire parser + serializer
-    → Testable: parse fixed byte sequences
-
-Phase 2: FSM — no I/O, no async
-    6-state FSM with Event → Vec<Action> transition function
-    Timer types as abstract deadlines (not real Tokio futures yet)
-    → Testable: state transition table from RFC §8.2.2
-
-Phase 3: RIB data structures — no I/O, no async
-    Adj-RIB-In, Loc-RIB, Adj-RIB-Out table types
-    Decision process (RFC 4271 §9.1 comparators)
-    Policy engine (prefix-list, route-map)
-    → Testable: inject routes, verify best path selection
-
-Phase 4: Async glue — Tokio tasks + channels
-    Peer session task (TCP + FSM + timers)
-    RIB manager actor (channel-driven pipeline)
-    FIB sync actor (rtnetlink, behind trait for testing)
-    Peer manager (spawn/restart peer tasks)
-    → Testable: inject PeerEvents directly without TCP
-
-Phase 5: iBGP + Route Reflector
-    LOCAL_PREF propagation in iBGP
-    next-hop-self
-    ORIGINATOR_ID + CLUSTER_LIST for route reflection
-    → Testable: multi-peer in-memory simulation
-
-Phase 6: Management plane
-    NETCONF SSH server
-    YANG model for BGP config and operational state
-    Config store + change commands
-    → Testable: NETCONF RPC unit tests
-
-Phase 7: End-to-end lab validation
-    Containerlab topology: openrouter + FRR peers
-    Automated test assertions on route tables + packet forwarding
-```
+| Feature | FRR Behavior | Integration Note |
+|---------|-------------|-----------------|
+| Extended communities | FRR advertises type 0x00 (two-octet AS specific) and 0x01 (IPv4 address specific) | Parse as `ExtendedCommunity(Vec<u64>)`, forward unchanged; matching on specific type/subtype requires extracting the high byte |
+| Large communities | FRR implements RFC 8092; advertises 12-byte values | `LargeCommunity(Vec<[u32; 3]>)` — global_admin (4 bytes) + local_data1 (4 bytes) + local_data2 (4 bytes) |
+| Route Refresh | FRR always negotiates RouteRefresh; may send ROUTE-REFRESH message to trigger policy refresh | Must respond with full Adj-RIB-Out re-send + empty UPDATE EOR |
+| End-of-RIB | FRR sends empty UPDATE after initial route dump and after route refresh response | Current `parse_update()` already handles empty UPDATE without error |
 
 ---
 
-## Key External Libraries
+## Confidence Assessment
 
-| Library | Version | Purpose | Confidence |
-|---------|---------|---------|------------|
-| tokio | 1.x | Async runtime, task spawning, timers, channels | HIGH — de facto standard |
-| bytes | 1.x | Zero-copy byte buffer for BGP message parsing | HIGH |
-| rtnetlink | 0.x | Async Netlink for FIB injection (RTM_NEWROUTE etc) | HIGH — rust-netlink org |
-| serde / serde_json / toml | 1.x | Configuration deserialization | HIGH |
-| thiserror | 1.x | Error types per module | HIGH |
-| tracing | 0.x | Structured logging per peer/prefix | HIGH |
-| yang2 | 0.x | YANG schema validation (bindings to libyang2) | MEDIUM — limited Rust ecosystem |
-| russh | 0.x | SSH server for NETCONF transport | MEDIUM — verify current maintenance |
+| Area | Confidence | Basis |
+|------|------------|-------|
+| Existing module map | HIGH | Direct source code analysis |
+| Feature integration points | HIGH | Based on actual types and function signatures in source |
+| RouteRefresh message flow | HIGH | RFC 2918 is a simple 3-byte payload; well-documented |
+| Extended/large community encoding | HIGH | RFC 4360 and RFC 8092 are unambiguous wire formats |
+| Capability tracking placement | HIGH | Pattern already used for `peer_is_ibgp` in `SessionState` |
+| Build order dependencies | HIGH | Dependency graph is clear from source analysis |
 
 ---
 
 ## Sources
 
-- [FRR Process Architecture — event loop, threading model, bgpd 3-thread design](https://docs.frrouting.org/projects/dev-guide/en/latest/process-architecture.html)
-- [FRR Northbound Architecture — YANG callbacks, NETCONF/RESTCONF/gRPC plugins](https://docs.frrouting.org/projects/dev-guide/en/latest/northbound/architecture.html)
-- [FRRouting RIB and FIB — Ivan Pepelnjak analysis of Zebra's role](https://blog.ipspace.net/2024/03/frr-rib-fib/)
-- [BIRD Internet Routing Daemon — architecture, single-process event loop, BIRD 3 multithreading](https://bird.network.cz/)
-- [GoBGP — library-first API design, pkg/server structure, import/export policy model](https://github.com/osrg/gobgp)
-- [RustyBGP — Rust BGP implementation, module structure](https://github.com/osrg/rustybgp)
-- [Actors with Tokio — Alice Ryhl, canonical Rust actor pattern with mpsc channels](https://ryhl.io/blog/actors-with-tokio/)
-- [RFC 4271 — BGP-4: Adj-RIB model §3.2, FSM §8, decision process §9.1](https://datatracker.ietf.org/doc/rfc4271/)
-- [RFC 4456 — BGP Route Reflection: ORIGINATOR_ID and CLUSTER_LIST](https://datatracker.ietf.org/doc/rfc4456/)
-- [rtnetlink crate — async Rust Netlink for kernel FIB management](https://github.com/rust-netlink/rtnetlink)
-- [BGP RIB tables — Adj-RIBs-In, Loc-RIB, Adj-RIBs-Out explained](https://cordero.me/understanding-bgp-routing-tables-adj-ribs-in-loc-rib-and-adj-ribs-out/)
+- Direct source code analysis: `/home/anh/projects/openrouter/src/` (entire tree, March 2026)
+- RFC 2918: Route Refresh Capability for BGP-4
+- RFC 4360: BGP Extended Communities Attribute
+- RFC 8092: BGP Large Communities Attribute
+- RFC 5492: Capabilities Advertisement with BGP-4
+- Existing research: `.planning/research/SUMMARY.md`, `.planning/research/FEATURES.md`
+- Project context: `.planning/PROJECT.md`, `.planning/REQUIREMENTS.md`
 
 ---
 
-*Architecture research for: OpenRouter — Rust software BGP router*
-*Researched: 2026-03-19*
+*Architecture research for: OpenRouter v1.1 BGP production readiness*
+*Researched: 2026-03-20*
