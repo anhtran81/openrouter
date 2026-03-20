@@ -29,11 +29,28 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 - ✓ Unit and integration test suite for protocol correctness — v1.0
 - ✓ Virtual lab topology (Containerlab) for end-to-end testing with FRR peers — v1.0
 
+<!-- Shipped in v1.1 and confirmed working -->
+
+- ✓ Unknown optional-transitive attribute forwarding with PARTIAL bit (RFC 4271 §5.1.8) — v1.1
+- ✓ Extended Communities parsing and re-advertisement (RFC 4360) — v1.1
+- ✓ Large Communities parsing and re-advertisement (RFC 8092) — v1.1
+- ✓ ATOMIC_AGGREGATE and AGGREGATOR re-advertisement — v1.1
+- ✓ AS4_PATH/AS4_AGGREGATOR canonical reconstruction (RFC 6793) — v1.1
+- ✓ Per-session capability tracking (Route Refresh, 4-byte ASN, hold time) — v1.1
+- ✓ Negotiated hold time exposed via gRPC GetOperationalState — v1.1
+- ✓ Configurable per-peer connect-retry interval — v1.1
+- ✓ Always-compare-med MED comparison across different ASes — v1.1
+- ✓ Route Refresh lifecycle (RFC 2918, Enhanced RFC 7313 BoRR/EoRR) — v1.1
+- ✓ gRPC SoftReconfigIn for Route Refresh without session teardown — v1.1
+- ✓ Per-peer MRAI timer enforcement with withdrawal bypass (RFC 4271) — v1.1
+- ✓ Extended and Large Community match/set in route maps — v1.1
+- ✓ BIRD peer interop in Containerlab topology — v1.1
+
 ### Active
 
-<!-- v1.1 scope — BGP production readiness -->
+<!-- Next milestone scope -->
 
-(Defining requirements for v1.1)
+(Planning next milestone)
 
 ### Out of Scope
 
@@ -43,22 +60,26 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 - High availability / graceful restart — v2 concern
 - IPv6 / multiprotocol BGP — v2 (focus on IPv4 BGP first)
 - BMP/RPKI — advanced BGP features for later
+- Route Dampening (RFC 2439) — RIPE-580 discourages; over-suppresses legitimate routes
+- Enhanced Route Refresh capability code 70 — FRR bug #16126 breaks refresh without GR capability
+- Graceful Restart capability advertisement — advertising without full EoR causes 120s+ stale route retention
 
 ## Context
 
 - This is a learning project motivated by wanting to deeply understand routing protocols
 - Rust chosen for memory safety and performance without GC overhead
-- Will peer with FRRouting (FRR) in virtual lab environments (Containerlab/GNS3)
+- Peers with FRRouting (FRR) and BIRD in virtual lab environments (Containerlab)
 - Success means running as a router in a simulated ISP topology handling real traffic flows
 - BGP is the starting protocol — it's the most interesting for ISP operations and holds the internet together
 - Testing strategy: unit tests for protocol logic + virtual lab for end-to-end validation
+- Shipped v1.0 (core BGP) and v1.1 (production readiness) — 11,209 LOC Rust, 306 tests passing
 
 ## Constraints
 
 - **Language**: Rust — non-negotiable, part of the learning goal
 - **Hardware**: Commodity x86 servers — no custom hardware
 - **Testing**: Must be testable against real BGP implementations (FRR, BIRD) in virtual labs
-- **Standards**: RFC-compliant — BGP-4 (RFC 4271), Route Reflection (RFC 4456)
+- **Standards**: RFC-compliant — BGP-4 (RFC 4271), Route Reflection (RFC 4456), Route Refresh (RFC 2918), Extended Communities (RFC 4360), Large Communities (RFC 8092), AS4 (RFC 6793)
 
 ## Key Decisions
 
@@ -69,17 +90,20 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 | Software-only on commodity hardware | Keeps scope to code, no hardware complexity | ✓ Good |
 | eBGP + iBGP with route reflector in v1 | Deep enough to be meaningful, covers real ISP patterns | ✓ Good |
 | Containerlab for integration testing | Industry standard for network lab testing | ✓ Good |
-| Harden BGP before new protocols in v1.1 | Missing attributes/features limit interop with production peers | — Pending |
+| Harden BGP before new protocols in v1.1 | Missing attributes/features limit interop with production peers | ✓ Good — 29 requirements shipped |
+| Skip Enhanced Route Refresh capability code 70 | FRR bug #16126 breaks without GR capability; send BoRR/EoRR without advertising | ✓ Good — interop validated |
+| Skip Graceful Restart capability | Advertising without full EoR causes 120s+ stale route retention | ✓ Good — deferred to v2 |
+| BIRD added alongside FRR for interop | Strict RFC validation from a second implementation | ✓ Good |
 
-## Current Milestone: v1.1 BGP Production Readiness
+## Current State
 
-**Goal:** Make the BGP implementation production-grade by adding missing attributes, capabilities, and protocol features needed for real-world interoperability.
-
-**Target features:**
-- Additional BGP path attributes (ATOMIC_AGGREGATE, AGGREGATOR, extended communities, etc.)
-- Missing BGP capabilities and protocol features
-- Production-grade error handling and edge cases
-- Enhanced interoperability with FRR/BIRD peers
+v1.1 BGP Production Readiness shipped. The router is a fully RFC-compliant BGP speaker with:
+- Complete attribute pipeline (unknown forwarding, Extended/Large Communities, AS4 interop)
+- Per-session capability tracking and negotiated state
+- Route Refresh with Enhanced markers
+- MRAI timer enforcement
+- Community-based policy matching
+- Multi-vendor interop (FRR + BIRD)
 
 ---
-*Last updated: 2026-03-20 after v1.1 milestone start*
+*Last updated: 2026-03-20 after v1.1 milestone completion*

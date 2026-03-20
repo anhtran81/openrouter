@@ -4,7 +4,7 @@ milestone: v1.1
 milestone_name: BGP Production Readiness
 status: unknown
 stopped_at: "Completed 12-02-PLAN.md: MRAI per-peer timer enforcement"
-last_updated: "2026-03-20T06:10:23.679Z"
+last_updated: "2026-03-20T06:25:31.600Z"
 progress:
   total_phases: 3
   completed_phases: 3

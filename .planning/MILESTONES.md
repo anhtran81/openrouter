@@ -1,10 +1,21 @@
 # Milestones: OpenRouter
 
+## v1.1 BGP Production Readiness (Shipped: 2026-03-20)
+
+**Phases completed:** 3 phases, 9 plans, 10 tasks
+
+**Key accomplishments:**
+
+- (none recorded)
+
+---
+
 ## v1.0 — BGP Router in ISP Lab Topology
 
 **Completed:** 2026-03-19
 
 **What shipped:**
+
 - BGP-4 FSM + wire codec (RFC 4271)
 - UPDATE parsing with RFC 7606 error handling
 - RIB pipeline (Adj-RIB-In, Loc-RIB, Adj-RIB-Out) with 9-step decision process
