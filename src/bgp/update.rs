@@ -1,7 +1,7 @@
 use std::net::Ipv4Addr;
 use ipnetwork::Ipv4Network;
 use crate::bgp::attributes::{
-    AttrFlags, AsPath, AsPathSegment, Origin, PathAttribute, UpdateParseError,
+    AttrFlags, AsPath, AsPathSegment, LargeCommunity, Origin, PathAttribute, UpdateParseError,
     attr_type, community,
 };
 use crate::bgp::messages::NotificationMessage;
@@ -219,6 +219,29 @@ fn parse_community(value: &[u8]) -> Result<PathAttribute, UpdateParseError> {
     Ok(PathAttribute::Community(communities))
 }
 
+fn parse_ext_community(value: &[u8]) -> Result<PathAttribute, UpdateParseError> {
+    if value.len() % 8 != 0 {
+        return Err(UpdateParseError::AttributeDiscard);
+    }
+    let communities: Vec<[u8; 8]> = value
+        .chunks(8)
+        .map(|c| c.try_into().expect("chunk is exactly 8"))
+        .collect();
+    Ok(PathAttribute::ExtCommunity(communities))
+}
+
+fn parse_large_community(value: &[u8]) -> Result<PathAttribute, UpdateParseError> {
+    if value.len() % 12 != 0 {
+        return Err(UpdateParseError::AttributeDiscard);
+    }
+    let communities = value.chunks(12).map(|c| LargeCommunity {
+        global_admin: u32::from_be_bytes(c[0..4].try_into().unwrap()),
+        local_data_1: u32::from_be_bytes(c[4..8].try_into().unwrap()),
+        local_data_2: u32::from_be_bytes(c[8..12].try_into().unwrap()),
+    }).collect();
+    Ok(PathAttribute::LargeCommunity(communities))
+}
+
 // ───────────────────────────────────────────────────────────────────────────
 // Public API
 // ───────────────────────────────────────────────────────────────────────────
@@ -302,6 +325,8 @@ pub fn parse_update(payload: &[u8], _peer_is_ibgp: bool) -> Result<ParsedUpdate,
             attr_type::ATOMIC_AGGREGATE => Some(parse_atomic_aggregate(value)?),
             attr_type::AGGREGATOR      => Some(parse_aggregator(value)?),
             attr_type::COMMUNITY       => Some(parse_community(value)?),
+            attr_type::EXT_COMMUNITY   => Some(parse_ext_community(value)?),
+            attr_type::LARGE_COMMUNITY => Some(parse_large_community(value)?),
             attr_type::ORIGINATOR_ID   => {
                 if value.len() != 4 {
                     return Err(UpdateParseError::AttributeDiscard);
@@ -450,6 +475,27 @@ fn encode_attribute(attr: &PathAttribute) -> Vec<u8> {
         PathAttribute::ClusterList(ids) => {
             let value: Vec<u8> = ids.iter().flat_map(|id| id.octets()).collect();
             encode_attr_tlv(AttrFlags::OPTIONAL.bits(), attr_type::CLUSTER_LIST, &value)
+        }
+        PathAttribute::ExtCommunity(communities) => {
+            let value: Vec<u8> = communities.iter().flat_map(|c| c.iter().copied()).collect();
+            encode_attr_tlv(
+                (AttrFlags::OPTIONAL | AttrFlags::TRANSITIVE).bits(),
+                attr_type::EXT_COMMUNITY,
+                &value,
+            )
+        }
+        PathAttribute::LargeCommunity(communities) => {
+            let mut value = Vec::with_capacity(communities.len() * 12);
+            for c in communities {
+                value.extend_from_slice(&c.global_admin.to_be_bytes());
+                value.extend_from_slice(&c.local_data_1.to_be_bytes());
+                value.extend_from_slice(&c.local_data_2.to_be_bytes());
+            }
+            encode_attr_tlv(
+                (AttrFlags::OPTIONAL | AttrFlags::TRANSITIVE).bits(),
+                attr_type::LARGE_COMMUNITY,
+                &value,
+            )
         }
         PathAttribute::Unknown { flags, type_code, value } => {
             encode_attr_tlv(*flags, *type_code, value)

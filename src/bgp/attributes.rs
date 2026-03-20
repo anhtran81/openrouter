@@ -23,6 +23,8 @@ pub mod attr_type {
     pub const COMMUNITY: u8       = 8;
     pub const ORIGINATOR_ID: u8   = 9;
     pub const CLUSTER_LIST: u8    = 10;
+    pub const EXT_COMMUNITY: u8   = 16;
+    pub const LARGE_COMMUNITY: u8 = 32;
 }
 
 pub mod community {
@@ -62,6 +64,14 @@ impl AsPath {
     }
 }
 
+/// RFC 8092: Large Community — 12 bytes: global_admin(4) + local_data_1(4) + local_data_2(4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LargeCommunity {
+    pub global_admin: u32,
+    pub local_data_1: u32,
+    pub local_data_2: u32,
+}
+
 /// All path attribute variants defined in RFC 4271, RFC 1997, and RFC 4456.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PathAttribute {
@@ -77,6 +87,10 @@ pub enum PathAttribute {
     OriginatorId(Ipv4Addr),
     /// RFC 4456 §8: CLUSTER_LIST — list of CLUSTER_ID values that the route has traversed.
     ClusterList(Vec<Ipv4Addr>),
+    /// RFC 4360: Extended Communities — each entry is an opaque 8-byte value.
+    ExtCommunity(Vec<[u8; 8]>),
+    /// RFC 8092: Large Communities — each entry is 12 bytes (global_admin + local_data_1 + local_data_2).
+    LargeCommunity(Vec<LargeCommunity>),
     /// Unknown attribute — preserved for optional-transitive forwarding.
     Unknown { flags: u8, type_code: u8, value: Vec<u8> },
 }
