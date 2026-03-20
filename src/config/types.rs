@@ -43,7 +43,12 @@ pub struct PeerConfig {
     /// RFC 4456: whether this peer is a route reflector client.
     #[serde(default)]
     pub rr_client: bool,
+    /// RFC 4271 section 8.2.2 ConnectRetryTimer interval in seconds. Default 30.
+    #[serde(default = "default_connect_retry_interval")]
+    pub connect_retry_interval: u64,
 }
+
+fn default_connect_retry_interval() -> u64 { 30 }
 
 // ── Policy types ──────────────────────────────────────────────────────────────
 
@@ -264,6 +269,20 @@ remote_as = 65001
     }
 
     // ── RR config tests ──────────────────────────────────────────────────────
+
+    #[test]
+    fn connect_retry_interval_defaults_to_30() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert_eq!(c.peers[0].connect_retry_interval, 30);
+    }
+
+    #[test]
+    fn connect_retry_interval_deserializes_custom() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001\nconnect_retry_interval=10";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert_eq!(c.peers[0].connect_retry_interval, 10);
+    }
 
     #[test]
     fn rr_client_defaults_to_false() {

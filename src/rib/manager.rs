@@ -671,6 +671,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: None,
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
             ],
             prefix_lists: vec![],
@@ -696,6 +697,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: None,
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
             ],
             prefix_lists: vec![],
@@ -731,6 +733,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: None,
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
             ],
             prefix_lists: vec![],
@@ -930,6 +933,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: None,
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with outbound permit-all
@@ -939,6 +943,7 @@ mod tests {
                     outbound_route_map: Some("OUT-PERMIT".to_string()),
                     local_address: None,
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
             ],
             prefix_lists: vec![],
@@ -993,6 +998,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: Some("10.0.0.3".parse().unwrap()),
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP (route source, permit-all in)
@@ -1002,6 +1008,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: None,
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
             ],
             prefix_lists: vec![],
@@ -1064,6 +1071,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: None,
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP, no outbound policy
@@ -1073,6 +1081,7 @@ mod tests {
                     outbound_route_map: None, // no outbound policy → RFC 8212 reject
                     local_address: None,
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
             ],
             prefix_lists: vec![],
@@ -1164,6 +1173,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: None,
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -1173,6 +1183,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: None,
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
             ],
             prefix_lists: vec![],
@@ -1226,6 +1237,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: None,
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
             ],
             prefix_lists: vec![],
@@ -1308,6 +1320,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: None,
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
             ],
             prefix_lists: vec![],
@@ -1358,6 +1371,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: None,
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
             ],
             prefix_lists: vec![],
@@ -1845,6 +1859,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: Some("10.0.0.10".parse().unwrap()),
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -1854,6 +1869,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: Some("10.0.0.10".parse().unwrap()),
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
             ],
             prefix_lists: vec![],
@@ -1911,6 +1927,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: Some("10.0.0.10".parse().unwrap()),
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with permit-all out
@@ -1920,6 +1937,7 @@ mod tests {
                     outbound_route_map: Some("PERMIT-ALL".to_string()),
                     local_address: Some("10.0.0.6".parse().unwrap()),
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
             ],
             prefix_lists: vec![],
@@ -1983,6 +2001,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: Some("10.0.0.2".parse().unwrap()),
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP (outbound target)
@@ -1992,6 +2011,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: Some("10.0.0.10".parse().unwrap()),
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
             ],
             prefix_lists: vec![],
@@ -2059,6 +2079,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: None,
                     rr_client: true,
+                    connect_retry_interval: 30,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP non-client
@@ -2068,6 +2089,7 @@ mod tests {
                     outbound_route_map: None,
                     local_address: None,
                     rr_client: false,
+                    connect_retry_interval: 30,
                 },
             ],
             prefix_lists: vec![],
@@ -2408,6 +2430,7 @@ mod soft_reconfig_tests {
                 outbound_route_map: None,
                 local_address: None,
                 rr_client: false,
+                    connect_retry_interval: 30,
             }],
             prefix_lists: vec![],
             route_maps: vec![RouteMap {
@@ -2438,6 +2461,7 @@ mod soft_reconfig_tests {
                 outbound_route_map: None,
                 local_address: None,
                 rr_client: false,
+                    connect_retry_interval: 30,
             }],
             prefix_lists: vec![],
             route_maps: vec![RouteMap {

@@ -115,6 +115,7 @@ pub fn router_config_from_proto(proto: openrouter_v1::RouterConfigProto) -> Resu
                 Some(p.local_address.parse().map_err(|e| format!("invalid local_address: {e}"))?)
             },
             rr_client: p.rr_client,
+            connect_retry_interval: 30, // not in proto — TOML-only config, use default
         })
     }).collect::<Result<Vec<_>, _>>()?;
     Ok(crate::config::types::RouterConfig {

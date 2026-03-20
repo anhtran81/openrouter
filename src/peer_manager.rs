@@ -270,8 +270,8 @@ impl PeerManager {
                             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                         }
                         Err(e) => {
-                            tracing::warn!(?peer_addr, error = %e, "TCP connect failed, retrying in 30s");
-                            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                            tracing::warn!(?peer_addr, error = %e, "TCP connect failed, retrying in {}s", config.connect_retry_interval);
+                            tokio::time::sleep(std::time::Duration::from_secs(config.connect_retry_interval)).await;
                         }
                     }
                 }

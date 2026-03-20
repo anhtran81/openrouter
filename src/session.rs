@@ -84,6 +84,7 @@ async fn execute_actions(
     peer_addr: &Ipv4Addr,
     negotiated_hold_time: Duration,
     session_state: &mut SessionState,
+    connect_retry_interval: Duration,
 ) -> Result<(), ()> {
     let mut should_close = false;
     // Tracks whether a previous SendMessage call failed. Once the TCP stream
@@ -153,7 +154,7 @@ async fn execute_actions(
                 should_close = true;
             }
             Action::StartConnectRetryTimer => {
-                *connect_retry_timer = Some(Box::pin(tokio::time::sleep(Duration::from_secs(30))));
+                *connect_retry_timer = Some(Box::pin(tokio::time::sleep(connect_retry_interval)));
             }
             Action::CancelConnectRetryTimer => {
                 *connect_retry_timer = None;
@@ -278,6 +279,8 @@ pub async fn peer_session_task(
         peer_socket,
     );
 
+    let connect_retry_interval = Duration::from_secs(config.connect_retry_interval);
+
     let mut session_state = SessionState::new(router_config.local_as as u32);
 
     // Timer slots — None means "not running"
@@ -309,6 +312,7 @@ pub async fn peer_session_task(
         &config.address,
         negotiated,
         &mut session_state,
+        connect_retry_interval,
     )
     .await
     .is_err()
@@ -357,7 +361,7 @@ pub async fn peer_session_task(
                                     if execute_actions(actions, &mut framed, &mut hold_timer,
                                         &mut keepalive_timer, &mut send_hold_timer,
                                         &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg,
-                                        &mut session_state)
+                                        &mut session_state, connect_retry_interval)
                                         .await
                                         .is_err()
                                     {
@@ -370,7 +374,7 @@ pub async fn peer_session_task(
                                     execute_actions(actions, &mut framed, &mut hold_timer,
                                         &mut keepalive_timer, &mut send_hold_timer,
                                         &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg_hold,
-                                        &mut session_state)
+                                        &mut session_state, connect_retry_interval)
                                         .await
                                         .ok();
                                     break;
@@ -382,7 +386,7 @@ pub async fn peer_session_task(
                                     if execute_actions(actions, &mut framed, &mut hold_timer,
                                         &mut keepalive_timer, &mut send_hold_timer,
                                         &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg,
-                                        &mut session_state)
+                                        &mut session_state, connect_retry_interval)
                                         .await
                                         .is_err()
                                     {
@@ -396,7 +400,7 @@ pub async fn peer_session_task(
                                     if execute_actions(actions, &mut framed, &mut hold_timer,
                                         &mut keepalive_timer, &mut send_hold_timer,
                                         &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg,
-                                        &mut session_state)
+                                        &mut session_state, connect_retry_interval)
                                         .await
                                         .is_err()
                                     {
@@ -411,7 +415,7 @@ pub async fn peer_session_task(
                             if execute_actions(actions, &mut framed, &mut hold_timer,
                                 &mut keepalive_timer, &mut send_hold_timer,
                                 &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg,
-                                &mut session_state)
+                                &mut session_state, connect_retry_interval)
                                 .await
                                 .is_err()
                             {
@@ -425,7 +429,7 @@ pub async fn peer_session_task(
                         execute_actions(actions, &mut framed, &mut hold_timer,
                             &mut keepalive_timer, &mut send_hold_timer,
                             &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg_hold,
-                            &mut session_state)
+                            &mut session_state, connect_retry_interval)
                             .await
                             .ok();
                         break;
@@ -446,7 +450,7 @@ pub async fn peer_session_task(
                 execute_actions(actions, &mut framed, &mut hold_timer,
                     &mut keepalive_timer, &mut send_hold_timer,
                     &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg_hold,
-                    &mut session_state)
+                    &mut session_state, connect_retry_interval)
                     .await
                     .ok();
                 if matches!(fsm.state, State::Idle) { break; }
@@ -465,7 +469,7 @@ pub async fn peer_session_task(
                 execute_actions(actions, &mut framed, &mut hold_timer,
                     &mut keepalive_timer, &mut send_hold_timer,
                     &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg_hold,
-                    &mut session_state)
+                    &mut session_state, connect_retry_interval)
                     .await
                     .ok();
             }
@@ -482,7 +486,7 @@ pub async fn peer_session_task(
                 execute_actions(actions, &mut framed, &mut hold_timer,
                     &mut keepalive_timer, &mut send_hold_timer,
                     &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg_hold,
-                    &mut session_state)
+                    &mut session_state, connect_retry_interval)
                     .await
                     .ok();
                 break;
@@ -500,7 +504,7 @@ pub async fn peer_session_task(
                 execute_actions(actions, &mut framed, &mut hold_timer,
                     &mut keepalive_timer, &mut send_hold_timer,
                     &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg_hold,
-                    &mut session_state)
+                    &mut session_state, connect_retry_interval)
                     .await
                     .ok();
             }
@@ -515,7 +519,7 @@ pub async fn peer_session_task(
                         execute_actions(actions, &mut framed, &mut hold_timer,
                             &mut keepalive_timer, &mut send_hold_timer,
                             &mut connect_retry_timer, &peer_tx, &cmd_tx, &config.address, neg_hold,
-                            &mut session_state)
+                            &mut session_state, connect_retry_interval)
                             .await
                             .ok();
                         break;
