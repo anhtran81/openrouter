@@ -9,14 +9,14 @@ Requirements for BGP production readiness. Each maps to roadmap phases.
 
 ### Attribute Completeness
 
-- [ ] **ATTR-01**: Router correctly forwards unknown optional-transitive attributes with PARTIAL bit set
+- [x] **ATTR-01**: Router correctly forwards unknown optional-transitive attributes with PARTIAL bit set
 - [ ] **ATTR-02**: Router parses Extended Communities (RFC 4360, type 16) into typed variant
 - [ ] **ATTR-03**: Router passes Extended Communities through on re-advertisement
 - [ ] **ATTR-04**: Router parses Large Communities (RFC 8092, type 32) into typed variant
 - [ ] **ATTR-05**: Router passes Large Communities through on re-advertisement
-- [ ] **ATTR-06**: Router encodes ATOMIC_AGGREGATE on UPDATE re-advertisement
-- [ ] **ATTR-07**: Router encodes AGGREGATOR on UPDATE re-advertisement (4-byte/2-byte ASN aware)
-- [ ] **ATTR-08**: Router preserves PARTIAL bit on re-advertised attributes per RFC 4271 §5.1.8
+- [x] **ATTR-06**: Router encodes ATOMIC_AGGREGATE on UPDATE re-advertisement
+- [x] **ATTR-07**: Router encodes AGGREGATOR on UPDATE re-advertisement (4-byte/2-byte ASN aware)
+- [x] **ATTR-08**: Router preserves PARTIAL bit on re-advertised attributes per RFC 4271 §5.1.8
 
 ### Session & Capability
 
@@ -87,14 +87,14 @@ Deferred to future release. Tracked but not in current roadmap.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| ATTR-01 | Phase 10 | Pending |
+| ATTR-01 | Phase 10 | Complete |
 | ATTR-02 | Phase 10 | Pending |
 | ATTR-03 | Phase 10 | Pending |
 | ATTR-04 | Phase 10 | Pending |
 | ATTR-05 | Phase 10 | Pending |
-| ATTR-06 | Phase 10 | Pending |
-| ATTR-07 | Phase 10 | Pending |
-| ATTR-08 | Phase 10 | Pending |
+| ATTR-06 | Phase 10 | Complete |
+| ATTR-07 | Phase 10 | Complete |
+| ATTR-08 | Phase 10 | Complete |
 | SESS-01 | Phase 10 | Pending |
 | SESS-02 | Phase 10 | Pending |
 | SESS-03 | Phase 10 | Pending |
