@@ -57,7 +57,7 @@ topology:
       kind: linux
       image: ghcr.io/srl-labs/bird:2.13
       binds:
-        - ./bird/bird.conf:/etc/bird/bird.conf:ro
+        - ./bird/bird.conf:/etc/bird.conf:ro
       exec:
         - ip addr add 10.0.0.17/30 dev eth1
         - ip link set eth1 up
