@@ -48,21 +48,27 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 
 ### Active
 
-<!-- Next milestone scope -->
+<!-- v2.0 scope -->
 
-(Planning next milestone)
+- [ ] Graceful Restart helper role — maintain stale routes during peer restart (RFC 4724)
+- [ ] Graceful Restart restarting speaker role — defer route selection during own restart (RFC 4724)
+- [ ] End-of-RIB marker generation and detection per AFI/SAFI (RFC 4724)
+- [ ] GR capability advertisement and negotiation in OPEN message
+- [ ] Stale route retention with configurable restart timer
+- [ ] TCP-MD5 signature option for BGP session authentication (RFC 2385)
+- [ ] TCP-AO authentication for BGP sessions (RFC 5925)
 
 ### Out of Scope
 
 - OSPF/IS-IS — deferred to v2 (BGP first approach)
 - MPLS/Segment Routing — deferred to v2+
 - Custom hardware/ASIC/FPGA acceleration — software only
-- High availability / graceful restart — v2 concern
-- IPv6 / multiprotocol BGP — v2 (focus on IPv4 BGP first)
+- IPv6 / multiprotocol BGP — v2.1 (focus on IPv4 BGP first)
 - BMP/RPKI — advanced BGP features for later
 - Route Dampening (RFC 2439) — RIPE-580 discourages; over-suppresses legitimate routes
 - Enhanced Route Refresh capability code 70 — FRR bug #16126 breaks refresh without GR capability
-- Graceful Restart capability advertisement — advertising without full EoR causes 120s+ stale route retention
+- CLI / config persistence — v2.2
+- BFD (RFC 5880) — v2.2
 
 ## Context
 
@@ -79,7 +85,7 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 - **Language**: Rust — non-negotiable, part of the learning goal
 - **Hardware**: Commodity x86 servers — no custom hardware
 - **Testing**: Must be testable against real BGP implementations (FRR, BIRD) in virtual labs
-- **Standards**: RFC-compliant — BGP-4 (RFC 4271), Route Reflection (RFC 4456), Route Refresh (RFC 2918), Extended Communities (RFC 4360), Large Communities (RFC 8092), AS4 (RFC 6793)
+- **Standards**: RFC-compliant — BGP-4 (RFC 4271), Route Reflection (RFC 4456), Route Refresh (RFC 2918), Extended Communities (RFC 4360), Large Communities (RFC 8092), AS4 (RFC 6793), Graceful Restart (RFC 4724), TCP-MD5 (RFC 2385), TCP-AO (RFC 5925)
 
 ## Key Decisions
 
@@ -94,6 +100,16 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 | Skip Enhanced Route Refresh capability code 70 | FRR bug #16126 breaks without GR capability; send BoRR/EoRR without advertising | ✓ Good — interop validated |
 | Skip Graceful Restart capability | Advertising without full EoR causes 120s+ stale route retention | ✓ Good — deferred to v2 |
 | BIRD added alongside FRR for interop | Strict RFC validation from a second implementation | ✓ Good |
+| GR + TCP auth before MP-BGP | GR for IPv4-only is simpler, extends naturally when MP-BGP lands in v2.1 | — Pending |
+| Split v2 into three milestones | v2.0 GR+auth, v2.1 MP-BGP, v2.2 CLI+BFD — keeps milestones shippable | — Pending |
+
+## Current Milestone: v2.0 Graceful Restart & Session Hardening
+
+**Goal:** Production-viable session resilience — Graceful Restart (helper + restarting speaker) and TCP-based peer authentication.
+
+**Target features:**
+- Graceful Restart with full EoR, helper and restarting roles (RFC 4724)
+- TCP-MD5 (RFC 2385) / TCP-AO (RFC 5925) peer authentication
 
 ## Current State
 
@@ -106,4 +122,4 @@ v1.1 BGP Production Readiness shipped. The router is a fully RFC-compliant BGP s
 - Multi-vendor interop (FRR + BIRD)
 
 ---
-*Last updated: 2026-03-20 after v1.1 milestone completion*
+*Last updated: 2026-03-20 after v2.0 milestone started*
