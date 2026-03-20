@@ -30,11 +30,11 @@ Requirements for BGP production readiness. Each maps to roadmap phases.
 
 ### Route Refresh & Timing
 
-- [ ] **RFRSH-01**: Router handles incoming ROUTE-REFRESH (RFC 2918) by re-sending full Adj-RIB-Out
-- [ ] **RFRSH-02**: Router sends End-of-RIB marker after route refresh re-advertisement
-- [ ] **RFRSH-03**: Router gates ROUTE-REFRESH sends on per-peer capability negotiation
-- [ ] **RFRSH-04**: User can trigger soft-reconfig-in via gRPC (sends ROUTE-REFRESH to peer)
-- [ ] **RFRSH-05**: Router supports Enhanced Route Refresh BoRR/EoRR markers (RFC 7313)
+- [x] **RFRSH-01**: Router handles incoming ROUTE-REFRESH (RFC 2918) by re-sending full Adj-RIB-Out
+- [x] **RFRSH-02**: Router sends End-of-RIB marker after route refresh re-advertisement
+- [x] **RFRSH-03**: Router gates ROUTE-REFRESH sends on per-peer capability negotiation
+- [x] **RFRSH-04**: User can trigger soft-reconfig-in via gRPC (sends ROUTE-REFRESH to peer)
+- [x] **RFRSH-05**: Router supports Enhanced Route Refresh BoRR/EoRR markers (RFC 7313)
 - [ ] **RFRSH-06**: Router enforces configurable MRAI per peer (default 30s eBGP, 5s iBGP)
 - [ ] **RFRSH-07**: Router batches pending UPDATE changes and flushes when MRAI timer expires
 
@@ -102,11 +102,11 @@ Deferred to future release. Tracked but not in current roadmap.
 | SESS-05 | Phase 11 | Complete |
 | SESS-06 | Phase 11 | Complete |
 | SESS-07 | Phase 11 | Complete |
-| RFRSH-01 | Phase 12 | Pending |
-| RFRSH-02 | Phase 12 | Pending |
-| RFRSH-03 | Phase 12 | Pending |
-| RFRSH-04 | Phase 12 | Pending |
-| RFRSH-05 | Phase 12 | Pending |
+| RFRSH-01 | Phase 12 | Complete |
+| RFRSH-02 | Phase 12 | Complete |
+| RFRSH-03 | Phase 12 | Complete |
+| RFRSH-04 | Phase 12 | Complete |
+| RFRSH-05 | Phase 12 | Complete |
 | RFRSH-06 | Phase 12 | Pending |
 | RFRSH-07 | Phase 12 | Pending |
 | POL-01 | Phase 12 | Pending |

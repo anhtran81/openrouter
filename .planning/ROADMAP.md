@@ -178,7 +178,7 @@ Plans:
   3. UPDATE advertisements to a peer respect the configured MRAI — rapid route changes are batched and flushed when the MRAI timer expires, not sent immediately for every change
   4. A route map can match on and set Extended Community and Large Community values, and the resulting policy is applied correctly to routes passing through the RIB pipeline
   5. BIRD peer added to Containerlab topology sessions as Established, and integration tests confirm attribute pass-through and route refresh behavior with both FRR and BIRD peers
-**Plans:** 4 plans
+**Plans:** 2/4 plans executed
 
 Plans:
 - [ ] 12-01-PLAN.md — Route Refresh message type + receive handler + gRPC SoftReconfigIn
@@ -218,7 +218,7 @@ Plans:
 | 9. Integration Lab Validation | v1.0 | 2/2 | Complete | 2026-03-19 |
 | 10. Attribute Completeness | v1.1 | 3/3 | Complete | 2026-03-20 |
 | 11. Capability Tracking and Session State | v1.1 | 2/2 | Complete | 2026-03-20 |
-| 12. Route Refresh, MRAI, Policy, and Interop Validation | v1.1 | 0/4 | Not started | - |
+| 12. Route Refresh, MRAI, Policy, and Interop Validation | 2/4 | In Progress|  | - |
 
 ---
 

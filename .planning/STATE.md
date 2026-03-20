@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v1.1
 milestone_name: BGP Production Readiness
 status: unknown
-stopped_at: "Completed 11-02-PLAN.md: Configurable connect-retry interval and always-compare-med"
-last_updated: "2026-03-20T02:59:27.438Z"
+stopped_at: "Completed 12-01-PLAN.md: Route Refresh lifecycle, BoRR/EoRR/End-of-RIB, gRPC SoftReconfigIn"
+last_updated: "2026-03-20T05:51:54.313Z"
 progress:
   total_phases: 3
   completed_phases: 2
-  total_plans: 5
-  completed_plans: 5
+  total_plans: 9
+  completed_plans: 7
 ---
 
 # Project State: OpenRouter
@@ -19,12 +19,12 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-20)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Phase 11 — capability-tracking-and-session-state
+**Current focus:** Phase 12 — route-refresh-mrai-policy-and-interop-validation
 
 ## Current Position
 
-Phase: 11 (capability-tracking-and-session-state) — EXECUTING
-Plan: 1 of 2
+Phase: 12 (route-refresh-mrai-policy-and-interop-validation) — EXECUTING
+Plan: 1 of 4
 
 ## Performance Metrics
 
@@ -44,6 +44,7 @@ Plan: 1 of 2
 | Phase 10 P03 | 8 | 2 tasks | 11 files |
 | Phase 11 P01 | 20min | 2 tasks | 14 files |
 | Phase 11 P02 | 7min | 2 tasks | 7 files |
+| Phase 12 P01 | 30min | 2 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -62,6 +63,9 @@ Plan: 1 of 2
 - [Phase 11]: PeerRuntimeState struct replaces bare String in router coordinator for hold time tracking alongside session state
 - [Phase 11]: connect_retry_interval threaded as Duration to execute_actions — computed once at peer_session_task top, avoids repeated conversion
 - [Phase 11]: always_compare_med stored as bool on RouterConfig — single router-level toggle matching RFC 4271 section 9.1.2.2 step d semantics; management/server.rs uses hardcoded defaults (30s, false) as these fields are TOML-only for v1
+- [Phase 12]: RouteRefreshMessage encode order: AFI (2 bytes big-endian), subtype (1 byte), SAFI (1 byte) — matches RFC 2918 wire format
+- [Phase 12]: End-of-RIB sent as empty ParsedUpdate via encode_update — consistent with RFC 4724 section 2
+- [Phase 12]: SoftReconfigIn gRPC parses peer_address and appends :179 if no port — user-friendly API convention
 
 ### Pending Todos
 
@@ -74,6 +78,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-20T02:59:27.430Z
-Stopped at: Completed 11-02-PLAN.md: Configurable connect-retry interval and always-compare-med
+Last session: 2026-03-20T05:51:54.307Z
+Stopped at: Completed 12-01-PLAN.md: Route Refresh lifecycle, BoRR/EoRR/End-of-RIB, gRPC SoftReconfigIn
 Resume file: None
