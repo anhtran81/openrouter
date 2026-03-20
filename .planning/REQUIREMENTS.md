@@ -87,41 +87,41 @@ Deferred to future release. Tracked but not in current roadmap.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| ATTR-01 | — | Pending |
-| ATTR-02 | — | Pending |
-| ATTR-03 | — | Pending |
-| ATTR-04 | — | Pending |
-| ATTR-05 | — | Pending |
-| ATTR-06 | — | Pending |
-| ATTR-07 | — | Pending |
-| ATTR-08 | — | Pending |
-| SESS-01 | — | Pending |
-| SESS-02 | — | Pending |
-| SESS-03 | — | Pending |
-| SESS-04 | — | Pending |
-| SESS-05 | — | Pending |
-| SESS-06 | — | Pending |
-| SESS-07 | — | Pending |
-| RFRSH-01 | — | Pending |
-| RFRSH-02 | — | Pending |
-| RFRSH-03 | — | Pending |
-| RFRSH-04 | — | Pending |
-| RFRSH-05 | — | Pending |
-| RFRSH-06 | — | Pending |
-| RFRSH-07 | — | Pending |
-| POL-01 | — | Pending |
-| POL-02 | — | Pending |
-| POL-03 | — | Pending |
-| POL-04 | — | Pending |
-| INTOP-01 | — | Pending |
-| INTOP-02 | — | Pending |
-| INTOP-03 | — | Pending |
+| ATTR-01 | Phase 10 | Pending |
+| ATTR-02 | Phase 10 | Pending |
+| ATTR-03 | Phase 10 | Pending |
+| ATTR-04 | Phase 10 | Pending |
+| ATTR-05 | Phase 10 | Pending |
+| ATTR-06 | Phase 10 | Pending |
+| ATTR-07 | Phase 10 | Pending |
+| ATTR-08 | Phase 10 | Pending |
+| SESS-01 | Phase 10 | Pending |
+| SESS-02 | Phase 10 | Pending |
+| SESS-03 | Phase 10 | Pending |
+| SESS-04 | Phase 11 | Pending |
+| SESS-05 | Phase 11 | Pending |
+| SESS-06 | Phase 11 | Pending |
+| SESS-07 | Phase 11 | Pending |
+| RFRSH-01 | Phase 12 | Pending |
+| RFRSH-02 | Phase 12 | Pending |
+| RFRSH-03 | Phase 12 | Pending |
+| RFRSH-04 | Phase 12 | Pending |
+| RFRSH-05 | Phase 12 | Pending |
+| RFRSH-06 | Phase 12 | Pending |
+| RFRSH-07 | Phase 12 | Pending |
+| POL-01 | Phase 12 | Pending |
+| POL-02 | Phase 12 | Pending |
+| POL-03 | Phase 12 | Pending |
+| POL-04 | Phase 12 | Pending |
+| INTOP-01 | Phase 12 | Pending |
+| INTOP-02 | Phase 12 | Pending |
+| INTOP-03 | Phase 12 | Pending |
 
 **Coverage:**
 - v1.1 requirements: 29 total
-- Mapped to phases: 0
-- Unmapped: 29 ⚠️
+- Mapped to phases: 29
+- Unmapped: 0 ✓
 
 ---
 *Requirements defined: 2026-03-20*
-*Last updated: 2026-03-20 after initial definition*
+*Last updated: 2026-03-20 — traceability mapped (phases 10–12)*
