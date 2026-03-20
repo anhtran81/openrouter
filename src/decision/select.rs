@@ -110,6 +110,7 @@ mod tests {
             bgp_id,
             remote_as: 65001,
             peer_is_4byte: true,
+            peer_supports_route_refresh: true,
         }
     }
 

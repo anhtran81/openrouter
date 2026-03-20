@@ -2,8 +2,10 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
+use crate::bgp::capabilities::Capability;
 use crate::config::types::{RouterConfig, PeerConfig};
 use crate::rib::manager::RibCommand;
+use crate::rib::types::PeerInfo;
 use crate::session::{PeerCommand, PeerEvent, peer_session_task};
 
 // ============================================================================
@@ -316,9 +318,21 @@ impl PeerManager {
                 }
                 // Send real cmd_tx to RibManager so outbound UPDATEs reach the actual session task
                 if let Some(ref rib_tx) = self.rib_tx {
+                    let peer_is_4byte = peer_open.capabilities.iter()
+                        .any(|c| matches!(c, Capability::FourOctetAsn(_)));
+                    let peer_supports_route_refresh = peer_open.capabilities.iter()
+                        .any(|c| matches!(c, Capability::RouteRefresh));
+                    let info = PeerInfo {
+                        peer_addr,
+                        bgp_id: peer_open.bgp_id,
+                        remote_as: peer_open.my_as as u32,
+                        peer_is_4byte,
+                        peer_supports_route_refresh,
+                    };
                     let _ = rib_tx.try_send(RibCommand::PeerUp {
                         peer: peer_addr,
                         sender: cmd_tx.clone(),
+                        peer_info: info,
                     });
                 }
                 // Forward event to Router coordinator for observation

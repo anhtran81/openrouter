@@ -24,6 +24,7 @@ pub enum RibCommand {
     PeerUp {
         peer: SocketAddr,
         sender: mpsc::Sender<crate::session::PeerCommand>,
+        peer_info: PeerInfo,
     },
     /// Apply a new RouterConfig without tearing down BGP sessions.
     /// Replays all Adj-RIB-In routes through the new policy to rebuild Loc-RIB.
@@ -42,6 +43,10 @@ pub struct RibManager {
     adj_rib_out: AdjRibOut,
     rx: mpsc::Receiver<RibCommand>,
     peer_senders: HashMap<SocketAddr, mpsc::Sender<crate::session::PeerCommand>>,
+    /// Per-peer capability info for outbound encoding (peer_is_4byte lookup).
+    /// Populated on PeerUp, removed on PeerDown.
+    /// NOTE: used strictly for outbound encoding, NOT for Route Refresh gating.
+    peer_capabilities: HashMap<SocketAddr, PeerInfo>,
     config: RouterConfig,
     policy_db: PolicyDb,
     fib_tx: Option<mpsc::Sender<FibCommand>>,
@@ -56,6 +61,7 @@ impl RibManager {
             adj_rib_out: AdjRibOut::new(),
             rx,
             peer_senders: HashMap::new(),
+            peer_capabilities: HashMap::new(),
             config,
             policy_db,
             fib_tx: None,
@@ -127,8 +133,9 @@ impl RibManager {
                 RibCommand::PeerDown { peer } => {
                     self.handle_peer_down(peer);
                 }
-                RibCommand::PeerUp { peer, sender } => {
+                RibCommand::PeerUp { peer, sender, peer_info } => {
                     self.peer_senders.insert(peer, sender);
+                    self.peer_capabilities.insert(peer, peer_info);
                     // Immediately send current Loc-RIB content to the newly connected peer
                     self.populate_adj_rib_out();
                     self.send_outbound_updates();
@@ -193,9 +200,11 @@ impl RibManager {
                 if let Some(out_route) = policy::apply_outbound(best_route, &peer_policy, &self.policy_db) {
                     let out_route = if peer_policy.is_ebgp {
                         let local_address = self.local_address_for_peer(peer_addr);
-                        // Phase 10: hardcode peer_is_4byte=true (all lab peers are 4-byte-capable)
-                        // Phase 11 will thread PeerInfo to RibManager for per-peer capability tracking.
-                        apply_ebgp_outbound_attrs(out_route, self.config.local_as, local_address, true)
+                        let outbound_peer_is_4byte = self.peer_capabilities
+                            .get(&peer_addr)
+                            .map(|info| info.peer_is_4byte)
+                            .unwrap_or(true); // fallback to true if unknown
+                        apply_ebgp_outbound_attrs(out_route, self.config.local_as, local_address, outbound_peer_is_4byte)
                     } else {
                         // RR: add ORIGINATOR_ID and prepend CLUSTER_ID before next-hop-self
                         let own_cluster_id = self.effective_cluster_id();
@@ -326,6 +335,7 @@ impl RibManager {
         self.adj_rib_in.remove_peer(peer);
         self.adj_rib_out.remove_peer(peer);
         self.peer_senders.remove(&peer);
+        self.peer_capabilities.remove(&peer);
         for prefix in affected {
             let candidates: Vec<Route> = self.adj_rib_in
                 .routes_for_prefix(&prefix)
@@ -599,6 +609,7 @@ mod tests {
             bgp_id: ip,
             remote_as: 65001,
             peer_is_4byte: true,
+            peer_supports_route_refresh: true,
         }
     }
 
@@ -1635,7 +1646,7 @@ mod tests {
 
         // Now register a new eBGP peer (peer_b) via RibCommand::PeerUp
         let (peer_b_tx, mut peer_b_rx) = mpsc::channel::<crate::session::PeerCommand>(16);
-        rib_tx.send(RibCommand::PeerUp { peer: peer_b(), sender: peer_b_tx }).await.unwrap();
+        rib_tx.send(RibCommand::PeerUp { peer: peer_b(), sender: peer_b_tx, peer_info: make_peer_info(peer_b()) }).await.unwrap();
 
         // Drive the RibManager run() for one iteration
         // We use a task here since run() owns the channel
@@ -2458,6 +2469,7 @@ mod soft_reconfig_tests {
                 bgp_id: "10.0.0.2".parse().unwrap(),
                 remote_as: 65001,
                 peer_is_4byte: true,
+                peer_supports_route_refresh: true,
             },
             received_at: Instant::now(),
         }
