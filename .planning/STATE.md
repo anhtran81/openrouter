@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.0
 milestone_name: Graceful Restart & Session Hardening
 status: unknown
-stopped_at: Completed 14-01-PLAN.md (GR + ERR capability foundation)
-last_updated: "2026-03-21T02:42:17.926Z"
+stopped_at: Completed 14-02-PLAN.md (GR helper state machine and EoR detection)
+last_updated: "2026-03-21T02:53:05.365Z"
 progress:
   total_phases: 4
   completed_phases: 1
   total_plans: 5
-  completed_plans: 3
+  completed_plans: 4
 ---
 
 # Project State: OpenRouter
@@ -43,6 +43,7 @@ Plan: 2 of 3
 *Updated after each plan completion*
 | Phase 13-tcp-md5-authentication P02 | 7 | 2 tasks | 10 files |
 | Phase 14-gr-capability-helper-role-and-enhanced-route-refresh P01 | 25min | 2 tasks | 14 files |
+| Phase 14-gr-capability-helper-role-and-enhanced-route-refresh P02 | 35min | 2 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -58,6 +59,9 @@ Plan: 2 of 3
 - [Phase 13-tcp-md5-authentication]: Separate auth topology avoids contaminating 306-test baseline — topology-auth.clab.yml is independent from topology.clab.yml
 - [Phase 14-gr-capability-helper-role-and-enhanced-route-refresh]: restart_time=120s hardcoded in build_open for Plan 14-01 helper role; Plan 15 reads from config for restarting speaker
 - [Phase 14-gr-capability-helper-role-and-enhanced-route-refresh]: Code 64 before code 70 ordering enforced in build_open to mitigate FRR bug #16126
+- [Phase 14-gr-capability-helper-role-and-enhanced-route-refresh]: Stalepath deadline stored as std::time::Instant (not tokio::time::Sleep) to allow sync unit test construction without Tokio runtime
+- [Phase 14-gr-capability-helper-role-and-enhanced-route-refresh]: GrState::StaleRetention holds only peer_afis; timer deadline lives in separate stalepath_timers HashMap to avoid state drift
+- [Phase 14-gr-capability-helper-role-and-enhanced-route-refresh]: EoR does not emit PeerEvent::UpdateReceived — EoR is a GR-internal marker, not a route update for observers
 
 ### Pending Todos
 
@@ -70,6 +74,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-21T02:42:17.920Z
-Stopped at: Completed 14-01-PLAN.md (GR + ERR capability foundation)
+Last session: 2026-03-21T02:53:05.360Z
+Stopped at: Completed 14-02-PLAN.md (GR helper state machine and EoR detection)
 Resume file: None

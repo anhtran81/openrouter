@@ -10,12 +10,12 @@ Requirements for Graceful Restart & Session Hardening milestone.
 ### Graceful Restart — Helper Role
 
 - [x] **GR-01**: Router advertises Graceful Restart capability (code 64) with restart time and AFI/SAFI flags in OPEN message
-- [ ] **GR-02**: Router detects End-of-RIB marker from peer (empty UPDATE for IPv4 unicast)
-- [ ] **GR-03**: When a GR-capable peer's TCP session drops, router retains peer's routes as stale instead of withdrawing them
-- [ ] **GR-04**: Router starts stalepath timer (configurable, default 360s) on peer session drop for GR-capable peers
-- [ ] **GR-05**: Router flushes stale routes and sends withdrawals if stalepath timer expires before peer reconnects
-- [ ] **GR-06**: When restarting peer reconnects and sends EoR, router clears stale marking and resumes normal operation
-- [ ] **GR-07**: Router validates GR capability in reconnecting peer's OPEN matches previous session's AFI/SAFI
+- [x] **GR-02**: Router detects End-of-RIB marker from peer (empty UPDATE for IPv4 unicast)
+- [x] **GR-03**: When a GR-capable peer's TCP session drops, router retains peer's routes as stale instead of withdrawing them
+- [x] **GR-04**: Router starts stalepath timer (configurable, default 360s) on peer session drop for GR-capable peers
+- [x] **GR-05**: Router flushes stale routes and sends withdrawals if stalepath timer expires before peer reconnects
+- [x] **GR-06**: When restarting peer reconnects and sends EoR, router clears stale marking and resumes normal operation
+- [x] **GR-07**: Router validates GR capability in reconnecting peer's OPEN matches previous session's AFI/SAFI
 
 ### Graceful Restart — Restarting Speaker
 
@@ -32,7 +32,7 @@ Requirements for Graceful Restart & Session Hardening milestone.
 ### Enhanced Route Refresh (unlocked by GR)
 
 - [x] **GR-14**: Router advertises Enhanced Route Refresh capability (code 70) alongside GR capability
-- [ ] **GR-15**: Router correctly processes BoRR/EoRR cycle from peers advertising capability code 70
+- [x] **GR-15**: Router correctly processes BoRR/EoRR cycle from peers advertising capability code 70
 
 ### TCP Authentication
 
@@ -78,12 +78,12 @@ Which phases cover which requirements. Updated during roadmap creation.
 | Requirement | Phase | Status |
 |-------------|-------|--------|
 | GR-01 | Phase 14 | Complete |
-| GR-02 | Phase 14 | Pending |
-| GR-03 | Phase 14 | Pending |
-| GR-04 | Phase 14 | Pending |
-| GR-05 | Phase 14 | Pending |
-| GR-06 | Phase 14 | Pending |
-| GR-07 | Phase 14 | Pending |
+| GR-02 | Phase 14 | Complete |
+| GR-03 | Phase 14 | Complete |
+| GR-04 | Phase 14 | Complete |
+| GR-05 | Phase 14 | Complete |
+| GR-06 | Phase 14 | Complete |
+| GR-07 | Phase 14 | Complete |
 | GR-08 | Phase 15 | Pending |
 | GR-09 | Phase 15 | Pending |
 | GR-10 | Phase 15 | Pending |
@@ -91,7 +91,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | GR-12 | Phase 15 | Pending |
 | GR-13 | Phase 15 | Pending |
 | GR-14 | Phase 14 | Complete |
-| GR-15 | Phase 14 | Pending |
+| GR-15 | Phase 14 | Complete |
 | AUTH-01 | Phase 13 | Complete |
 | AUTH-02 | Phase 13 | Complete |
 | AUTH-03 | Phase 13 | Complete |
