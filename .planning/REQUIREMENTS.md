@@ -36,9 +36,9 @@ Requirements for Graceful Restart & Session Hardening milestone.
 
 ### TCP Authentication
 
-- [ ] **AUTH-01**: Per-peer TCP-MD5 password configurable in TOML config
-- [ ] **AUTH-02**: Outgoing BGP sessions apply TCP-MD5 signature option before connect()
-- [ ] **AUTH-03**: Incoming BGP sessions validate TCP-MD5 on listener socket before accept()
+- [x] **AUTH-01**: Per-peer TCP-MD5 password configurable in TOML config
+- [x] **AUTH-02**: Outgoing BGP sessions apply TCP-MD5 signature option before connect()
+- [x] **AUTH-03**: Incoming BGP sessions validate TCP-MD5 on listener socket before accept()
 - [ ] **AUTH-04**: TCP-MD5 authentication verified with FRR and BIRD peers in Containerlab
 
 ### Observability
@@ -92,9 +92,9 @@ Which phases cover which requirements. Updated during roadmap creation.
 | GR-13 | Phase 15 | Pending |
 | GR-14 | Phase 14 | Pending |
 | GR-15 | Phase 14 | Pending |
-| AUTH-01 | Phase 13 | Pending |
-| AUTH-02 | Phase 13 | Pending |
-| AUTH-03 | Phase 13 | Pending |
+| AUTH-01 | Phase 13 | Complete |
+| AUTH-02 | Phase 13 | Complete |
+| AUTH-03 | Phase 13 | Complete |
 | AUTH-04 | Phase 13 | Pending |
 | OBS-01 | Phase 16 | Pending |
 | OBS-02 | Phase 16 | Pending |

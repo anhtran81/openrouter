@@ -60,7 +60,7 @@ Full details: `.planning/milestones/v1.1-ROADMAP.md`
   2. The listener socket applies TCP-MD5 validation before accepting connections, rejecting unauthenticated TCP handshakes from configured peers
   3. An FRR peer configured with `neighbor X password Y` establishes and holds a BGP session with OpenRouter without authentication errors in either side's logs
   4. A BIRD peer configured with `password "Y"` establishes and holds a BGP session with OpenRouter without authentication errors
-**Plans:** 2 plans
+**Plans:** 1/2 plans executed
 Plans:
 - [ ] 13-01-PLAN.md — Core TCP-MD5 implementation (config, tcp_md5 module, peer_manager integration)
 - [ ] 13-02-PLAN.md — Containerlab interop validation (FRR auth, BIRD auth, mixed-auth topology)
@@ -115,7 +115,7 @@ Plans:
 | 10. Attribute Completeness | v1.1 | 3/3 | Complete | 2026-03-20 |
 | 11. Capability Tracking and Session State | v1.1 | 2/2 | Complete | 2026-03-20 |
 | 12. Route Refresh, MRAI, Policy, and Interop Validation | v1.1 | 4/4 | Complete | 2026-03-20 |
-| 13. TCP-MD5 Authentication | v2.0 | 0/2 | Not started | - |
+| 13. TCP-MD5 Authentication | 1/2 | In Progress|  | - |
 | 14. GR Capability, Helper Role, and Enhanced Route Refresh | v2.0 | 0/TBD | Not started | - |
 | 15. GR Restarting Speaker and NOTIFICATION GR | v2.0 | 0/TBD | Not started | - |
 | 16. GR and Auth Observability | v2.0 | 0/TBD | Not started | - |
