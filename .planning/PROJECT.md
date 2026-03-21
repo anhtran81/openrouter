@@ -50,11 +50,11 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 
 <!-- v2.0 scope -->
 
-- [ ] Graceful Restart helper role — maintain stale routes during peer restart (RFC 4724)
+- ✓ Graceful Restart helper role — maintain stale routes during peer restart (RFC 4724) — v2.0
 - [ ] Graceful Restart restarting speaker role — defer route selection during own restart (RFC 4724)
-- [ ] End-of-RIB marker generation and detection per AFI/SAFI (RFC 4724)
-- [ ] GR capability advertisement and negotiation in OPEN message
-- [ ] Stale route retention with configurable restart timer
+- ✓ End-of-RIB marker detection per AFI/SAFI (RFC 4724) — v2.0
+- ✓ GR capability advertisement and negotiation in OPEN message — v2.0
+- ✓ Stale route retention with configurable stalepath timer — v2.0
 - ✓ TCP-MD5 signature option for BGP session authentication (RFC 2385) — v2.0
 - [ ] TCP-AO authentication for BGP sessions (RFC 5925)
 
@@ -113,7 +113,7 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 
 ## Current State
 
-v2.0 Phase 13 complete — TCP-MD5 authentication shipped. The router is a fully RFC-compliant BGP speaker with:
+v2.0 Phase 14 complete — GR helper role shipped. The router is a fully RFC-compliant BGP speaker with:
 - Complete attribute pipeline (unknown forwarding, Extended/Large Communities, AS4 interop)
 - Per-session capability tracking and negotiated state
 - Route Refresh with Enhanced markers
@@ -121,6 +121,8 @@ v2.0 Phase 13 complete — TCP-MD5 authentication shipped. The router is a fully
 - Community-based policy matching
 - Multi-vendor interop (FRR + BIRD)
 - TCP-MD5 session authentication (RFC 2385) with FRR + BIRD interop validated
+- Graceful Restart helper role (RFC 4724) — stale route retention, stalepath timer, EoR detection
+- GR capability (code 64) and Enhanced Route Refresh (code 70) advertised atomically
 
 ---
-*Last updated: 2026-03-21 after Phase 13 TCP-MD5 Authentication complete*
+*Last updated: 2026-03-21 after Phase 14 GR Helper Role complete*
