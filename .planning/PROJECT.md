@@ -55,7 +55,7 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 - [ ] End-of-RIB marker generation and detection per AFI/SAFI (RFC 4724)
 - [ ] GR capability advertisement and negotiation in OPEN message
 - [ ] Stale route retention with configurable restart timer
-- [ ] TCP-MD5 signature option for BGP session authentication (RFC 2385)
+- ✓ TCP-MD5 signature option for BGP session authentication (RFC 2385) — v2.0
 - [ ] TCP-AO authentication for BGP sessions (RFC 5925)
 
 ### Out of Scope
@@ -113,13 +113,14 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 
 ## Current State
 
-v1.1 BGP Production Readiness shipped. The router is a fully RFC-compliant BGP speaker with:
+v2.0 Phase 13 complete — TCP-MD5 authentication shipped. The router is a fully RFC-compliant BGP speaker with:
 - Complete attribute pipeline (unknown forwarding, Extended/Large Communities, AS4 interop)
 - Per-session capability tracking and negotiated state
 - Route Refresh with Enhanced markers
 - MRAI timer enforcement
 - Community-based policy matching
 - Multi-vendor interop (FRR + BIRD)
+- TCP-MD5 session authentication (RFC 2385) with FRR + BIRD interop validated
 
 ---
-*Last updated: 2026-03-20 after v2.0 milestone started*
+*Last updated: 2026-03-21 after Phase 13 TCP-MD5 Authentication complete*
