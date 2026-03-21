@@ -2,6 +2,7 @@ pub mod bgp;
 pub mod fib;
 pub mod config;
 pub mod decision;
+pub mod gr_state;
 pub mod management;
 pub mod policy;
 pub mod rib;

@@ -87,6 +87,8 @@ pub struct Fsm {
     peer_bgp_id: Option<Ipv4Addr>,
     peer_addr: SocketAddr,
     peer_open: Option<crate::bgp::messages::OpenMessage>,
+    /// True if this startup is a graceful restart (R bit set in GR capability OPEN).
+    is_restarting: bool,
 }
 
 impl Fsm {
@@ -95,6 +97,7 @@ impl Fsm {
         local_bgp_id: Ipv4Addr,
         configured_hold_time: Duration,
         peer_addr: SocketAddr,
+        is_restarting: bool,
     ) -> Self {
         Self {
             state: State::Idle,
@@ -105,6 +108,7 @@ impl Fsm {
             peer_bgp_id: None,
             peer_addr,
             peer_open: None,
+            is_restarting,
         }
     }
 
@@ -478,11 +482,11 @@ impl Fsm {
                 Capability::MultiprotocolExtensions { afi: 1, safi: 1 }, // IPv4 Unicast
                 Capability::FourOctetAsn(self.local_as),
                 Capability::RouteRefresh,
-                // RFC 4724: GR helper role (restart_state=false, restart_time=120s default)
+                // RFC 4724: GR capability. R bit set if this is a graceful restart.
                 // Code 64 MUST appear before code 70 to work around FRR bug #16126
                 Capability::GracefulRestart {
                     restart_time: 120,
-                    restart_state: false,
+                    restart_state: self.is_restarting,
                     afis: vec![(1, 1, false)], // IPv4 unicast, forwarding not preserved
                 },
                 // RFC 7313: Enhanced Route Refresh
@@ -538,6 +542,7 @@ mod tests {
             Ipv4Addr::new(10, 0, 0, 2),
             Duration::from_secs(90),
             "10.0.0.1:179".parse().unwrap(),
+            false,
         )
     }
 
@@ -547,6 +552,7 @@ mod tests {
             Ipv4Addr::new(10, 0, 0, 2),
             Duration::from_secs(hold_secs),
             "10.0.0.1:179".parse().unwrap(),
+            false,
         )
     }
 
@@ -894,6 +900,50 @@ mod tests {
         // negotiated=300s → max(480, 600) = 600s
         let duration = Fsm::compute_send_hold_timer(Duration::from_secs(300));
         assert_eq!(duration, Duration::from_secs(600));
+    }
+
+    // ── GR restarting speaker: R bit tests ───────────────────────────────────
+
+    #[test]
+    fn gr_restarting_r_bit_set_when_is_restarting_true() {
+        use crate::bgp::capabilities::Capability;
+        let fsm = Fsm::new(
+            65000,
+            Ipv4Addr::new(10, 0, 0, 2),
+            Duration::from_secs(90),
+            "10.0.0.1:179".parse().unwrap(),
+            true, // is_restarting
+        );
+        let open = fsm.build_open();
+        let gr = open.capabilities.iter().find_map(|c| {
+            if let Capability::GracefulRestart { restart_state, .. } = c {
+                Some(*restart_state)
+            } else {
+                None
+            }
+        });
+        assert_eq!(gr, Some(true), "R bit must be set when is_restarting=true");
+    }
+
+    #[test]
+    fn gr_normal_startup_no_r_bit() {
+        use crate::bgp::capabilities::Capability;
+        let fsm = Fsm::new(
+            65000,
+            Ipv4Addr::new(10, 0, 0, 2),
+            Duration::from_secs(90),
+            "10.0.0.1:179".parse().unwrap(),
+            false, // is_restarting
+        );
+        let open = fsm.build_open();
+        let gr = open.capabilities.iter().find_map(|c| {
+            if let Capability::GracefulRestart { restart_state, .. } = c {
+                Some(*restart_state)
+            } else {
+                None
+            }
+        });
+        assert_eq!(gr, Some(false), "R bit must NOT be set when is_restarting=false");
     }
 
     // ── GR + Enhanced Route Refresh in build_open ─────────────────────────

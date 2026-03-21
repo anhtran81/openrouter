@@ -1157,6 +1157,8 @@ mod tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         }
     }
 
@@ -1188,6 +1190,8 @@ mod tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         }
     }
 
@@ -1229,6 +1233,8 @@ mod tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         }
     }
 
@@ -1270,6 +1276,8 @@ mod tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         }
     }
 
@@ -1488,6 +1496,8 @@ mod tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         }
     }
 
@@ -1561,6 +1571,8 @@ mod tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -1632,6 +1644,8 @@ mod tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -1742,6 +1756,8 @@ mod tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -1803,6 +1819,8 @@ mod tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         }
     }
 
@@ -1891,6 +1909,8 @@ mod tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         };
         let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
         let (rib_tx, rib_rx) = mpsc::channel(16);
@@ -1947,6 +1967,8 @@ mod tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         };
         let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
         let (rib_tx, rib_rx) = mpsc::channel(16);
@@ -2464,6 +2486,8 @@ mod tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -2550,6 +2574,8 @@ mod tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -2632,6 +2658,8 @@ mod tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -2708,6 +2736,8 @@ mod tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         }
     }
 
@@ -3065,6 +3095,8 @@ mod soft_reconfig_tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         }
     }
 
@@ -3101,6 +3133,8 @@ mod soft_reconfig_tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         }
     }
 
@@ -3212,6 +3246,8 @@ mod route_refresh_tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         }
     }
 
@@ -3428,6 +3464,8 @@ mod mrai_tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         }
     }
 
@@ -3459,6 +3497,8 @@ mod mrai_tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         }
     }
 
@@ -3541,6 +3581,8 @@ mod mrai_tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         };
 
         let (tx, rx) = mpsc::channel(16);
@@ -3622,6 +3664,8 @@ mod mrai_tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         };
 
         let (tx, rx) = mpsc::channel(16);
@@ -3704,6 +3748,8 @@ mod mrai_tests {
             management_addr: None,
             always_compare_med: false,
         restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         };
 
         let (tx, rx) = mpsc::channel(16);
@@ -3807,6 +3853,8 @@ mod gr_tests {
             management_addr: None,
             always_compare_med: false,
             restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         }
     }
 

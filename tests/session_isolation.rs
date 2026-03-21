@@ -11,8 +11,8 @@ async fn test_peer_isolation_hold_timer() {
     let peer_b_addr: SocketAddr = "10.0.0.2:179".parse().unwrap();
     let local_bgp_id: std::net::Ipv4Addr = "10.0.0.3".parse().unwrap();
 
-    let mut fsm_a = Fsm::new(65000, local_bgp_id, Duration::from_secs(90), peer_a_addr);
-    let mut fsm_b = Fsm::new(65000, local_bgp_id, Duration::from_secs(90), peer_b_addr);
+    let mut fsm_a = Fsm::new(65000, local_bgp_id, Duration::from_secs(90), peer_a_addr, false);
+    let mut fsm_b = Fsm::new(65000, local_bgp_id, Duration::from_secs(90), peer_b_addr, false);
 
     // Advance both FSMs to OpenSent
     fsm_a.handle(Event::ManualStart);

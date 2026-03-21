@@ -160,6 +160,8 @@ pub fn router_config_from_proto(proto: openrouter_v1::RouterConfigProto) -> Resu
         management_addr: None,
         always_compare_med: false, // not in proto — TOML-only config, use default
         restart_time: None,        // not in proto — TOML-only config
+        selection_deferral_time: None, // not in proto — TOML-only config
+        is_restarting: false,      // not in proto — set programmatically at startup
     })
 }
 

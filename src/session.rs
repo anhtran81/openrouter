@@ -284,6 +284,7 @@ pub async fn peer_session_task(
         router_config.router_id,
         Duration::from_secs(router_config.hold_time),
         peer_socket,
+        router_config.is_restarting,
     );
 
     let connect_retry_interval = Duration::from_secs(config.connect_retry_interval);

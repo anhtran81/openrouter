@@ -31,6 +31,14 @@ pub struct RouterConfig {
     /// RFC 4724: restart_time advertised in GR capability OPEN. None = use default (120s).
     #[serde(default)]
     pub restart_time: Option<u16>,
+    /// RFC 4724 §4.1: selection_deferral_time for the restarting speaker.
+    /// None = use default (360 seconds). Configurable via TOML.
+    #[serde(default)]
+    pub selection_deferral_time: Option<u64>,
+    /// Set programmatically at startup: true if this is a graceful restart (state file found).
+    /// Not read from TOML.
+    #[serde(skip)]
+    pub is_restarting: bool,
 }
 
 fn default_hold_time() -> u64 {
@@ -500,6 +508,22 @@ password = "secret"
         let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001";
         let config: RouterConfig = toml::from_str(toml).unwrap();
         assert_eq!(config.peers[0].password, None);
+    }
+
+    // ── GR restarting speaker config tests ───────────────────────────────────
+
+    #[test]
+    fn test_selection_deferral_time_config() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\nselection_deferral_time=120";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert_eq!(c.selection_deferral_time, Some(120));
+    }
+
+    #[test]
+    fn test_selection_deferral_time_absent_defaults_to_none() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert_eq!(c.selection_deferral_time, None);
     }
 
     // ── GR config tests ──────────────────────────────────────────────────────

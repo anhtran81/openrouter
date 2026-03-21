@@ -234,6 +234,8 @@ mod tests {
             management_addr: None,
             always_compare_med: false,
             restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         };
         let db = PolicyDb::from_config(&config);
         assert!(db.prefix_lists.contains_key("MY-LIST"));
@@ -257,6 +259,8 @@ mod tests {
             management_addr: None,
             always_compare_med: false,
             restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
         };
         let db = PolicyDb::from_config(&config);
         assert!(db.route_maps.contains_key("MY-MAP"));
