@@ -478,6 +478,15 @@ impl Fsm {
                 Capability::MultiprotocolExtensions { afi: 1, safi: 1 }, // IPv4 Unicast
                 Capability::FourOctetAsn(self.local_as),
                 Capability::RouteRefresh,
+                // RFC 4724: GR helper role (restart_state=false, restart_time=120s default)
+                // Code 64 MUST appear before code 70 to work around FRR bug #16126
+                Capability::GracefulRestart {
+                    restart_time: 120,
+                    restart_state: false,
+                    afis: vec![(1, 1, false)], // IPv4 unicast, forwarding not preserved
+                },
+                // RFC 7313: Enhanced Route Refresh
+                Capability::EnhancedRouteRefresh,
             ],
         )
     }
@@ -885,5 +894,45 @@ mod tests {
         // negotiated=300s → max(480, 600) = 600s
         let duration = Fsm::compute_send_hold_timer(Duration::from_secs(300));
         assert_eq!(duration, Duration::from_secs(600));
+    }
+
+    // ── GR + Enhanced Route Refresh in build_open ─────────────────────────
+
+    #[test]
+    fn test_gr_and_err_in_open() {
+        use crate::bgp::capabilities::Capability;
+        let fsm = make_fsm();
+        let open = fsm.build_open();
+        // Verify GR capability is present
+        let has_gr = open.capabilities.iter().any(|c| matches!(c, Capability::GracefulRestart { .. }));
+        assert!(has_gr, "build_open must include GracefulRestart capability");
+        // Verify ERR capability is present
+        let has_err = open.capabilities.iter().any(|c| matches!(c, Capability::EnhancedRouteRefresh));
+        assert!(has_err, "build_open must include EnhancedRouteRefresh capability");
+        // Verify GR appears before ERR (FRR bug #16126 mitigation)
+        let gr_pos = open.capabilities.iter().position(|c| matches!(c, Capability::GracefulRestart { .. })).unwrap();
+        let err_pos = open.capabilities.iter().position(|c| matches!(c, Capability::EnhancedRouteRefresh)).unwrap();
+        assert!(gr_pos < err_pos, "GracefulRestart (code 64) must appear before EnhancedRouteRefresh (code 70)");
+    }
+
+    #[test]
+    fn test_peer_info_gr_fields() {
+        use crate::rib::types::PeerInfo;
+        use std::net::{Ipv4Addr, SocketAddr};
+        let info = PeerInfo {
+            peer_addr: "10.0.0.1:179".parse::<SocketAddr>().unwrap(),
+            bgp_id: Ipv4Addr::new(10, 0, 0, 1),
+            remote_as: 65001,
+            peer_is_4byte: true,
+            peer_supports_route_refresh: true,
+            peer_supports_gr: false,
+            peer_supports_enhanced_route_refresh: false,
+        };
+        assert!(!info.peer_supports_gr);
+        assert!(!info.peer_supports_enhanced_route_refresh);
+        // Confirm setting to true works
+        let info2 = PeerInfo { peer_supports_gr: true, peer_supports_enhanced_route_refresh: true, ..info };
+        assert!(info2.peer_supports_gr);
+        assert!(info2.peer_supports_enhanced_route_refresh);
     }
 }

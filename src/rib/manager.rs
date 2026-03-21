@@ -918,6 +918,8 @@ mod tests {
             remote_as: 65001,
             peer_is_4byte: true,
             peer_supports_route_refresh: true,
+            peer_supports_gr: false,
+            peer_supports_enhanced_route_refresh: false,
         }
     }
 
@@ -962,6 +964,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         }
     }
 
@@ -983,6 +986,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -991,6 +995,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         }
     }
 
@@ -1012,6 +1017,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1030,6 +1036,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         }
     }
 
@@ -1051,6 +1058,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1069,6 +1077,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         }
     }
 
@@ -1254,6 +1263,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with outbound permit-all
@@ -1266,6 +1276,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1284,6 +1295,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         }
     }
 
@@ -1324,6 +1336,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP (route source, permit-all in)
@@ -1336,6 +1349,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1354,6 +1368,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -1402,6 +1417,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP, no outbound policy
@@ -1414,6 +1430,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1422,6 +1439,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -1509,6 +1527,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -1521,6 +1540,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1529,6 +1549,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -1578,6 +1599,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1588,6 +1610,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         }
     }
 
@@ -1664,6 +1687,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1674,6 +1698,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         };
         let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
         let (rib_tx, rib_rx) = mpsc::channel(16);
@@ -1718,6 +1743,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1728,6 +1754,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         };
         let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
         let (rib_tx, rib_rx) = mpsc::channel(16);
@@ -2217,6 +2244,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -2229,6 +2257,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2237,6 +2266,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -2290,6 +2320,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with permit-all out
@@ -2302,6 +2333,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2320,6 +2352,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -2369,6 +2402,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP (outbound target)
@@ -2381,6 +2415,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2399,6 +2434,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -2452,6 +2488,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP non-client
@@ -2464,6 +2501,7 @@ mod tests {
                     connect_retry_interval: 30,
                     mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2472,6 +2510,7 @@ mod tests {
             cluster_id: Some("10.0.0.100".parse().unwrap()),
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         }
     }
 
@@ -2808,6 +2847,7 @@ mod soft_reconfig_tests {
                 connect_retry_interval: 30,
                 mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
             }],
             prefix_lists: vec![],
             route_maps: vec![RouteMap {
@@ -2823,6 +2863,7 @@ mod soft_reconfig_tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         }
     }
 
@@ -2842,6 +2883,7 @@ mod soft_reconfig_tests {
                 connect_retry_interval: 30,
                 mrai_interval: None,
                     password: None,
+                    stalepath_time: None,
             }],
             prefix_lists: vec![],
             route_maps: vec![RouteMap {
@@ -2857,6 +2899,7 @@ mod soft_reconfig_tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         }
     }
 
@@ -2875,6 +2918,8 @@ mod soft_reconfig_tests {
                 remote_as: 65001,
                 peer_is_4byte: true,
                 peer_supports_route_refresh: true,
+                peer_supports_gr: false,
+                peer_supports_enhanced_route_refresh: false,
             },
             received_at: Instant::now(),
         }
@@ -2964,6 +3009,7 @@ mod route_refresh_tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         }
     }
 
@@ -2977,6 +3023,8 @@ mod route_refresh_tests {
             remote_as: 65001,
             peer_is_4byte: true,
             peer_supports_route_refresh: supports_rr,
+            peer_supports_gr: false,
+            peer_supports_enhanced_route_refresh: false,
         };
         mgr.peer_senders.insert(rr_peer(), peer_tx);
         mgr.peer_capabilities.insert(rr_peer(), info);
@@ -2997,6 +3045,8 @@ mod route_refresh_tests {
                 remote_as: 65001,
                 peer_is_4byte: true,
                 peer_supports_route_refresh: true,
+                peer_supports_gr: false,
+                peer_supports_enhanced_route_refresh: false,
             },
             received_at: Instant::now(),
         }
@@ -3138,6 +3188,8 @@ mod mrai_tests {
             remote_as: 65001,
             peer_is_4byte: true,
             peer_supports_route_refresh: true,
+            peer_supports_gr: false,
+            peer_supports_enhanced_route_refresh: false,
         }
     }
 
@@ -3163,6 +3215,7 @@ mod mrai_tests {
                     connect_retry_interval: 30,
                     mrai_interval,
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -3171,6 +3224,7 @@ mod mrai_tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         }
     }
 
@@ -3192,6 +3246,7 @@ mod mrai_tests {
                     connect_retry_interval: 30,
                     mrai_interval,
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -3200,6 +3255,7 @@ mod mrai_tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         }
     }
 
@@ -3264,6 +3320,7 @@ mod mrai_tests {
                     connect_retry_interval: 30,
                     mrai_interval: Some(30), // 30s MRAI
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -3280,6 +3337,7 @@ mod mrai_tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         };
 
         let (tx, rx) = mpsc::channel(16);
@@ -3343,6 +3401,7 @@ mod mrai_tests {
                     connect_retry_interval: 30,
                     mrai_interval: Some(1), // very short MRAI for testing
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -3359,6 +3418,7 @@ mod mrai_tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         };
 
         let (tx, rx) = mpsc::channel(16);
@@ -3422,6 +3482,7 @@ mod mrai_tests {
                     connect_retry_interval: 30,
                     mrai_interval: Some(30), // 30s MRAI — long enough to block announcements
                     password: None,
+                    stalepath_time: None,
                 },
             ],
             prefix_lists: vec![],
@@ -3438,6 +3499,7 @@ mod mrai_tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+        restart_time: None,
         };
 
         let (tx, rx) = mpsc::channel(16);

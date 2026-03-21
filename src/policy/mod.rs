@@ -89,6 +89,8 @@ mod tests {
             remote_as: 65001,
             peer_is_4byte: true,
             peer_supports_route_refresh: true,
+            peer_supports_gr: false,
+            peer_supports_enhanced_route_refresh: false,
         }
     }
 
@@ -229,6 +231,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+            restart_time: None,
         };
         let db = PolicyDb::from_config(&config);
         assert!(db.prefix_lists.contains_key("MY-LIST"));
@@ -251,6 +254,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
+            restart_time: None,
         };
         let db = PolicyDb::from_config(&config);
         assert!(db.route_maps.contains_key("MY-MAP"));

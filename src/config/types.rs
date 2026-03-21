@@ -28,6 +28,9 @@ pub struct RouterConfig {
     /// Default false (only compare MED for routes from the same neighboring AS).
     #[serde(default)]
     pub always_compare_med: bool,
+    /// RFC 4724: restart_time advertised in GR capability OPEN. None = use default (120s).
+    #[serde(default)]
+    pub restart_time: Option<u16>,
 }
 
 fn default_hold_time() -> u64 {
@@ -59,6 +62,9 @@ pub struct PeerConfig {
     /// Validated at config load: non-empty, max 80 bytes (TCP_MD5SIG_MAXKEYLEN limit).
     #[serde(default)]
     pub password: Option<String>,
+    /// RFC 4724: per-peer stalepath retention time in seconds. None = use router default.
+    #[serde(default)]
+    pub stalepath_time: Option<u64>,
 }
 
 fn default_connect_retry_interval() -> u64 { 30 }
@@ -494,6 +500,36 @@ password = "secret"
         let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001";
         let config: RouterConfig = toml::from_str(toml).unwrap();
         assert_eq!(config.peers[0].password, None);
+    }
+
+    // ── GR config tests ──────────────────────────────────────────────────────
+
+    #[test]
+    fn test_stalepath_time_config() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001\nstalepath_time=10";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert_eq!(c.peers[0].stalepath_time, Some(10));
+    }
+
+    #[test]
+    fn test_stalepath_time_absent_defaults_to_none() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert_eq!(c.peers[0].stalepath_time, None);
+    }
+
+    #[test]
+    fn test_restart_time_config() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\nrestart_time=90";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert_eq!(c.restart_time, Some(90));
+    }
+
+    #[test]
+    fn test_restart_time_absent_defaults_to_none() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert_eq!(c.restart_time, None);
     }
 
     // ── Existing tests ───────────────────────────────────────────────────────

@@ -5,7 +5,16 @@ pub enum Capability {
     MultiprotocolExtensions { afi: u16, safi: u8 }, // RFC 4760, code 1
     FourOctetAsn(u32), // RFC 6793, code 65
     RouteRefresh,      // RFC 2918, code 2
-    // Unknown codes are silently skipped — not stored
+    /// RFC 4724 Graceful Restart capability (code 64).
+    /// restart_state = R bit (peer is restarting); afis = (AFI, SAFI, forwarding_preserved).
+    GracefulRestart {
+        restart_time: u16,
+        restart_state: bool,
+        afis: Vec<(u16, u8, bool)>,
+    },
+    /// RFC 7313 Enhanced Route Refresh capability (code 70), zero-length value.
+    EnhancedRouteRefresh,
+    // Unknown codes are silently skipped -- not stored
 }
 
 #[derive(Debug, Error)]
@@ -16,7 +25,6 @@ pub enum CapabilityError {
 
 /// Parse capabilities from the Optional Parameters section of an OPEN message.
 /// RFC 5492 §4: unknown capability codes MUST be silently ignored.
-/// Only code 65 (4-byte ASN) and code 2 (Route Refresh) are extracted.
 pub fn parse_capabilities(mut data: &[u8]) -> Result<Vec<Capability>, CapabilityError> {
     let mut caps = Vec::new();
     while !data.is_empty() {
@@ -47,13 +55,39 @@ pub fn parse_capabilities(mut data: &[u8]) -> Result<Vec<Capability>, Capability
                             caps.push(Capability::MultiprotocolExtensions { afi, safi });
                         }
                     }
+                    2 => caps.push(Capability::RouteRefresh),
+                    64 => {
+                        // RFC 4724: 2-byte flags_and_time, then 4-byte AFI tuples
+                        if cap_len >= 2 {
+                            let flags_and_time = u16::from_be_bytes([cap_value[0], cap_value[1]]);
+                            let restart_state = (flags_and_time & 0x8000) != 0;
+                            let restart_time = flags_and_time & 0x0FFF;
+                            let mut afis = Vec::new();
+                            let mut i = 2usize;
+                            while i + 3 <= cap_len {
+                                let afi = u16::from_be_bytes([cap_value[i], cap_value[i + 1]]);
+                                let safi = cap_value[i + 2];
+                                let forwarding = (cap_value[i + 3] & 0x80) != 0;
+                                afis.push((afi, safi, forwarding));
+                                i += 4;
+                            }
+                            caps.push(Capability::GracefulRestart {
+                                restart_time,
+                                restart_state,
+                                afis,
+                            });
+                        }
+                    }
                     65 => {
                         if cap_len == 4 {
                             let asn = u32::from_be_bytes(cap_value.try_into().unwrap());
                             caps.push(Capability::FourOctetAsn(asn));
                         }
                     }
-                    2 => caps.push(Capability::RouteRefresh),
+                    70 => {
+                        // RFC 7313: Enhanced Route Refresh, zero-length
+                        caps.push(Capability::EnhancedRouteRefresh);
+                    }
                     unknown => {
                         tracing::debug!(code = unknown, "ignoring unknown BGP capability");
                         // RFC 5492: MUST NOT send NOTIFICATION for unknown capabilities
@@ -89,6 +123,26 @@ pub fn encode_capabilities(caps: &[Capability]) -> Vec<u8> {
                 inner.push(2u8);
                 inner.push(0u8);
             }
+            Capability::GracefulRestart { restart_time, restart_state, afis } => {
+                inner.push(64u8); // code
+                let value_len = 2 + 4 * afis.len();
+                inner.push(value_len as u8); // length
+                let flags_and_time: u16 = if *restart_state {
+                    0x8000 | (restart_time & 0x0FFF)
+                } else {
+                    restart_time & 0x0FFF
+                };
+                inner.extend_from_slice(&flags_and_time.to_be_bytes());
+                for (afi, safi, forwarding) in afis {
+                    inner.extend_from_slice(&afi.to_be_bytes());
+                    inner.push(*safi);
+                    inner.push(if *forwarding { 0x80 } else { 0x00 });
+                }
+            }
+            Capability::EnhancedRouteRefresh => {
+                inner.push(70u8);
+                inner.push(0u8);
+            }
         }
     }
     if inner.is_empty() {
@@ -105,11 +159,12 @@ mod tests {
 
     #[test]
     fn test_unknown_cap_silently_ignored() {
-        // Optional param: type=2 (capabilities), len=8 (inner cap: code=64, len=6, data=[0;6])
+        // Optional param: type=2 (capabilities), len=8 (inner cap: code=99, len=6, data=[0;6])
+        // Code 99 is truly unknown (we now parse 64, 70)
         let data = [
             2u8,  // param type = Capabilities
             8u8,  // param len = 8
-            64u8, // cap code = Graceful Restart (unknown to us)
+            99u8, // cap code = truly unknown
             6u8,  // cap len = 6
             0, 0, 0, 0, 0, 0, // 6 bytes of data
         ];
@@ -151,5 +206,84 @@ mod tests {
         ];
         let result = parse_capabilities(&data).expect("should not error");
         assert_eq!(result, vec![Capability::RouteRefresh]);
+    }
+
+    // ── Graceful Restart (code 64) tests ────────────────────────────────────
+
+    #[test]
+    fn test_gr_capability_parsed() {
+        // param: type=2, len=8, inner: code=64, len=6, value=[0x00,0x78, 0x00,0x01,0x01,0x00]
+        // flags_and_time=0x0078 => restart_state=false, restart_time=120
+        // AFI tuple: afi=1, safi=1, forwarding=false (0x00)
+        // data = [param_type(1), param_len(1), cap_code(1), cap_len(1), cap_value(6)] = 10 bytes
+        let data = [
+            2u8,  // param type
+            8u8,  // param len = 8 (cap_code + cap_len + 6 bytes value = 8)
+            64u8, // cap code = GracefulRestart
+            6u8,  // cap len = 6
+            0x00, 0x78, // flags_and_time: restart_time=120, no R bit
+            0x00, 0x01, // AFI = 1 (IPv4)
+            0x01, // SAFI = 1 (unicast)
+            0x00, // forwarding_state flags = 0
+        ];
+        let result = parse_capabilities(&data).expect("should not error");
+        assert_eq!(result, vec![Capability::GracefulRestart {
+            restart_time: 120,
+            restart_state: false,
+            afis: vec![(1, 1, false)],
+        }]);
+    }
+
+    #[test]
+    fn test_gr_capability_with_restart_bit() {
+        // R bit set: 0x80, 0x78 => restart_state=true, restart_time=120
+        let data = [
+            2u8,  // param type
+            8u8,  // param len = 8
+            64u8, // cap code
+            6u8,  // cap len
+            0x80, 0x78, // R bit set, time=120
+            0x00, 0x01, 0x01, 0x00,
+        ];
+        let result = parse_capabilities(&data).expect("should not error");
+        assert_eq!(result, vec![Capability::GracefulRestart {
+            restart_time: 120,
+            restart_state: true,
+            afis: vec![(1, 1, false)],
+        }]);
+    }
+
+    #[test]
+    fn test_gr_capability_encoded() {
+        // encode GracefulRestart { restart_time:120, restart_state:false, afis:[(1,1,false)] }
+        // Expected inner TLV bytes: [64, 6, 0x00, 0x78, 0x00, 0x01, 0x01, 0x00]
+        // Wrapped: [2, 8, 64, 6, 0x00, 0x78, 0x00, 0x01, 0x01, 0x00]
+        let cap = Capability::GracefulRestart {
+            restart_time: 120,
+            restart_state: false,
+            afis: vec![(1, 1, false)],
+        };
+        let result = encode_capabilities(&[cap]);
+        assert_eq!(result, vec![2u8, 8, 64, 6, 0x00, 0x78, 0x00, 0x01, 0x01, 0x00]);
+    }
+
+    #[test]
+    fn test_enhanced_route_refresh_parsed() {
+        // param: type=2, len=2, inner: code=70, len=0
+        let data = [
+            2u8, // param type
+            2u8, // param len
+            70u8, // cap code = EnhancedRouteRefresh
+            0u8, // cap len = 0
+        ];
+        let result = parse_capabilities(&data).expect("should not error");
+        assert_eq!(result, vec![Capability::EnhancedRouteRefresh]);
+    }
+
+    #[test]
+    fn test_enhanced_route_refresh_encoded() {
+        // encode EnhancedRouteRefresh => [2, 2, 70, 0]
+        let result = encode_capabilities(&[Capability::EnhancedRouteRefresh]);
+        assert_eq!(result, vec![2u8, 2, 70, 0]);
     }
 }

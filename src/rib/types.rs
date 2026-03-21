@@ -26,6 +26,10 @@ pub struct PeerInfo {
     pub peer_is_4byte: bool,
     /// Whether the peer advertised Route Refresh capability (code 2) in its OPEN.
     pub peer_supports_route_refresh: bool,
+    /// Whether the peer advertised Graceful Restart capability (code 64) in its OPEN.
+    pub peer_supports_gr: bool,
+    /// Whether the peer advertised Enhanced Route Refresh capability (code 70) in its OPEN.
+    pub peer_supports_enhanced_route_refresh: bool,
 }
 
 /// A BGP route stored in one of the RIB tables.
@@ -128,6 +132,8 @@ mod tests {
             remote_as: 65001,
             peer_is_4byte: true,
             peer_supports_route_refresh: true,
+            peer_supports_gr: false,
+            peer_supports_enhanced_route_refresh: false,
         }
     }
 

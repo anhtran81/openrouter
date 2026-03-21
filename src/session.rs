@@ -174,12 +174,18 @@ async fn execute_actions(
                 let peer_is_4byte = peer_open.capabilities.iter().any(|c| matches!(c, Capability::FourOctetAsn(_)));
                 let peer_supports_route_refresh = peer_open.capabilities.iter()
                     .any(|c| matches!(c, Capability::RouteRefresh));
+                let peer_supports_gr = peer_open.capabilities.iter()
+                    .any(|c| matches!(c, Capability::GracefulRestart { .. }));
+                let peer_supports_enhanced_route_refresh = peer_open.capabilities.iter()
+                    .any(|c| matches!(c, Capability::EnhancedRouteRefresh));
                 session_state.peer_info = Some(PeerInfo {
                     peer_addr: SocketAddr::new((*peer_addr).into(), 179),
                     bgp_id: peer_open.bgp_id,
                     remote_as,
                     peer_is_4byte,
                     peer_supports_route_refresh,
+                    peer_supports_gr,
+                    peer_supports_enhanced_route_refresh,
                 });
                 session_state.remote_as = remote_as;
 

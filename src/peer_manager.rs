@@ -347,12 +347,18 @@ impl PeerManager {
                         .any(|c| matches!(c, Capability::FourOctetAsn(_)));
                     let peer_supports_route_refresh = peer_open.capabilities.iter()
                         .any(|c| matches!(c, Capability::RouteRefresh));
+                    let peer_supports_gr = peer_open.capabilities.iter()
+                        .any(|c| matches!(c, Capability::GracefulRestart { .. }));
+                    let peer_supports_enhanced_route_refresh = peer_open.capabilities.iter()
+                        .any(|c| matches!(c, Capability::EnhancedRouteRefresh));
                     let info = PeerInfo {
                         peer_addr,
                         bgp_id: peer_open.bgp_id,
                         remote_as: peer_open.my_as as u32,
                         peer_is_4byte,
                         peer_supports_route_refresh,
+                        peer_supports_gr,
+                        peer_supports_enhanced_route_refresh,
                     };
                     let _ = rib_tx.try_send(RibCommand::PeerUp {
                         peer: peer_addr,

@@ -145,6 +145,7 @@ pub fn router_config_from_proto(proto: openrouter_v1::RouterConfigProto) -> Resu
             connect_retry_interval: 30, // not in proto — TOML-only config, use default
             mrai_interval: None,         // not in proto — TOML-only config, use RFC default
             password: None,              // not in proto — TOML-only config
+            stalepath_time: None,        // not in proto — TOML-only config
         })
     }).collect::<Result<Vec<_>, _>>()?;
     Ok(crate::config::types::RouterConfig {
@@ -158,6 +159,7 @@ pub fn router_config_from_proto(proto: openrouter_v1::RouterConfigProto) -> Resu
         cluster_id,
         management_addr: None,
         always_compare_med: false, // not in proto — TOML-only config, use default
+        restart_time: None,        // not in proto — TOML-only config
     })
 }
 
