@@ -69,6 +69,11 @@ pub enum RibCommand {
         peer_addr: SocketAddr,
         reply_tx: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
+    /// Query per-peer GR state for the management Get RPC.
+    /// Returns HashMap<SocketAddr, (gr_state_string, stale_route_count, stalepath_timer_remaining_secs)>.
+    GetGrState {
+        reply_tx: tokio::sync::oneshot::Sender<HashMap<SocketAddr, (String, u32, u32)>>,
+    },
 }
 
 pub struct RibManager {
@@ -363,6 +368,10 @@ impl RibManager {
                             }
                             RibCommand::SoftReconfigIn { peer_addr, reply_tx } => {
                                 let result = self.handle_soft_reconfig_in(peer_addr);
+                                let _ = reply_tx.send(result);
+                            }
+                            RibCommand::GetGrState { reply_tx } => {
+                                let result = self.handle_get_gr_state();
                                 let _ = reply_tx.send(result);
                             }
                         }
@@ -898,6 +907,34 @@ impl RibManager {
 
         tracing::info!(%peer_addr, "SoftReconfigIn: sent ROUTE-REFRESH");
         Ok(())
+    }
+
+    /// Query per-peer GR state for the management Get RPC.
+    /// Returns per-peer (gr_state_string, stale_route_count, stalepath_timer_remaining_secs).
+    pub fn handle_get_gr_state(&self) -> HashMap<SocketAddr, (String, u32, u32)> {
+        let mut result = HashMap::new();
+        for peer_config in &self.config.peers {
+            let peer_ip = peer_config.address;
+            let peer_sock = SocketAddr::new(std::net::IpAddr::V4(peer_ip), 179);
+
+            let gr_state_str = match self.gr_states.get(&peer_sock) {
+                Some(GrState::NotCapable) | None => "not_capable",
+                Some(GrState::Normal) => "normal",
+                Some(GrState::StaleRetention { .. }) => "stale_retention",
+                Some(GrState::Converged) => "converged",
+            };
+
+            let stale_count = self.adj_rib_in.stale_count_for_peer(peer_sock) as u32;
+
+            let stalepath_remaining = self.stalepath_timers
+                .get(&peer_sock)
+                .and_then(|deadline| deadline.checked_duration_since(std::time::Instant::now()))
+                .map(|d| d.as_secs() as u32)
+                .unwrap_or(0);
+
+            result.insert(peer_sock, (gr_state_str.to_string(), stale_count, stalepath_remaining));
+        }
+        result
     }
 
     /// Snapshot the set of prefixes currently in Adj-RIB-Out for each peer.
@@ -4550,5 +4587,144 @@ mod gr_tests {
         let msg_b = peer_cmd_rx_b.try_recv();
         assert!(msg_a.is_ok(), "EoR must be sent to peer_a");
         assert!(msg_b.is_ok(), "EoR must be sent to peer_b");
+    }
+}
+
+#[cfg(test)]
+mod get_gr_state_tests {
+    use super::*;
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::str::FromStr;
+    use tokio::sync::mpsc;
+    use ipnetwork::Ipv4Network;
+    use crate::bgp::attributes::{PathAttribute, Origin};
+    use crate::rib::types::{PeerInfo, RouteSource};
+    use crate::config::types::{RouterConfig, PeerConfig};
+
+    fn peer_sock() -> SocketAddr {
+        SocketAddr::from_str("10.1.0.1:179").unwrap()
+    }
+
+    fn peer_ip() -> Ipv4Addr {
+        "10.1.0.1".parse().unwrap()
+    }
+
+    fn base_config_with_peer() -> RouterConfig {
+        RouterConfig {
+            router_id: "10.0.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![PeerConfig {
+                address: peer_ip(),
+                remote_as: 65000, // iBGP so routes pass RFC 8212
+                hold_time: 90,
+                inbound_route_map: None,
+                outbound_route_map: None,
+                local_address: None,
+                rr_client: false,
+                connect_retry_interval: 30,
+                mrai_interval: None,
+                password: None,
+                stalepath_time: None,
+            }],
+            prefix_lists: vec![],
+            route_maps: vec![],
+            connected_prefixes: vec![],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+            restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
+        }
+    }
+
+    fn make_mgr() -> RibManager {
+        let (_tx, rx) = mpsc::channel(16);
+        RibManager::new(rx, base_config_with_peer())
+    }
+
+    fn make_gr_peer_info() -> PeerInfo {
+        PeerInfo {
+            peer_addr: peer_sock(),
+            bgp_id: peer_ip(),
+            remote_as: 65000,
+            peer_is_4byte: true,
+            peer_supports_route_refresh: true,
+            peer_supports_gr: true,
+            peer_supports_enhanced_route_refresh: false,
+        }
+    }
+
+    /// NotCapable peer: gr_state = "not_capable", stale_count = 0, stalepath_remaining = 0
+    #[test]
+    fn test_get_gr_state_not_capable() {
+        let mut mgr = make_mgr();
+        mgr.gr_states.insert(peer_sock(), GrState::NotCapable);
+
+        let result = mgr.handle_get_gr_state();
+        let (gr_str, stale_count, stalepath_remaining) = result.get(&peer_sock())
+            .expect("peer must be present in result");
+
+        assert_eq!(gr_str, "not_capable");
+        assert_eq!(*stale_count, 0);
+        assert_eq!(*stalepath_remaining, 0);
+    }
+
+    /// StaleRetention peer with stale routes and active timer: gr_state = "stale_retention",
+    /// stale_count > 0, stalepath_remaining > 0
+    #[test]
+    fn test_get_gr_state_stale_retention() {
+        let mut mgr = make_mgr();
+        mgr.gr_states.insert(peer_sock(), GrState::StaleRetention {
+            peer_afis: vec![(1, 1)],
+        });
+        // Set a stalepath timer deadline 300 seconds in the future
+        mgr.stalepath_timers.insert(peer_sock(), std::time::Instant::now() + std::time::Duration::from_secs(300));
+
+        // Insert 2 stale routes into adj_rib_in directly
+        let prefix1: Ipv4Network = "10.2.0.0/24".parse().unwrap();
+        let prefix2: Ipv4Network = "10.3.0.0/24".parse().unwrap();
+        let route1 = crate::rib::types::Route {
+            prefix: prefix1,
+            attributes: vec![PathAttribute::Origin(Origin::Igp)],
+            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: peer_ip() },
+            peer_info: make_gr_peer_info(),
+            received_at: std::time::Instant::now(),
+            is_stale: true,
+        };
+        let route2 = crate::rib::types::Route {
+            prefix: prefix2,
+            attributes: vec![PathAttribute::Origin(Origin::Igp)],
+            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: peer_ip() },
+            peer_info: make_gr_peer_info(),
+            received_at: std::time::Instant::now(),
+            is_stale: true,
+        };
+        mgr.adj_rib_in.insert(peer_sock(), prefix1, route1);
+        mgr.adj_rib_in.insert(peer_sock(), prefix2, route2);
+
+        let result = mgr.handle_get_gr_state();
+        let (gr_str, stale_count, stalepath_remaining) = result.get(&peer_sock())
+            .expect("peer must be present in result");
+
+        assert_eq!(gr_str, "stale_retention");
+        assert_eq!(*stale_count, 2);
+        assert!(*stalepath_remaining > 0, "stalepath_remaining must be > 0, got {stalepath_remaining}");
+    }
+
+    /// Converged peer: gr_state = "converged", stale_count = 0, stalepath_remaining = 0
+    #[test]
+    fn test_get_gr_state_converged() {
+        let mut mgr = make_mgr();
+        mgr.gr_states.insert(peer_sock(), GrState::Converged);
+
+        let result = mgr.handle_get_gr_state();
+        let (gr_str, stale_count, stalepath_remaining) = result.get(&peer_sock())
+            .expect("peer must be present in result");
+
+        assert_eq!(gr_str, "converged");
+        assert_eq!(*stale_count, 0);
+        assert_eq!(*stalepath_remaining, 0);
     }
 }

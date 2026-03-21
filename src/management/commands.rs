@@ -1,13 +1,27 @@
 use tokio::sync::oneshot;
 use crate::config::types::RouterConfig;
 
+/// Per-peer operational state for gRPC Get response.
+#[derive(Debug, Clone, Default)]
+pub struct NeighborState {
+    pub peer_address: String,
+    pub session_state: String,
+    pub prefixes_received: u64,
+    pub negotiated_hold_time: u32,
+    pub stale_route_count: u32,
+    pub stalepath_timer_remaining: u32,
+    pub gr_state: String,
+    pub tcp_md5_enabled: bool,
+}
+
 /// Operational state snapshot for gRPC Get response.
 #[derive(Debug, Clone, Default)]
 pub struct OperationalState {
-    /// (peer_addr_string, session_state_string, prefixes_received, negotiated_hold_time_secs)
-    pub neighbors: Vec<(String, String, u64, u32)>,
+    pub neighbors: Vec<NeighborState>,
     /// Loc-RIB entries as (prefix_string, next_hop_string, as_path_string, local_pref)
     pub loc_rib: Vec<(String, String, String, u32)>,
+    /// Configured selection deferral time in seconds (0 if not set).
+    pub selection_deferral_time: u64,
 }
 
 pub enum ManagementCommand {

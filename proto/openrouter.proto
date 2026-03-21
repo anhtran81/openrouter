@@ -58,6 +58,10 @@ message BgpNeighborSummary {
   string state = 2;
   uint64 prefixes_received = 3;
   uint32 negotiated_hold_time = 4;  // seconds, 0 when session not Established
+  uint32 stale_route_count = 5;     // number of stale routes retained during GR
+  uint32 stalepath_timer_remaining = 6;  // seconds until stalepath timer expires, 0 if not active
+  string gr_state = 7;              // one of: "not_capable", "normal", "stale_retention", "converged"
+  bool tcp_md5_enabled = 8;         // true if TCP-MD5 password is configured for this peer
 }
 
 message RibEntry {
@@ -70,6 +74,7 @@ message RibEntry {
 message OperationalState {
   repeated BgpNeighborSummary neighbors = 1;
   repeated RibEntry loc_rib = 2;
+  uint64 selection_deferral_time = 3;  // configured selection deferral time in seconds, 0 if not set
 }
 
 // ── SoftReconfigIn messages ───────────────────────────────────────────────────
