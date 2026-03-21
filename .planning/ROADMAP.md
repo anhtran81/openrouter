@@ -75,7 +75,7 @@ Plans:
   3. When the stalepath timer expires before the peer reconnects, stale routes are flushed and withdrawals are sent to other peers within one timer tick
   4. OpenRouter's OPEN message includes both capability code 64 (GR) and capability code 70 (Enhanced Route Refresh); a peer that advertises only code 70 without code 64 does not cause incorrect behavior
   5. BIRD (which applies stricter RFC validation than FRR on first failure) also retains stale routes correctly through a restart cycle
-**Plans:** 3 plans
+**Plans:** 1/3 plans executed
 Plans:
 - [ ] 14-01-PLAN.md — GR capability encoding, config fields, Route is_stale, AdjRibIn stale methods
 - [ ] 14-02-PLAN.md — RibManager GR state machine, stalepath timer, EoR detection
@@ -128,7 +128,7 @@ Plans:
 | 11. Capability Tracking and Session State | v1.1 | 2/2 | Complete | 2026-03-20 |
 | 12. Route Refresh, MRAI, Policy, and Interop Validation | v1.1 | 4/4 | Complete | 2026-03-20 |
 | 13. TCP-MD5 Authentication | 2/2 | Complete    | 2026-03-21 | - |
-| 14. GR Capability, Helper Role, and Enhanced Route Refresh | v2.0 | 0/TBD | Not started | - |
+| 14. GR Capability, Helper Role, and Enhanced Route Refresh | 1/3 | In Progress|  | - |
 | 15. GR Restarting Speaker and NOTIFICATION GR | v2.0 | 0/TBD | Not started | - |
 | 16. GR and Auth Observability | v2.0 | 0/TBD | Not started | - |
 

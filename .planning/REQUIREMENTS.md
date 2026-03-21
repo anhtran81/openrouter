@@ -9,7 +9,7 @@ Requirements for Graceful Restart & Session Hardening milestone.
 
 ### Graceful Restart — Helper Role
 
-- [ ] **GR-01**: Router advertises Graceful Restart capability (code 64) with restart time and AFI/SAFI flags in OPEN message
+- [x] **GR-01**: Router advertises Graceful Restart capability (code 64) with restart time and AFI/SAFI flags in OPEN message
 - [ ] **GR-02**: Router detects End-of-RIB marker from peer (empty UPDATE for IPv4 unicast)
 - [ ] **GR-03**: When a GR-capable peer's TCP session drops, router retains peer's routes as stale instead of withdrawing them
 - [ ] **GR-04**: Router starts stalepath timer (configurable, default 360s) on peer session drop for GR-capable peers
@@ -31,7 +31,7 @@ Requirements for Graceful Restart & Session Hardening milestone.
 
 ### Enhanced Route Refresh (unlocked by GR)
 
-- [ ] **GR-14**: Router advertises Enhanced Route Refresh capability (code 70) alongside GR capability
+- [x] **GR-14**: Router advertises Enhanced Route Refresh capability (code 70) alongside GR capability
 - [ ] **GR-15**: Router correctly processes BoRR/EoRR cycle from peers advertising capability code 70
 
 ### TCP Authentication
@@ -77,7 +77,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| GR-01 | Phase 14 | Pending |
+| GR-01 | Phase 14 | Complete |
 | GR-02 | Phase 14 | Pending |
 | GR-03 | Phase 14 | Pending |
 | GR-04 | Phase 14 | Pending |
@@ -90,7 +90,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | GR-11 | Phase 15 | Pending |
 | GR-12 | Phase 15 | Pending |
 | GR-13 | Phase 15 | Pending |
-| GR-14 | Phase 14 | Pending |
+| GR-14 | Phase 14 | Complete |
 | GR-15 | Phase 14 | Pending |
 | AUTH-01 | Phase 13 | Complete |
 | AUTH-02 | Phase 13 | Complete |

@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.0
 milestone_name: Graceful Restart & Session Hardening
 status: unknown
-stopped_at: Completed 13-02-PLAN.md (TCP-MD5 Containerlab validation)
-last_updated: "2026-03-21T00:37:34.259Z"
+stopped_at: Completed 14-01-PLAN.md (GR + ERR capability foundation)
+last_updated: "2026-03-21T02:42:17.926Z"
 progress:
   total_phases: 4
   completed_phases: 1
-  total_plans: 2
-  completed_plans: 2
+  total_plans: 5
+  completed_plans: 3
 ---
 
 # Project State: OpenRouter
@@ -19,12 +19,12 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-20)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Phase 13 — tcp-md5-authentication
+**Current focus:** Phase 14 — gr-capability-helper-role-and-enhanced-route-refresh
 
 ## Current Position
 
-Phase: 13 (tcp-md5-authentication) — EXECUTING
-Plan: 2 of 2 (Plan 01 complete)
+Phase: 14 (gr-capability-helper-role-and-enhanced-route-refresh) — EXECUTING
+Plan: 2 of 3
 
 ## Performance Metrics
 
@@ -42,6 +42,7 @@ Plan: 2 of 2 (Plan 01 complete)
 
 *Updated after each plan completion*
 | Phase 13-tcp-md5-authentication P02 | 7 | 2 tasks | 10 files |
+| Phase 14-gr-capability-helper-role-and-enhanced-route-refresh P01 | 25min | 2 tasks | 14 files |
 
 ## Accumulated Context
 
@@ -55,6 +56,8 @@ Plan: 2 of 2 (Plan 01 complete)
 - [Phase 13-tcp-md5-authentication]: TcpMd5Sig struct defined locally in src/tcp_md5.rs — libc 0.2 has TCP_MD5SIG constant but no struct binding
 - [Phase 13-tcp-md5-authentication]: connect_with_md5 test uses sync setsockopt-only pattern to avoid TCP-MD5 SYN-drop timeout on unlistened ports
 - [Phase 13-tcp-md5-authentication]: Separate auth topology avoids contaminating 306-test baseline — topology-auth.clab.yml is independent from topology.clab.yml
+- [Phase 14-gr-capability-helper-role-and-enhanced-route-refresh]: restart_time=120s hardcoded in build_open for Plan 14-01 helper role; Plan 15 reads from config for restarting speaker
+- [Phase 14-gr-capability-helper-role-and-enhanced-route-refresh]: Code 64 before code 70 ordering enforced in build_open to mitigate FRR bug #16126
 
 ### Pending Todos
 
@@ -67,6 +70,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-21T00:37:34.253Z
-Stopped at: Completed 13-02-PLAN.md (TCP-MD5 Containerlab validation)
+Last session: 2026-03-21T02:42:17.920Z
+Stopped at: Completed 14-01-PLAN.md (GR + ERR capability foundation)
 Resume file: None
