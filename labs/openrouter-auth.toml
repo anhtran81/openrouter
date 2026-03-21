@@ -1,0 +1,52 @@
+router_id = "192.168.1.1"
+management_addr = "[::]:50051"
+local_as = 65000
+hold_time = 90
+
+connected_prefixes = ["10.0.1.0/30", "10.0.1.4/30", "10.0.1.8/30", "10.0.1.12/30"]
+
+# Authenticated FRR peer
+[[peers]]
+address = "10.0.1.1"
+remote_as = 65001
+hold_time = 90
+local_address = "10.0.1.2"
+password = "secretpassword"
+inbound_route_map = "PERMIT-ALL"
+outbound_route_map = "PERMIT-ALL"
+
+# Authenticated BIRD peer
+[[peers]]
+address = "10.0.1.5"
+remote_as = 65005
+hold_time = 90
+local_address = "10.0.1.6"
+password = "secretpassword"
+inbound_route_map = "PERMIT-ALL"
+outbound_route_map = "PERMIT-ALL"
+
+# Unauthenticated FRR peer (no password -- tests mixed-auth)
+[[peers]]
+address = "10.0.1.9"
+remote_as = 65002
+hold_time = 90
+local_address = "10.0.1.10"
+inbound_route_map = "PERMIT-ALL"
+outbound_route_map = "PERMIT-ALL"
+
+# FRR peer with WRONG password (negative test -- TCP handshake must fail)
+[[peers]]
+address = "10.0.1.13"
+remote_as = 65003
+hold_time = 90
+local_address = "10.0.1.14"
+password = "secretpassword"
+inbound_route_map = "PERMIT-ALL"
+outbound_route_map = "PERMIT-ALL"
+
+[[route_maps]]
+name = "PERMIT-ALL"
+
+[[route_maps.entries]]
+seq = 10
+action = "permit"

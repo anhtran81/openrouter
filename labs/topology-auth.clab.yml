@@ -1,0 +1,59 @@
+name: openrouter-auth
+
+topology:
+  nodes:
+    openrouter:
+      kind: linux
+      image: ubuntu:22.04
+      binds:
+        - ./openrouter-binary:/usr/local/bin/openrouter:ro
+        - ./openrouter-auth.toml:/etc/openrouter/openrouter.toml:ro
+        - ./start-openrouter-auth.sh:/start.sh:ro
+      cmd: bash /start.sh
+      env:
+        RUST_LOG: openrouter=debug
+
+    frr-auth:
+      kind: linux
+      image: frrouting/frr:latest
+      binds:
+        - ./frr-auth/frr.conf:/etc/frr/frr.conf:ro
+        - ./frr-auth/daemons:/etc/frr/daemons:ro
+      exec:
+        - ip addr add 10.0.1.1/30 dev eth1
+        - ip link set eth1 up
+
+    bird-auth:
+      kind: linux
+      image: ghcr.io/srl-labs/bird:2.13
+      binds:
+        - ./bird-auth/bird.conf:/etc/bird.conf:ro
+      exec:
+        - ip addr add 10.0.1.5/30 dev eth1
+        - ip link set eth1 up
+
+    frr-noauth:
+      kind: linux
+      image: frrouting/frr:latest
+      binds:
+        - ./frr-noauth/frr.conf:/etc/frr/frr.conf:ro
+        - ./frr-noauth/daemons:/etc/frr/daemons:ro
+      exec:
+        - ip addr add 10.0.1.9/30 dev eth1
+        - ip link set eth1 up
+
+    frr-badauth:
+      kind: linux
+      image: frrouting/frr:latest
+      binds:
+        - ./frr-badauth/frr.conf:/etc/frr/frr.conf:ro
+        - ./frr-badauth/daemons:/etc/frr/daemons:ro
+      exec:
+        - ip addr add 10.0.1.13/30 dev eth1
+        - ip link set eth1 up
+
+  links:
+    - endpoints: ["openrouter:eth1", "frr-auth:eth1"]
+    - endpoints: ["openrouter:eth2", "bird-auth:eth1"]
+    - endpoints: ["openrouter:eth3", "frr-noauth:eth1"]
+    - endpoints: ["openrouter:eth4", "frr-badauth:eth1"]
