@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.0
 milestone_name: Graceful Restart & Session Hardening
 status: unknown
-stopped_at: Completed 14-03-PLAN.md (GR integration test topology and script; human verification deferred)
-last_updated: "2026-03-21T03:30:00.000Z"
+stopped_at: "Completed 15-01-PLAN.md (GR restarting speaker foundation: R bit, HardReset, state file)"
+last_updated: "2026-03-21T05:19:43.751Z"
 progress:
   total_phases: 4
-  completed_phases: 1
-  total_plans: 5
-  completed_plans: 5
+  completed_phases: 2
+  total_plans: 8
+  completed_plans: 6
 ---
 
 # Project State: OpenRouter
@@ -19,12 +19,12 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-20)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Phase 14 — gr-capability-helper-role-and-enhanced-route-refresh
+**Current focus:** Phase 15 — gr-restarting-speaker-and-notification-gr
 
 ## Current Position
 
-Phase: 14 (gr-capability-helper-role-and-enhanced-route-refresh) — COMPLETE
-Plan: 3 of 3
+Phase: 15 (gr-restarting-speaker-and-notification-gr) — EXECUTING
+Plan: 1 of 3
 
 ## Performance Metrics
 
@@ -44,6 +44,7 @@ Plan: 3 of 3
 | Phase 13-tcp-md5-authentication P02 | 7 | 2 tasks | 10 files |
 | Phase 14-gr-capability-helper-role-and-enhanced-route-refresh P01 | 25min | 2 tasks | 14 files |
 | Phase 14-gr-capability-helper-role-and-enhanced-route-refresh P02 | 35min | 2 tasks | 2 files |
+| Phase 15-gr-restarting-speaker-and-notification-gr P01 | 6min | 2 tasks | 11 files |
 
 ## Accumulated Context
 
@@ -64,6 +65,9 @@ Plan: 3 of 3
 - [Phase 14-gr-capability-helper-role-and-enhanced-route-refresh]: EoR does not emit PeerEvent::UpdateReceived — EoR is a GR-internal marker, not a route update for observers
 - [Phase 14-gr-capability-helper-role-and-enhanced-route-refresh]: GR Containerlab human verification deferred — topology and test script complete, run when Containerlab environment available
 - [Phase 14-gr-capability-helper-role-and-enhanced-route-refresh]: FRR bug #20995 documented in run-tests-gr.sh — first restart may lose routes on FRR RIB side; second restart cycle is authoritative
+- [Phase 15-gr-restarting-speaker-and-notification-gr]: gr_state module instead of inline in main.rs: allows unit testing detect_restart() without tokio::main complexity
+- [Phase 15-gr-restarting-speaker-and-notification-gr]: is_restarting uses serde(skip): not deserialized from TOML, set programmatically after detect_restart() call in main
+- [Phase 15-gr-restarting-speaker-and-notification-gr]: HardReset capability advertised after EnhancedRouteRefresh in build_open: extends existing ordering without disrupting code-64-before-code-70 invariant
 
 ### Pending Todos
 
@@ -76,6 +80,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-21T03:30:00.000Z
-Stopped at: Completed 14-03-PLAN.md (GR integration test topology and script; human verification deferred)
+Last session: 2026-03-21T05:19:43.746Z
+Stopped at: Completed 15-01-PLAN.md (GR restarting speaker foundation: R bit, HardReset, state file)
 Resume file: None
