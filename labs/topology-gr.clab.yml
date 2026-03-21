@@ -1,0 +1,39 @@
+name: topology-gr
+
+topology:
+  nodes:
+    openrouter:
+      kind: linux
+      image: ubuntu:22.04
+      binds:
+        - ./openrouter-binary:/usr/local/bin/openrouter:ro
+        - ./openrouter-gr.toml:/etc/openrouter/openrouter.toml:ro
+        - ./start-openrouter-gr.sh:/start.sh:ro
+      cmd: bash /start.sh
+      env:
+        RUST_LOG: openrouter=debug
+
+    frr-gr:
+      kind: linux
+      image: frrouting/frr:latest
+      binds:
+        - ./frr-gr/frr.conf:/etc/frr/frr.conf:ro
+        - ./frr-gr/daemons:/etc/frr/daemons:ro
+      exec:
+        - ip addr add 10.0.0.1/30 dev eth1
+        - ip link set eth1 up
+        - ip route add 192.168.1.0/24 dev lo || true
+        - ip route add 192.168.2.0/24 dev lo || true
+
+    bird-gr:
+      kind: linux
+      image: ghcr.io/srl-labs/bird:2.13
+      binds:
+        - ./bird-gr/bird.conf:/etc/bird.conf:ro
+      exec:
+        - ip addr add 10.0.0.5/30 dev eth1
+        - ip link set eth1 up
+
+  links:
+    - endpoints: ["openrouter:eth1", "frr-gr:eth1"]
+    - endpoints: ["openrouter:eth2", "bird-gr:eth1"]
