@@ -491,6 +491,8 @@ impl Fsm {
                 },
                 // RFC 7313: Enhanced Route Refresh
                 Capability::EnhancedRouteRefresh,
+                // RFC 8538: Hard Reset capability
+                Capability::HardReset,
             ],
         )
     }
@@ -947,6 +949,15 @@ mod tests {
     }
 
     // ── GR + Enhanced Route Refresh in build_open ─────────────────────────
+
+    #[test]
+    fn test_build_open_includes_hard_reset() {
+        use crate::bgp::capabilities::Capability;
+        let fsm = make_fsm();
+        let open = fsm.build_open();
+        let has_hard_reset = open.capabilities.iter().any(|c| matches!(c, Capability::HardReset));
+        assert!(has_hard_reset, "build_open must include HardReset capability");
+    }
 
     #[test]
     fn test_gr_and_err_in_open() {

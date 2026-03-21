@@ -212,6 +212,16 @@ impl NotificationMessage {
         Self { error_code: 5, error_subcode: subcode, data: vec![] }
     }
 
+    /// RFC 8538: Hard Reset — error code 6, subcode 6 (Cease / Hard Reset).
+    pub fn hard_reset() -> Self {
+        Self { error_code: 6, error_subcode: 6, data: vec![] }
+    }
+
+    /// Returns true if this NOTIFICATION is a Hard Reset (RFC 8538: code=6, subcode=6).
+    pub fn is_hard_reset(&self) -> bool {
+        self.error_code == 6 && self.error_subcode == 6
+    }
+
     /// Encode to bytes (payload after header).
     /// Wire format: 1 byte error_code, 1 byte error_subcode, N bytes data
     pub fn encode(&self) -> Vec<u8> {
@@ -389,5 +399,36 @@ mod tests {
         assert_eq!(len, 19);
         // Type = 4 (KEEPALIVE per RFC 4271 §4.1)
         assert_eq!(encoded[18], 4);
+    }
+
+    // ── Hard Reset (RFC 8538) notification tests ──────────────────────────────
+
+    #[test]
+    fn test_notification_hard_reset() {
+        // hard_reset() must create (error_code=6, error_subcode=6)
+        let notif = NotificationMessage::hard_reset();
+        assert_eq!(notif.error_code, 6);
+        assert_eq!(notif.error_subcode, 6);
+        assert!(notif.is_hard_reset(), "hard_reset() must be detected by is_hard_reset()");
+
+        // cease() (6, 4) must NOT be detected as hard reset
+        let cease = NotificationMessage::cease();
+        assert!(!cease.is_hard_reset(), "cease() (6,4) must not be detected as hard reset");
+
+        // hold_timer_expired (4, 0) must NOT be detected as hard reset
+        let hold = NotificationMessage::hold_timer_expired();
+        assert!(!hold.is_hard_reset(), "hold_timer_expired (4,0) must not be detected as hard reset");
+
+        // (2, 6) OPEN Error: Unacceptable Hold Time must NOT be detected as hard reset
+        let open_err = NotificationMessage { error_code: 2, error_subcode: 6, data: vec![] };
+        assert!(!open_err.is_hard_reset(), "(2,6) must not be detected as hard reset");
+    }
+
+    #[test]
+    fn notification_is_hard_reset_checks_both_code_and_subcode() {
+        // Only (6, 6) is Hard Reset — not (6, anything_else) or (anything_else, 6)
+        assert!(NotificationMessage { error_code: 6, error_subcode: 6, data: vec![] }.is_hard_reset());
+        assert!(!NotificationMessage { error_code: 6, error_subcode: 5, data: vec![] }.is_hard_reset());
+        assert!(!NotificationMessage { error_code: 5, error_subcode: 6, data: vec![] }.is_hard_reset());
     }
 }

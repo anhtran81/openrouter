@@ -14,6 +14,8 @@ pub enum Capability {
     },
     /// RFC 7313 Enhanced Route Refresh capability (code 70), zero-length value.
     EnhancedRouteRefresh,
+    /// RFC 8538: Hard Reset capability (code 9, zero-length).
+    HardReset,
     // Unknown codes are silently skipped -- not stored
 }
 
@@ -84,6 +86,10 @@ pub fn parse_capabilities(mut data: &[u8]) -> Result<Vec<Capability>, Capability
                             caps.push(Capability::FourOctetAsn(asn));
                         }
                     }
+                    9 => {
+                        // RFC 8538: Hard Reset, zero-length
+                        caps.push(Capability::HardReset);
+                    }
                     70 => {
                         // RFC 7313: Enhanced Route Refresh, zero-length
                         caps.push(Capability::EnhancedRouteRefresh);
@@ -141,6 +147,10 @@ pub fn encode_capabilities(caps: &[Capability]) -> Vec<u8> {
             }
             Capability::EnhancedRouteRefresh => {
                 inner.push(70u8);
+                inner.push(0u8);
+            }
+            Capability::HardReset => {
+                inner.push(9u8);
                 inner.push(0u8);
             }
         }
@@ -285,5 +295,19 @@ mod tests {
         // encode EnhancedRouteRefresh => [2, 2, 70, 0]
         let result = encode_capabilities(&[Capability::EnhancedRouteRefresh]);
         assert_eq!(result, vec![2u8, 2, 70, 0]);
+    }
+
+    // ── HardReset (code 9) tests ─────────────────────────────────────────────
+
+    #[test]
+    fn test_hard_reset_capability_encode_parse() {
+        // Encode HardReset → should produce [2, 2, 9, 0]
+        let result = encode_capabilities(&[Capability::HardReset]);
+        assert_eq!(result, vec![2u8, 2, 9, 0], "HardReset must encode to code=9, length=0");
+
+        // Parse HardReset back from bytes
+        let data = [2u8, 2, 9, 0]; // param_type=2, param_len=2, cap_code=9, cap_len=0
+        let parsed = parse_capabilities(&data).expect("should not error");
+        assert_eq!(parsed, vec![Capability::HardReset], "HardReset must parse back from code=9 zero-length");
     }
 }
