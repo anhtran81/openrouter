@@ -46,7 +46,7 @@ Full details: `.planning/milestones/v1.1-ROADMAP.md`
 
 - [x] **Phase 13: TCP-MD5 Authentication** - Authenticated BGP sessions with TCP-MD5; FRR and BIRD interop confirmed (completed 2026-03-21)
 - [x] **Phase 14: GR Capability, Helper Role, and Enhanced Route Refresh** - Stale route retention during peer restart; GR capability advertised atomically with helper behavior; Enhanced Route Refresh unblocked (completed 2026-03-21)
-- [ ] **Phase 15: GR Restarting Speaker and NOTIFICATION GR** - Our own router restarts gracefully; defers route selection until peers converge; RFC 8538 NOTIFICATION handling
+- [x] **Phase 15: GR Restarting Speaker and NOTIFICATION GR** - Our own router restarts gracefully; defers route selection until peers converge; RFC 8538 NOTIFICATION handling (completed 2026-03-21)
 - [ ] **Phase 16: GR and Auth Observability** - Per-peer GR state and TCP-MD5 auth status visible in gRPC
 
 ## Phase Details
@@ -90,7 +90,7 @@ Plans:
   2. Route advertisements to non-GR peers are withheld until either all GR-capable peers have sent EoR or the Selection_Deferral_Timer fires — no premature route export during the deferral window
   3. OpenRouter sends EoR to all peers after completing initial route advertisement following restart, signaling convergence
   4. Sending a CEASE NOTIFICATION (without Hard Reset subcode) from a GR-capable peer causes OpenRouter to retain stale routes as if TCP dropped; a Hard Reset NOTIFICATION causes immediate stale flush
-**Plans:** 2/3 plans executed
+**Plans:** 3/3 plans complete
 Plans:
 - [ ] 15-01-PLAN.md — Config, restart detection, R bit in build_open, Hard Reset capability
 - [ ] 15-02-PLAN.md — Selection Deferral Timer, EoR to all peers, NOTIFICATION GR session handling
@@ -127,7 +127,7 @@ Plans:
 | 12. Route Refresh, MRAI, Policy, and Interop Validation | v1.1 | 4/4 | Complete | 2026-03-20 |
 | 13. TCP-MD5 Authentication | v2.0 | 2/2 | Complete | 2026-03-21 |
 | 14. GR Capability, Helper Role, and Enhanced Route Refresh | v2.0 | 3/3 | Complete | 2026-03-21 |
-| 15. GR Restarting Speaker and NOTIFICATION GR | 2/3 | In Progress|  | - |
+| 15. GR Restarting Speaker and NOTIFICATION GR | 3/3 | Complete   | 2026-03-21 | - |
 | 16. GR and Auth Observability | v2.0 | 0/TBD | Not started | - |
 
 ---
