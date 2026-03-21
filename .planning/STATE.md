@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.0
 milestone_name: Graceful Restart & Session Hardening
 status: unknown
-stopped_at: Completed 14-02-PLAN.md (GR helper state machine and EoR detection)
-last_updated: "2026-03-21T02:53:05.365Z"
+stopped_at: Completed 14-03-PLAN.md (GR integration test topology and script; human verification deferred)
+last_updated: "2026-03-21T03:30:00.000Z"
 progress:
   total_phases: 4
   completed_phases: 1
   total_plans: 5
-  completed_plans: 4
+  completed_plans: 5
 ---
 
 # Project State: OpenRouter
@@ -23,8 +23,8 @@ See: .planning/PROJECT.md (updated 2026-03-20)
 
 ## Current Position
 
-Phase: 14 (gr-capability-helper-role-and-enhanced-route-refresh) — EXECUTING
-Plan: 2 of 3
+Phase: 14 (gr-capability-helper-role-and-enhanced-route-refresh) — COMPLETE
+Plan: 3 of 3
 
 ## Performance Metrics
 
@@ -62,6 +62,8 @@ Plan: 2 of 3
 - [Phase 14-gr-capability-helper-role-and-enhanced-route-refresh]: Stalepath deadline stored as std::time::Instant (not tokio::time::Sleep) to allow sync unit test construction without Tokio runtime
 - [Phase 14-gr-capability-helper-role-and-enhanced-route-refresh]: GrState::StaleRetention holds only peer_afis; timer deadline lives in separate stalepath_timers HashMap to avoid state drift
 - [Phase 14-gr-capability-helper-role-and-enhanced-route-refresh]: EoR does not emit PeerEvent::UpdateReceived — EoR is a GR-internal marker, not a route update for observers
+- [Phase 14-gr-capability-helper-role-and-enhanced-route-refresh]: GR Containerlab human verification deferred — topology and test script complete, run when Containerlab environment available
+- [Phase 14-gr-capability-helper-role-and-enhanced-route-refresh]: FRR bug #20995 documented in run-tests-gr.sh — first restart may lose routes on FRR RIB side; second restart cycle is authoritative
 
 ### Pending Todos
 
@@ -70,10 +72,10 @@ None.
 ### Blockers/Concerns
 
 - Phase 16 (TCP-AO stretch goal) research needed before planning: verify FRR TCP-AO support (issue #7240) and BIRD 2.14+ image availability in Containerlab
-- FRR bug #20995: routes removed on first GR failure — document in Phase 14 test plan; validate on second session drop; cross-validate with BIRD
+- Containerlab GR integration test run deferred — run `sudo bash labs/run-tests-gr.sh` before or during Phase 15 to validate end-to-end GR behavior
 
 ## Session Continuity
 
-Last session: 2026-03-21T02:53:05.360Z
-Stopped at: Completed 14-02-PLAN.md (GR helper state machine and EoR detection)
+Last session: 2026-03-21T03:30:00.000Z
+Stopped at: Completed 14-03-PLAN.md (GR integration test topology and script; human verification deferred)
 Resume file: None
