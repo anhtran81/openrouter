@@ -7,6 +7,7 @@ use crate::config::types::{RouterConfig, PeerConfig};
 use crate::rib::manager::RibCommand;
 use crate::rib::types::PeerInfo;
 use crate::session::{PeerCommand, PeerEvent, peer_session_task};
+use crate::tcp_md5::{connect_with_md5, build_listener_with_md5};
 
 // ============================================================================
 // Collision resolution
@@ -98,14 +99,35 @@ impl PeerManager {
             self.spawn_peer(peer_config, None, true).await;
         }
 
-        // Listen for incoming TCP connections on port 179
-        let listener = match TcpListener::bind(("0.0.0.0", 179u16)).await {
-            Ok(l) => l,
-            Err(e) => {
-                tracing::error!(error = %e, "failed to bind port 179 — incoming connections disabled");
-                // Run without incoming listener (outgoing only)
-                loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        // Listen for incoming TCP connections on port 179.
+        // If any peer has a password configured, use socket2 to set per-peer MD5 keys
+        // before binding so the kernel validates TCP-MD5 signatures on incoming SYNs.
+        let listener = {
+            let auth_peers: Vec<(Ipv4Addr, String)> = self.router_config.peers.iter()
+                .filter_map(|p| p.password.as_ref().map(|pw| (p.address, pw.clone())))
+                .collect();
+            if auth_peers.is_empty() {
+                match TcpListener::bind(("0.0.0.0", 179u16)).await {
+                    Ok(l) => l,
+                    Err(e) => {
+                        tracing::error!(error = %e, "failed to bind port 179 — incoming connections disabled");
+                        loop {
+                            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                        }
+                    }
+                }
+            } else {
+                match build_listener_with_md5("0.0.0.0:179".parse().unwrap(), &auth_peers) {
+                    Ok(l) => {
+                        tracing::info!(auth_peer_count = auth_peers.len(), "listener bound with TCP-MD5 keys");
+                        l
+                    }
+                    Err(e) => {
+                        tracing::error!(error = %e, "failed to bind port 179 with TCP-MD5 — incoming connections disabled");
+                        loop {
+                            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                        }
+                    }
                 }
             }
         };
@@ -214,15 +236,18 @@ impl PeerManager {
             tokio::spawn(async move {
                 let addr: SocketAddr = SocketAddr::new(peer_addr.into(), 179);
                 loop {
-                    // Bind to local_address when configured so the outgoing connection
-                    // uses the correct source IP. BGP peers (e.g. FRR) validate source IP
-                    // against their "neighbor X remote-as Y" config; a wrong source causes
-                    // immediate session teardown (TCP accepted but RST'd at BGP layer).
-                    let connect_result = match local_address {
-                        Some(local_ip) => {
-                            // Create a TCP socket and bind to the configured local
-                            // address before connecting, so the outgoing connection
-                            // always uses the correct source IP that the peer expects.
+                    // Dispatch to the appropriate socket path based on password and local_address:
+                    // - TCP-MD5 path: socket2 sets key before connect() (kernel needs key at SYN time)
+                    // - Local-bind path: tokio TcpSocket with explicit source IP (peer validates source)
+                    // - Plain path: tokio TcpStream::connect (no auth, no source binding)
+                    let connect_result = match (config.password.as_deref(), local_address) {
+                        (Some(pw), _) => {
+                            // TCP-MD5 path: socket2 handles both optional bind and MD5 setsockopt.
+                            let local = local_address.map(|ip| SocketAddr::new(ip.into(), 0));
+                            connect_with_md5(addr, local, pw).await
+                        }
+                        (None, Some(local_ip)) => {
+                            // Existing path: tokio TcpSocket with local bind for correct source IP.
                             let bind_addr = SocketAddr::new(local_ip.into(), 0);
                             match tokio::net::TcpSocket::new_v4() {
                                 Ok(socket) => match socket.bind(bind_addr) {
@@ -243,7 +268,7 @@ impl PeerManager {
                                 }
                             }
                         }
-                        None => tokio::net::TcpStream::connect(addr).await,
+                        (None, None) => tokio::net::TcpStream::connect(addr).await,
                     };
                     match connect_result {
                         Ok(stream) => {
