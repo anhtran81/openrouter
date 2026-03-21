@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use crate::bgp::attributes::{AsPath, AsPathSegment, PathAttribute};
 use crate::config::types::RouterConfig;
-use crate::management::commands::{ManagementCommand, OperationalState};
+use crate::management::commands::{ManagementCommand, NeighborState, OperationalState};
 use crate::management::server::{ManagementServer, openrouter_v1::management_service_server::ManagementServiceServer};
 use crate::peer_manager::PeerManager;
 use crate::rib::manager::{RibCommand, RibManager};
@@ -148,6 +148,11 @@ impl Router {
                             let _ = rib_tx_for_grpc.send(RibCommand::GetLocRib { reply_tx: loc_rib_tx }).await;
                             let loc_rib_entries = loc_rib_rx.await.unwrap_or_default();
 
+                            // Query per-peer GR state from RibManager via oneshot
+                            let (gr_tx, gr_rx) = tokio::sync::oneshot::channel();
+                            let _ = rib_tx_for_grpc.send(RibCommand::GetGrState { reply_tx: gr_tx }).await;
+                            let gr_states = gr_rx.await.unwrap_or_default();
+
                             // Count prefixes per peer (by next-hop)
                             let mut prefixes_per_peer: HashMap<Ipv4Addr, u64> = HashMap::new();
                             for (_prefix, route) in &loc_rib_entries {
@@ -163,7 +168,23 @@ impl Router {
                                         .unwrap_or_else(|| "Idle".to_string());
                                     let hold_time = runtime.map(|r| r.negotiated_hold_time_secs).unwrap_or(0);
                                     let prefixes = prefixes_per_peer.get(&p.address).copied().unwrap_or(0);
-                                    (p.address.to_string(), state, prefixes, hold_time)
+                                    let peer_sock = std::net::SocketAddr::new(
+                                        std::net::IpAddr::V4(p.address), 179,
+                                    );
+                                    let (gr_state, stale_count, stalepath_remaining) = gr_states
+                                        .get(&peer_sock)
+                                        .cloned()
+                                        .unwrap_or_else(|| ("not_capable".to_string(), 0, 0));
+                                    NeighborState {
+                                        peer_address: p.address.to_string(),
+                                        session_state: state,
+                                        prefixes_received: prefixes,
+                                        negotiated_hold_time: hold_time,
+                                        stale_route_count: stale_count,
+                                        stalepath_timer_remaining: stalepath_remaining,
+                                        gr_state,
+                                        tcp_md5_enabled: p.password.is_some(),
+                                    }
                                 }).collect(),
                                 loc_rib: loc_rib_entries.into_iter().map(|(prefix, route)| {
                                     let nh = route.next_hop()
@@ -173,6 +194,7 @@ impl Router {
                                     let local_pref = route.local_pref();
                                     (prefix.to_string(), nh, as_path, local_pref)
                                 }).collect(),
+                                selection_deferral_time: current_config.selection_deferral_time.unwrap_or(360),
                             };
                             let _ = reply_tx.send(ops);
                         }

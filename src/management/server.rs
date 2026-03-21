@@ -169,17 +169,22 @@ fn ops_state_to_proto_response(ops: OpsState) -> GetResponse {
     use openrouter_v1::{BgpNeighborSummary, RibEntry, OperationalState};
     GetResponse {
         state: Some(OperationalState {
-            neighbors: ops.neighbors.into_iter().map(|(addr, state, prefixes, hold_time)| {
+            neighbors: ops.neighbors.into_iter().map(|n| {
                 BgpNeighborSummary {
-                    peer_address: addr,
-                    state,
-                    prefixes_received: prefixes,
-                    negotiated_hold_time: hold_time,
+                    peer_address: n.peer_address,
+                    state: n.session_state,
+                    prefixes_received: n.prefixes_received,
+                    negotiated_hold_time: n.negotiated_hold_time,
+                    stale_route_count: n.stale_route_count,
+                    stalepath_timer_remaining: n.stalepath_timer_remaining,
+                    gr_state: n.gr_state,
+                    tcp_md5_enabled: n.tcp_md5_enabled,
                 }
             }).collect(),
             loc_rib: ops.loc_rib.into_iter().map(|(prefix, next_hop, as_path, local_pref)| {
                 RibEntry { prefix, next_hop, as_path, local_pref }
             }).collect(),
+            selection_deferral_time: ops.selection_deferral_time,
         }),
     }
 }
