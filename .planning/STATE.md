@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.0
 milestone_name: Graceful Restart & Session Hardening
 status: unknown
-stopped_at: Completed 13-01-PLAN.md (TCP-MD5 core implementation)
-last_updated: "2026-03-21T00:28:55.655Z"
+stopped_at: Completed 13-02-PLAN.md (TCP-MD5 Containerlab validation)
+last_updated: "2026-03-21T00:37:34.259Z"
 progress:
   total_phases: 4
-  completed_phases: 0
+  completed_phases: 1
   total_plans: 2
-  completed_plans: 1
+  completed_plans: 2
 ---
 
 # Project State: OpenRouter
@@ -41,6 +41,7 @@ Plan: 2 of 2 (Plan 01 complete)
 | 13-tcp-md5-authentication | 1/2 | 26min | 26min |
 
 *Updated after each plan completion*
+| Phase 13-tcp-md5-authentication P02 | 7 | 2 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -53,6 +54,7 @@ Plan: 2 of 2 (Plan 01 complete)
 - 2026-03-20: TCP-AO deferred to v2.1 — FRR interop status (issue #7240) unverified; inline FFI struct adds complexity
 - [Phase 13-tcp-md5-authentication]: TcpMd5Sig struct defined locally in src/tcp_md5.rs — libc 0.2 has TCP_MD5SIG constant but no struct binding
 - [Phase 13-tcp-md5-authentication]: connect_with_md5 test uses sync setsockopt-only pattern to avoid TCP-MD5 SYN-drop timeout on unlistened ports
+- [Phase 13-tcp-md5-authentication]: Separate auth topology avoids contaminating 306-test baseline — topology-auth.clab.yml is independent from topology.clab.yml
 
 ### Pending Todos
 
@@ -65,6 +67,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-21T00:28:55.645Z
-Stopped at: Completed 13-01-PLAN.md (TCP-MD5 core implementation)
+Last session: 2026-03-21T00:37:34.253Z
+Stopped at: Completed 13-02-PLAN.md (TCP-MD5 Containerlab validation)
 Resume file: None
