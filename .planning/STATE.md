@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.0
 milestone_name: Graceful Restart & Session Hardening
 status: unknown
-stopped_at: "Completed 15-01-PLAN.md (GR restarting speaker foundation: R bit, HardReset, state file)"
-last_updated: "2026-03-21T05:19:43.751Z"
+stopped_at: "Completed 15-02-PLAN.md (Selection Deferral Timer, EoR-to-all-peers, NOTIFICATION GR)"
+last_updated: "2026-03-21T05:29:00.000Z"
 progress:
   total_phases: 4
   completed_phases: 2
   total_plans: 8
-  completed_plans: 6
+  completed_plans: 7
 ---
 
 # Project State: OpenRouter
@@ -24,7 +24,7 @@ See: .planning/PROJECT.md (updated 2026-03-20)
 ## Current Position
 
 Phase: 15 (gr-restarting-speaker-and-notification-gr) — EXECUTING
-Plan: 1 of 3
+Plan: 2 of 3
 
 ## Performance Metrics
 
@@ -45,6 +45,7 @@ Plan: 1 of 3
 | Phase 14-gr-capability-helper-role-and-enhanced-route-refresh P01 | 25min | 2 tasks | 14 files |
 | Phase 14-gr-capability-helper-role-and-enhanced-route-refresh P02 | 35min | 2 tasks | 2 files |
 | Phase 15-gr-restarting-speaker-and-notification-gr P01 | 6min | 2 tasks | 11 files |
+| Phase 15-gr-restarting-speaker-and-notification-gr P02 | 8min | 2 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -68,6 +69,9 @@ Plan: 1 of 3
 - [Phase 15-gr-restarting-speaker-and-notification-gr]: gr_state module instead of inline in main.rs: allows unit testing detect_restart() without tokio::main complexity
 - [Phase 15-gr-restarting-speaker-and-notification-gr]: is_restarting uses serde(skip): not deserialized from TOML, set programmatically after detect_restart() call in main
 - [Phase 15-gr-restarting-speaker-and-notification-gr]: HardReset capability advertised after EnhancedRouteRefresh in build_open: extends existing ordering without disrupting code-64-before-code-70 invariant
+- [Phase 15-gr-restarting-speaker-and-notification-gr]: handle_peer_down_with_reason() wraps handle_peer_down() — Hard Reset intercepts before GR stale retention path; cleaner than modifying handle_peer_down() directly
+- [Phase 15-gr-restarting-speaker-and-notification-gr]: deferral_pending_peers populated from PeerUp events only (not from config) — per RESEARCH.md Pitfall 6: prevents non-reconnecting peers from blocking deferral indefinitely
+- [Phase 15-gr-restarting-speaker-and-notification-gr]: send_outbound_updates_deferral_aware() delegates to send_outbound_updates() when inactive — zero overhead on non-restarting path
 
 ### Pending Todos
 

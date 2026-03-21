@@ -90,7 +90,7 @@ Plans:
   2. Route advertisements to non-GR peers are withheld until either all GR-capable peers have sent EoR or the Selection_Deferral_Timer fires — no premature route export during the deferral window
   3. OpenRouter sends EoR to all peers after completing initial route advertisement following restart, signaling convergence
   4. Sending a CEASE NOTIFICATION (without Hard Reset subcode) from a GR-capable peer causes OpenRouter to retain stale routes as if TCP dropped; a Hard Reset NOTIFICATION causes immediate stale flush
-**Plans:** 1/3 plans executed
+**Plans:** 2/3 plans executed
 Plans:
 - [ ] 15-01-PLAN.md — Config, restart detection, R bit in build_open, Hard Reset capability
 - [ ] 15-02-PLAN.md — Selection Deferral Timer, EoR to all peers, NOTIFICATION GR session handling
@@ -127,7 +127,7 @@ Plans:
 | 12. Route Refresh, MRAI, Policy, and Interop Validation | v1.1 | 4/4 | Complete | 2026-03-20 |
 | 13. TCP-MD5 Authentication | v2.0 | 2/2 | Complete | 2026-03-21 |
 | 14. GR Capability, Helper Role, and Enhanced Route Refresh | v2.0 | 3/3 | Complete | 2026-03-21 |
-| 15. GR Restarting Speaker and NOTIFICATION GR | 1/3 | In Progress|  | - |
+| 15. GR Restarting Speaker and NOTIFICATION GR | 2/3 | In Progress|  | - |
 | 16. GR and Auth Observability | v2.0 | 0/TBD | Not started | - |
 
 ---

@@ -20,14 +20,14 @@ Requirements for Graceful Restart & Session Hardening milestone.
 ### Graceful Restart — Restarting Speaker
 
 - [x] **GR-08**: Router sets R (Restart) bit in GR capability when restarting after a failure
-- [ ] **GR-09**: Router defers best-path selection (Selection_Deferral_Timer) until all GR-capable peers send EoR or timer expires
-- [ ] **GR-10**: Router sends EoR to all peers after completing initial route advertisement on restart
+- [x] **GR-09**: Router defers best-path selection (Selection_Deferral_Timer) until all GR-capable peers send EoR or timer expires
+- [x] **GR-10**: Router sends EoR to all peers after completing initial route advertisement on restart
 - [x] **GR-11**: Selection_Deferral_Timer is configurable (default 360s) and exposed via gRPC
 
 ### Graceful Restart — NOTIFICATION (RFC 8538)
 
 - [x] **GR-12**: Router supports Hard Reset subcode (cease/6) to signal non-graceful session termination
-- [ ] **GR-13**: Router treats NOTIFICATION from GR-capable peer as graceful event (retain routes) unless Hard Reset
+- [x] **GR-13**: Router treats NOTIFICATION from GR-capable peer as graceful event (retain routes) unless Hard Reset
 
 ### Enhanced Route Refresh (unlocked by GR)
 
@@ -85,11 +85,11 @@ Which phases cover which requirements. Updated during roadmap creation.
 | GR-06 | Phase 14 | Complete |
 | GR-07 | Phase 14 | Complete |
 | GR-08 | Phase 15 | Complete |
-| GR-09 | Phase 15 | Pending |
-| GR-10 | Phase 15 | Pending |
+| GR-09 | Phase 15 | Complete |
+| GR-10 | Phase 15 | Complete |
 | GR-11 | Phase 15 | Complete |
 | GR-12 | Phase 15 | Complete |
-| GR-13 | Phase 15 | Pending |
+| GR-13 | Phase 15 | Complete |
 | GR-14 | Phase 14 | Complete |
 | GR-15 | Phase 14 | Complete |
 | AUTH-01 | Phase 13 | Complete |
