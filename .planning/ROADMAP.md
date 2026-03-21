@@ -75,7 +75,11 @@ Plans:
   3. When the stalepath timer expires before the peer reconnects, stale routes are flushed and withdrawals are sent to other peers within one timer tick
   4. OpenRouter's OPEN message includes both capability code 64 (GR) and capability code 70 (Enhanced Route Refresh); a peer that advertises only code 70 without code 64 does not cause incorrect behavior
   5. BIRD (which applies stricter RFC validation than FRR on first failure) also retains stale routes correctly through a restart cycle
-**Plans**: TBD
+**Plans:** 3 plans
+Plans:
+- [ ] 14-01-PLAN.md — GR capability encoding, config fields, Route is_stale, AdjRibIn stale methods
+- [ ] 14-02-PLAN.md — RibManager GR state machine, stalepath timer, EoR detection
+- [ ] 14-03-PLAN.md — Containerlab GR integration tests (FRR + BIRD restart cycles)
 
 ### Phase 15: GR Restarting Speaker and NOTIFICATION GR
 **Goal**: OpenRouter itself can restart gracefully — setting the R bit, deferring route selection until GR-capable peers send EoR, and treating NOTIFICATION messages from GR-capable peers as graceful events unless Hard Reset is signaled
@@ -86,7 +90,11 @@ Plans:
   2. Route advertisements to non-GR peers are withheld until either all GR-capable peers have sent EoR or the Selection_Deferral_Timer fires — no premature route export during the deferral window
   3. OpenRouter sends EoR to all peers after completing initial route advertisement following restart, signaling convergence
   4. Sending a CEASE NOTIFICATION (without Hard Reset subcode) from a GR-capable peer causes OpenRouter to retain stale routes as if TCP dropped; a Hard Reset NOTIFICATION causes immediate stale flush
-**Plans**: TBD
+**Plans:** 3 plans
+Plans:
+- [ ] 14-01-PLAN.md — GR capability encoding, config fields, Route is_stale, AdjRibIn stale methods
+- [ ] 14-02-PLAN.md — RibManager GR state machine, stalepath timer, EoR detection
+- [ ] 14-03-PLAN.md — Containerlab GR integration tests (FRR + BIRD restart cycles)
 
 ### Phase 16: GR and Auth Observability
 **Goal**: Per-peer GR state and TCP-MD5 authentication status are visible in gRPC GetOperationalState so operational behavior can be verified without inspecting internal state
@@ -95,7 +103,11 @@ Plans:
 **Success Criteria** (what must be TRUE):
   1. `GetOperationalState` for a GR-capable peer in the stale-retention window returns non-zero `stale_route_count` and a decreasing `stalepath_timer_remaining` value
   2. `GetOperationalState` for a peer with TCP-MD5 enabled returns `tcp_md5_enabled: true`; for a peer without authentication it returns `tcp_md5_enabled: false`
-**Plans**: TBD
+**Plans:** 3 plans
+Plans:
+- [ ] 14-01-PLAN.md — GR capability encoding, config fields, Route is_stale, AdjRibIn stale methods
+- [ ] 14-02-PLAN.md — RibManager GR state machine, stalepath timer, EoR detection
+- [ ] 14-03-PLAN.md — Containerlab GR integration tests (FRR + BIRD restart cycles)
 
 ## Progress
 
@@ -115,7 +127,7 @@ Plans:
 | 10. Attribute Completeness | v1.1 | 3/3 | Complete | 2026-03-20 |
 | 11. Capability Tracking and Session State | v1.1 | 2/2 | Complete | 2026-03-20 |
 | 12. Route Refresh, MRAI, Policy, and Interop Validation | v1.1 | 4/4 | Complete | 2026-03-20 |
-| 13. TCP-MD5 Authentication | 2/2 | Complete   | 2026-03-21 | - |
+| 13. TCP-MD5 Authentication | 2/2 | Complete    | 2026-03-21 | - |
 | 14. GR Capability, Helper Role, and Enhanced Route Refresh | v2.0 | 0/TBD | Not started | - |
 | 15. GR Restarting Speaker and NOTIFICATION GR | v2.0 | 0/TBD | Not started | - |
 | 16. GR and Auth Observability | v2.0 | 0/TBD | Not started | - |
