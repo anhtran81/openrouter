@@ -113,7 +113,7 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 
 ## Current State
 
-v2.0 Phase 15 complete — GR restarting speaker shipped. The router is a fully RFC-compliant BGP speaker with:
+v2.0 complete — Graceful Restart & Session Hardening shipped. The router is a fully RFC-compliant BGP speaker with:
 - Complete attribute pipeline (unknown forwarding, Extended/Large Communities, AS4 interop)
 - Per-session capability tracking and negotiated state
 - Route Refresh with Enhanced markers
@@ -125,6 +125,7 @@ v2.0 Phase 15 complete — GR restarting speaker shipped. The router is a fully 
 - GR capability (code 64) and Enhanced Route Refresh (code 70) advertised atomically
 - Graceful Restart restarting speaker (RFC 4724) — R bit, Selection Deferral Timer, EoR broadcast
 - NOTIFICATION-based GR (RFC 8538) — Hard Reset distinction, graceful CEASE handling
+- GR and Auth observability via gRPC GetOperationalState (stale counts, timer remaining, auth status)
 
 ---
-*Last updated: 2026-03-21 after Phase 15 GR Restarting Speaker complete*
+*Last updated: 2026-03-21 after v2.0 milestone complete*
