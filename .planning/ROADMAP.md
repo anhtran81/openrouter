@@ -103,9 +103,9 @@ Plans:
 **Success Criteria** (what must be TRUE):
   1. `GetOperationalState` for a GR-capable peer in the stale-retention window returns non-zero `stale_route_count` and a decreasing `stalepath_timer_remaining` value
   2. `GetOperationalState` for a peer with TCP-MD5 enabled returns `tcp_md5_enabled: true`; for a peer without authentication it returns `tcp_md5_enabled: false`
-**Plans:** TBD
+**Plans:** 1 plan
 Plans:
-- TBD — planned in Phase 16 planning
+- [ ] 16-01-PLAN.md — Proto extension, OperationalState struct, RibCommand GetGrState, handler wiring
 
 ## Progress
 
@@ -127,8 +127,8 @@ Plans:
 | 12. Route Refresh, MRAI, Policy, and Interop Validation | v1.1 | 4/4 | Complete | 2026-03-20 |
 | 13. TCP-MD5 Authentication | v2.0 | 2/2 | Complete | 2026-03-21 |
 | 14. GR Capability, Helper Role, and Enhanced Route Refresh | v2.0 | 3/3 | Complete | 2026-03-21 |
-| 15. GR Restarting Speaker and NOTIFICATION GR | 3/3 | Complete   | 2026-03-21 | - |
-| 16. GR and Auth Observability | v2.0 | 0/TBD | Not started | - |
+| 15. GR Restarting Speaker and NOTIFICATION GR | v2.0 | 3/3 | Complete | 2026-03-21 |
+| 16. GR and Auth Observability | v2.0 | 0/1 | Not started | - |
 
 ---
 
