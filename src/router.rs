@@ -100,7 +100,7 @@ impl Router {
                                     negotiated_hold_time_secs: 0,
                                 });
                             }
-                            let _ = rib_tx.try_send(RibCommand::PeerDown { peer: peer_addr });
+                            let _ = rib_tx.try_send(RibCommand::PeerDown { peer: peer_addr, reason });
                         }
                         PeerEvent::UpdateReceived { peer_addr, update } => {
                             // UPDATE is already forwarded to RibManager directly by peer_session_task.

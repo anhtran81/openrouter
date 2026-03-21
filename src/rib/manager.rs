@@ -38,6 +38,7 @@ pub enum RibCommand {
     },
     PeerDown {
         peer: SocketAddr,
+        reason: crate::bgp::fsm::SessionDownReason,
     },
     PeerUp {
         peer: SocketAddr,
@@ -281,8 +282,8 @@ impl RibManager {
                             RibCommand::UpdateReceived { peer, update, peer_info, route_source } => {
                                 self.handle_update(peer, update, peer_info, route_source);
                             }
-                            RibCommand::PeerDown { peer } => {
-                                self.handle_peer_down(peer);
+                            RibCommand::PeerDown { peer, reason } => {
+                                self.handle_peer_down_with_reason(peer, reason);
                             }
                             RibCommand::PeerUp { peer, sender, peer_info } => {
                                 // GR: if peer was in StaleRetention, cancel timer and resume
@@ -614,6 +615,32 @@ impl RibManager {
         self.send_outbound_updates(&prev_prefixes);
         // Sync FIB with updated Loc-RIB
         self.trigger_fib_sync();
+    }
+
+    /// Handle peer down with reason for GR NOTIFICATION classification (RFC 8538).
+    ///
+    /// - GR-capable peer + NotificationReceivedGraceful → retain stale routes (same as TCP drop)
+    /// - GR-capable peer + NotificationReceived (Hard Reset) → flush routes immediately
+    /// - Non-GR peer → always flush (existing behavior)
+    pub fn handle_peer_down_with_reason(
+        &mut self,
+        peer: SocketAddr,
+        reason: crate::bgp::fsm::SessionDownReason,
+    ) {
+        use crate::bgp::fsm::SessionDownReason;
+        let gr_state = self.gr_states.get(&peer).cloned().unwrap_or(GrState::NotCapable);
+
+        // Hard Reset NOTIFICATION on a GR-capable peer → flush immediately (RFC 8538 §5.1)
+        let is_hard_reset_flush = matches!(reason, SessionDownReason::NotificationReceived)
+            && matches!(gr_state, GrState::Normal | GrState::StaleRetention { .. });
+        if is_hard_reset_flush {
+            tracing::info!(%peer, "GR: Hard Reset NOTIFICATION — flushing stale routes immediately");
+            self.handle_peer_down_non_gr(peer);
+            return;
+        }
+
+        // All other cases delegate to the existing GR-aware handler
+        self.handle_peer_down(peer);
     }
 
     pub fn handle_peer_down(&mut self, peer: SocketAddr) {
@@ -4144,5 +4171,87 @@ mod gr_tests {
         let stored = mgr.peer_capabilities.get(&peer_a()).unwrap();
         assert!(stored.peer_supports_enhanced_route_refresh,
             "peer_supports_enhanced_route_refresh must be stored in peer_capabilities");
+    }
+
+    // ── NOTIFICATION GR handling tests ───────────────────────────────────────
+
+    fn setup_gr_peer_with_routes(mgr: &mut RibManager) {
+        // Set up a GR-capable peer in Normal state with a route in Adj-RIB-In
+        mgr.gr_states.insert(peer_a(), GrState::Normal);
+        let peer_info = make_gr_peer_info(peer_a());
+        mgr.peer_capabilities.insert(peer_a(), peer_info.clone());
+        let prefix = prefix_10_24();
+        let route = Route {
+            prefix,
+            attributes: vec![PathAttribute::NextHop("10.0.0.1".parse().unwrap())],
+            source: RouteSource::Ebgp { remote_as: 65001 },
+            peer_info: peer_info.clone(),
+            received_at: std::time::Instant::now(),
+            is_stale: false,
+        };
+        mgr.adj_rib_in.insert(peer_a(), prefix, route);
+    }
+
+    #[test]
+    fn test_notification_gr_peer_retains_stale() {
+        // GR-capable peer with NotificationReceivedGraceful reason retains stale routes
+        use crate::bgp::fsm::SessionDownReason;
+        let (mut mgr, _tx) = make_rib_manager_no_channel();
+        setup_gr_peer_with_routes(&mut mgr);
+
+        mgr.handle_peer_down_with_reason(peer_a(), SessionDownReason::NotificationReceivedGraceful);
+
+        // Routes should be retained (marked stale) in Adj-RIB-In
+        let routes = mgr.adj_rib_in.peer_routes(peer_a());
+        assert!(!routes.is_empty(), "GR peer NOTIFICATION (non-hard-reset) must retain stale routes");
+        assert!(
+            matches!(mgr.gr_states.get(&peer_a()), Some(GrState::StaleRetention { .. })),
+            "GR state must be StaleRetention after graceful NOTIFICATION"
+        );
+    }
+
+    #[test]
+    fn test_hard_reset_notification_flushes_routes() {
+        // GR-capable peer with NotificationReceived (Hard Reset path) flushes routes
+        use crate::bgp::fsm::SessionDownReason;
+        let (mut mgr, _tx) = make_rib_manager_no_channel();
+        setup_gr_peer_with_routes(&mut mgr);
+
+        mgr.handle_peer_down_with_reason(peer_a(), SessionDownReason::NotificationReceived);
+
+        // Routes should be flushed
+        let routes = mgr.adj_rib_in.peer_routes(peer_a());
+        assert!(routes.is_empty(), "GR peer Hard Reset NOTIFICATION must flush routes");
+        assert!(
+            !matches!(mgr.gr_states.get(&peer_a()), Some(GrState::StaleRetention { .. })),
+            "GR state must NOT be StaleRetention after Hard Reset NOTIFICATION"
+        );
+    }
+
+    #[test]
+    fn test_notification_non_gr_peer_flushes() {
+        // Non-GR peer always flushes regardless of reason
+        use crate::bgp::fsm::SessionDownReason;
+        let (mut mgr, _tx) = make_rib_manager_no_channel();
+        // Set up non-GR peer (peer_supports_gr=false)
+        mgr.gr_states.insert(peer_a(), GrState::NotCapable);
+        let peer_info = PeerInfo { peer_supports_gr: false, ..make_gr_peer_info(peer_a()) };
+        mgr.peer_capabilities.insert(peer_a(), peer_info.clone());
+        let prefix = prefix_10_24();
+        let route = Route {
+            prefix,
+            attributes: vec![PathAttribute::NextHop("10.0.0.1".parse().unwrap())],
+            source: RouteSource::Ebgp { remote_as: 65001 },
+            peer_info: peer_info.clone(),
+            received_at: Instant::now(),
+            is_stale: false,
+        };
+        mgr.adj_rib_in.insert(peer_a(), prefix, route);
+
+        mgr.handle_peer_down_with_reason(peer_a(), SessionDownReason::NotificationReceivedGraceful);
+
+        // Routes should be flushed for non-GR peer
+        let routes = mgr.adj_rib_in.peer_routes(peer_a());
+        assert!(routes.is_empty(), "Non-GR peer must flush routes regardless of reason");
     }
 }

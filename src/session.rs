@@ -178,6 +178,9 @@ async fn execute_actions(
                     .any(|c| matches!(c, Capability::GracefulRestart { .. }));
                 let peer_supports_enhanced_route_refresh = peer_open.capabilities.iter()
                     .any(|c| matches!(c, Capability::EnhancedRouteRefresh));
+                // RFC 8538: record whether the established peer supports GR, for
+                // NOTIFICATION classification on session down.
+                session_state.peer_supports_gr = peer_supports_gr;
                 session_state.peer_info = Some(PeerInfo {
                     peer_addr: SocketAddr::new((*peer_addr).into(), 179),
                     bgp_id: peer_open.bgp_id,
@@ -201,11 +204,26 @@ async fn execute_actions(
                     .ok();
             }
             Action::ReportSessionDown(reason) => {
+                // RFC 8538: enrich NotificationReceived to NotificationReceivedGraceful
+                // when the established peer supports GR and the notification is NOT a Hard Reset.
+                let effective_reason = if matches!(reason, crate::bgp::fsm::SessionDownReason::NotificationReceived) {
+                    if let Some(ref notif) = session_state.last_notification {
+                        if !notif.is_hard_reset() && session_state.peer_supports_gr {
+                            crate::bgp::fsm::SessionDownReason::NotificationReceivedGraceful
+                        } else {
+                            reason
+                        }
+                    } else {
+                        reason
+                    }
+                } else {
+                    reason
+                };
                 let sock_addr = SocketAddr::new((*peer_addr).into(), 179);
                 peer_tx
                     .send(PeerEvent::SessionDown {
                         peer_addr: sock_addr,
-                        reason,
+                        reason: effective_reason,
                     })
                     .await
                     .ok();
@@ -231,6 +249,10 @@ struct SessionState {
     peer_is_ibgp: bool,
     peer_info: Option<PeerInfo>,
     remote_as: u32,
+    /// Last NOTIFICATION received from the peer (used for GR NOTIFICATION classification).
+    last_notification: Option<NotificationMessage>,
+    /// True once we receive ReportSessionEstablished with GR capability in peer OPEN.
+    peer_supports_gr: bool,
 }
 
 impl SessionState {
@@ -240,6 +262,8 @@ impl SessionState {
             peer_is_ibgp: false,
             peer_info: None,
             remote_as: 0,
+            last_notification: None,
+            peer_supports_gr: false,
         }
     }
 
@@ -446,6 +470,11 @@ pub async fn peer_session_task(
                                 }
                             }
                         } else {
+                            // RFC 8538: capture NOTIFICATION before FSM dispatch so
+                            // ReportSessionDown enrichment can inspect it.
+                            if let BgpMessage::Notification(ref notif) = msg {
+                                session_state.last_notification = Some(notif.clone());
+                            }
                             let event = msg_to_event(msg);
                             let actions = fsm.handle(event);
                             let neg = fsm.negotiated_hold_time;

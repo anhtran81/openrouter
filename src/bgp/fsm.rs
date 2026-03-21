@@ -48,7 +48,12 @@ pub enum SessionDownReason {
     ManualStop,
     HoldTimerExpired,
     SendHoldTimerExpired,
+    /// NOTIFICATION received (generic — or Hard Reset from a GR-capable peer).
+    /// RibManager treats this as flush (Hard Reset path).
     NotificationReceived,
+    /// NOTIFICATION received from a GR-capable peer, but NOT a Hard Reset subcode.
+    /// RibManager retains stale routes (same as TCP drop).
+    NotificationReceivedGraceful,
     TcpConnectionFailed,
     OpenError,
 }
