@@ -1,5 +1,6 @@
 router_id = "10.0.0.2"
 local_as = 65000
+selection_deferral_time = 15
 
 [[peers]]
 address = "10.0.0.1"
