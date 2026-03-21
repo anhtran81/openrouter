@@ -47,7 +47,7 @@ Full details: `.planning/milestones/v1.1-ROADMAP.md`
 - [x] **Phase 13: TCP-MD5 Authentication** - Authenticated BGP sessions with TCP-MD5; FRR and BIRD interop confirmed (completed 2026-03-21)
 - [x] **Phase 14: GR Capability, Helper Role, and Enhanced Route Refresh** - Stale route retention during peer restart; GR capability advertised atomically with helper behavior; Enhanced Route Refresh unblocked (completed 2026-03-21)
 - [x] **Phase 15: GR Restarting Speaker and NOTIFICATION GR** - Our own router restarts gracefully; defers route selection until peers converge; RFC 8538 NOTIFICATION handling (completed 2026-03-21)
-- [ ] **Phase 16: GR and Auth Observability** - Per-peer GR state and TCP-MD5 auth status visible in gRPC
+- [x] **Phase 16: GR and Auth Observability** - Per-peer GR state and TCP-MD5 auth status visible in gRPC (completed 2026-03-21)
 
 ## Phase Details
 
@@ -103,7 +103,7 @@ Plans:
 **Success Criteria** (what must be TRUE):
   1. `GetOperationalState` for a GR-capable peer in the stale-retention window returns non-zero `stale_route_count` and a decreasing `stalepath_timer_remaining` value
   2. `GetOperationalState` for a peer with TCP-MD5 enabled returns `tcp_md5_enabled: true`; for a peer without authentication it returns `tcp_md5_enabled: false`
-**Plans:** 1 plan
+**Plans:** 1/1 plans complete
 Plans:
 - [ ] 16-01-PLAN.md — Proto extension, OperationalState struct, RibCommand GetGrState, handler wiring
 
@@ -128,7 +128,7 @@ Plans:
 | 13. TCP-MD5 Authentication | v2.0 | 2/2 | Complete | 2026-03-21 |
 | 14. GR Capability, Helper Role, and Enhanced Route Refresh | v2.0 | 3/3 | Complete | 2026-03-21 |
 | 15. GR Restarting Speaker and NOTIFICATION GR | v2.0 | 3/3 | Complete | 2026-03-21 |
-| 16. GR and Auth Observability | v2.0 | 0/1 | Not started | - |
+| 16. GR and Auth Observability | 1/1 | Complete   | 2026-03-21 | - |
 
 ---
 

@@ -43,8 +43,8 @@ Requirements for Graceful Restart & Session Hardening milestone.
 
 ### Observability
 
-- [ ] **OBS-01**: gRPC GetOperationalState includes GR state per peer (restart timer remaining, stale route count)
-- [ ] **OBS-02**: gRPC GetOperationalState includes TCP-MD5 auth status per peer (enabled/disabled)
+- [x] **OBS-01**: gRPC GetOperationalState includes GR state per peer (restart timer remaining, stale route count)
+- [x] **OBS-02**: gRPC GetOperationalState includes TCP-MD5 auth status per peer (enabled/disabled)
 
 ## v2.1+ Requirements
 
@@ -96,8 +96,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 | AUTH-02 | Phase 13 | Complete |
 | AUTH-03 | Phase 13 | Complete |
 | AUTH-04 | Phase 13 | Complete |
-| OBS-01 | Phase 16 | Pending |
-| OBS-02 | Phase 16 | Pending |
+| OBS-01 | Phase 16 | Complete |
+| OBS-02 | Phase 16 | Complete |
 
 **Coverage:**
 - v2.0 requirements: 21 total

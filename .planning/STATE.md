@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.0
 milestone_name: Graceful Restart & Session Hardening
 status: unknown
-stopped_at: Completed 15-03-PLAN.md (GR restarting speaker and NOTIFICATION GR integration tests)
-last_updated: "2026-03-21T05:39:12.954Z"
+stopped_at: Completed 16-01-PLAN.md (GR and auth observability via gRPC GetOperationalState)
+last_updated: "2026-03-21T23:14:32.372Z"
 progress:
   total_phases: 4
-  completed_phases: 3
-  total_plans: 8
-  completed_plans: 8
+  completed_phases: 4
+  total_plans: 9
+  completed_plans: 9
 ---
 
 # Project State: OpenRouter
@@ -19,12 +19,12 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-20)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Phase 15 — gr-restarting-speaker-and-notification-gr
+**Current focus:** Phase 16 — gr-and-auth-observability
 
 ## Current Position
 
-Phase: 15 (gr-restarting-speaker-and-notification-gr) — EXECUTING
-Plan: 2 of 3
+Phase: 16 (gr-and-auth-observability) — EXECUTING
+Plan: 1 of 1
 
 ## Performance Metrics
 
@@ -47,6 +47,7 @@ Plan: 2 of 3
 | Phase 15-gr-restarting-speaker-and-notification-gr P01 | 6min | 2 tasks | 11 files |
 | Phase 15-gr-restarting-speaker-and-notification-gr P02 | 8min | 2 tasks | 4 files |
 | Phase 15-gr-restarting-speaker-and-notification-gr P03 | 10min | 1 tasks | 2 files |
+| Phase 16-gr-and-auth-observability P01 | 4min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -74,6 +75,9 @@ Plan: 2 of 3
 - [Phase 15-gr-restarting-speaker-and-notification-gr]: deferral_pending_peers populated from PeerUp events only (not from config) — per RESEARCH.md Pitfall 6: prevents non-reconnecting peers from blocking deferral indefinitely
 - [Phase 15-gr-restarting-speaker-and-notification-gr]: send_outbound_updates_deferral_aware() delegates to send_outbound_updates() when inactive — zero overhead on non-restarting path
 - [Phase 15-gr-restarting-speaker-and-notification-gr]: Containerlab GR integration test verification (Task 2) deferred by user — tests written and syntax-valid, execution requires Containerlab environment
+- [Phase 16-gr-and-auth-observability]: NeighborState struct replaces tuple in OperationalState — named fields are extensible without further refactoring
+- [Phase 16-gr-and-auth-observability]: selection_deferral_time defaults to 360s (RFC 4724) when not configured — avoids zero in proto response
+- [Phase 16-gr-and-auth-observability]: GetGrState iterates config.peers (not gr_states keys) — ensures all configured peers appear in response before first session
 
 ### Pending Todos
 
@@ -86,6 +90,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-21T05:39:12.947Z
-Stopped at: Completed 15-03-PLAN.md (GR restarting speaker and NOTIFICATION GR integration tests)
+Last session: 2026-03-21T23:14:32.366Z
+Stopped at: Completed 16-01-PLAN.md (GR and auth observability via gRPC GetOperationalState)
 Resume file: None
