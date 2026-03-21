@@ -62,6 +62,31 @@ impl AdjRibIn {
         self.tables.remove(&peer);
     }
 
+    /// Mark all routes from this peer as stale (GR helper: peer session dropped).
+    pub fn mark_peer_stale(&mut self, peer: SocketAddr) {
+        if let Some(table) = self.tables.get_mut(&peer) {
+            for route in table.values_mut() {
+                route.is_stale = true;
+            }
+        }
+    }
+
+    /// Clear stale marking on all routes from this peer (EoR received).
+    pub fn clear_peer_stale(&mut self, peer: SocketAddr) {
+        if let Some(table) = self.tables.get_mut(&peer) {
+            for route in table.values_mut() {
+                route.is_stale = false;
+            }
+        }
+    }
+
+    /// Count stale routes for a peer (observability / testing).
+    pub fn stale_count_for_peer(&self, peer: SocketAddr) -> usize {
+        self.tables.get(&peer)
+            .map(|t| t.values().filter(|r| r.is_stale).count())
+            .unwrap_or(0)
+    }
+
     /// Returns owned clones of all routes across all peers, for soft-reconfig replay.
     /// Returns Vec<(peer_addr, prefix, route_clone)>.
     pub fn all_routes_cloned(&self) -> Vec<(SocketAddr, Ipv4Network, Route)> {
@@ -117,6 +142,7 @@ mod tests {
                 peer_supports_enhanced_route_refresh: false,
             },
             received_at: Instant::now(),
+            is_stale: false,
         }
     }
 
@@ -234,5 +260,68 @@ mod tests {
         // Clones are independent of stored routes
         let (_, _, route_clone) = &result[0];
         let _ = route_clone.prefix; // can access without affecting RIB
+    }
+
+    // ── Stale marking tests ──────────────────────────────────────────────────
+
+    #[test]
+    fn test_route_is_stale_defaults_false() {
+        let pfx = prefix_10_24();
+        let route = make_route(peer_a(), pfx);
+        assert!(!route.is_stale, "Route.is_stale must default to false");
+    }
+
+    #[test]
+    fn test_mark_peer_stale() {
+        let mut rib = AdjRibIn::new();
+        let pfx1 = prefix_10_24();
+        let pfx2 = prefix_192_24();
+        // Insert 2 routes for peer A, 1 for peer B
+        rib.insert(peer_a(), pfx1, make_route(peer_a(), pfx1));
+        rib.insert(peer_a(), pfx2, make_route(peer_a(), pfx2));
+        rib.insert(peer_b(), pfx1, make_route(peer_b(), pfx1));
+
+        rib.mark_peer_stale(peer_a());
+
+        // Both peer A routes should be stale
+        assert_eq!(rib.stale_count_for_peer(peer_a()), 2);
+        // peer B route should be unchanged (not stale)
+        assert_eq!(rib.stale_count_for_peer(peer_b()), 0);
+    }
+
+    #[test]
+    fn test_clear_peer_stale() {
+        let mut rib = AdjRibIn::new();
+        let pfx1 = prefix_10_24();
+        let pfx2 = prefix_192_24();
+        rib.insert(peer_a(), pfx1, make_route(peer_a(), pfx1));
+        rib.insert(peer_a(), pfx2, make_route(peer_a(), pfx2));
+
+        rib.mark_peer_stale(peer_a());
+        assert_eq!(rib.stale_count_for_peer(peer_a()), 2);
+
+        rib.clear_peer_stale(peer_a());
+        assert_eq!(rib.stale_count_for_peer(peer_a()), 0);
+    }
+
+    #[test]
+    fn test_mark_peer_stale_nonexistent_peer() {
+        let mut rib = AdjRibIn::new();
+        // Should not panic on unknown peer
+        rib.mark_peer_stale(peer_a());
+        assert_eq!(rib.stale_count_for_peer(peer_a()), 0);
+    }
+
+    #[test]
+    fn test_stale_count_for_peer() {
+        let mut rib = AdjRibIn::new();
+        let pfx1 = prefix_10_24();
+        let pfx2 = prefix_192_24();
+        rib.insert(peer_a(), pfx1, make_route(peer_a(), pfx1));
+        rib.insert(peer_a(), pfx2, make_route(peer_a(), pfx2));
+
+        assert_eq!(rib.stale_count_for_peer(peer_a()), 0);
+        rib.mark_peer_stale(peer_a());
+        assert_eq!(rib.stale_count_for_peer(peer_a()), 2);
     }
 }

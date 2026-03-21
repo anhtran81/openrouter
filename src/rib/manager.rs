@@ -412,6 +412,7 @@ impl RibManager {
                 source: route_source.clone(),
                 peer_info: peer_info.clone(),
                 received_at: Instant::now(),
+                is_stale: false,
             };
             // Apply inbound policy — RFC 8212: eBGP routes without policy are rejected here
             let route = match policy::apply_inbound(&route, &peer_policy, &self.policy_db) {
@@ -938,6 +939,7 @@ mod tests {
             source: RouteSource::Ebgp { remote_as: 65001 },
             peer_info: make_peer_info(peer),
             received_at: Instant::now(),
+                is_stale: false,
         }
     }
 
@@ -948,6 +950,7 @@ mod tests {
             source: RouteSource::Ebgp { remote_as: 65001 },
             peer_info: make_peer_info(peer),
             received_at: Instant::now(),
+                is_stale: false,
         }
     }
 
@@ -1843,6 +1846,7 @@ mod tests {
             source: RouteSource::Ebgp { remote_as: 65001 },
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
+            is_stale: false,
         }
     }
 
@@ -2092,6 +2096,7 @@ mod tests {
             source: RouteSource::Ebgp { remote_as: 65001 },
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
+            is_stale: false,
         };
         let result = normalize_local_pref(route);
         let lp = result.attributes.iter().find_map(|a| {
@@ -2108,6 +2113,7 @@ mod tests {
             source: RouteSource::Ebgp { remote_as: 65001 },
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
+            is_stale: false,
         };
         let result = normalize_local_pref(route);
         let lp_count = result.attributes.iter().filter(|a| matches!(a, PathAttribute::LocalPref(_))).count();
@@ -2126,6 +2132,7 @@ mod tests {
             source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
+            is_stale: false,
         };
         let result = normalize_local_pref(route);
         let lp = result.attributes.iter().find_map(|a| {
@@ -2142,6 +2149,7 @@ mod tests {
             source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
+            is_stale: false,
         };
         let result = normalize_local_pref(route);
         let lp = result.attributes.iter().find_map(|a| {
@@ -2582,6 +2590,7 @@ mod tests {
             source: RouteSource::Ebgp { remote_as: 65001 },
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
+            is_stale: false,
         };
         assert!(should_reflect(&route, target_ip, &config),
             "eBGP-sourced route must be reflected to non-client");
@@ -2599,6 +2608,7 @@ mod tests {
             source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::new(10, 0, 0, 1) },
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
+            is_stale: false,
         };
         assert!(should_reflect(&route, target_ip, &config),
             "client-sourced route must be reflected to non-client");
@@ -2617,6 +2627,7 @@ mod tests {
             source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::new(10, 0, 0, 2) },
             peer_info: make_peer_info(peer_b()),
             received_at: std::time::Instant::now(),
+            is_stale: false,
         };
         assert!(should_reflect(&route, client_ip, &config),
             "non-client-sourced route must be reflected to client");
@@ -2633,6 +2644,7 @@ mod tests {
             source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
+            is_stale: false,
         }
     }
 
@@ -2922,6 +2934,7 @@ mod soft_reconfig_tests {
                 peer_supports_enhanced_route_refresh: false,
             },
             received_at: Instant::now(),
+                is_stale: false,
         }
     }
 
@@ -3049,6 +3062,7 @@ mod route_refresh_tests {
                 peer_supports_enhanced_route_refresh: false,
             },
             received_at: Instant::now(),
+                is_stale: false,
         }
     }
 
@@ -3439,6 +3453,7 @@ mod mrai_tests {
             source: RouteSource::Ebgp { remote_as: 65001 },
             peer_info: make_peer_info(),
             received_at: StdInstant::now(),
+                is_stale: false,
         };
         mgr.adj_rib_out.set_routes(peer_a(), vec![route]);
 

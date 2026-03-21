@@ -40,6 +40,9 @@ pub struct Route {
     pub source: RouteSource,
     pub peer_info: PeerInfo,
     pub received_at: Instant,
+    /// True when this route has been retained from a GR peer that is currently restarting.
+    /// Stale routes are replaced or removed when the peer re-advertises or EoR is received.
+    pub is_stale: bool,
 }
 
 impl Route {
@@ -148,6 +151,7 @@ mod tests {
             source: RouteSource::Ebgp { remote_as: 65001 },
             peer_info: make_peer_info(),
             received_at: Instant::now(),
+            is_stale: false,
         }
     }
 
@@ -162,6 +166,7 @@ mod tests {
             source: ibgp_source(),
             peer_info: make_peer_info(),
             received_at: Instant::now(),
+            is_stale: false,
         }
     }
 

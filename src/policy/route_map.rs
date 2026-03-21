@@ -234,6 +234,7 @@ mod tests {
             source: RouteSource::Ebgp { remote_as: 65001 },
             peer_info: make_peer_info(),
             received_at: Instant::now(),
+            is_stale: false,
         }
     }
 

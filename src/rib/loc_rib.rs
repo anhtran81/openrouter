@@ -73,6 +73,7 @@ mod tests {
                 peer_supports_enhanced_route_refresh: false,
             },
             received_at: Instant::now(),
+            is_stale: false,
         }
     }
 

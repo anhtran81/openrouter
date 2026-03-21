@@ -101,6 +101,7 @@ mod tests {
             source: RouteSource::Ebgp { remote_as: 65001 },
             peer_info: make_peer_info(),
             received_at: Instant::now(),
+            is_stale: false,
         }
     }
 
@@ -111,6 +112,7 @@ mod tests {
             source: RouteSource::Ibgp { remote_as: 65000, peer_addr: std::net::Ipv4Addr::UNSPECIFIED },
             peer_info: make_peer_info(),
             received_at: Instant::now(),
+            is_stale: false,
         }
     }
 
