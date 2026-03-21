@@ -55,6 +55,10 @@ pub struct PeerConfig {
     /// MRAI in seconds (RFC 4271 SS9.2.1.1). None = RFC default (30s eBGP, 5s iBGP).
     #[serde(default)]
     pub mrai_interval: Option<u64>,
+    /// TCP-MD5 password (RFC 2385). None = no authentication.
+    /// Validated at config load: non-empty, max 80 bytes (TCP_MD5SIG_MAXKEYLEN limit).
+    #[serde(default)]
+    pub password: Option<String>,
 }
 
 fn default_connect_retry_interval() -> u64 { 30 }
@@ -436,6 +440,60 @@ remote_as = 65001
         let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\nmanagement_addr=\"0.0.0.0:50051\"";
         let c: RouterConfig = toml::from_str(toml).unwrap();
         assert_eq!(c.management_addr, Some("0.0.0.0:50051".to_string()));
+    }
+
+    // ── TCP-MD5 password config tests ────────────────────────────────────────
+
+    /// Helper that applies the same validation logic as main.rs to a PeerConfig password.
+    fn validate_peer_password(pw: &str) -> Result<(), String> {
+        if pw.is_empty() {
+            return Err("empty password".to_string());
+        }
+        if pw.as_bytes().len() > 80 {
+            return Err("password exceeds 80 bytes".to_string());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn password_validation_rejects_empty() {
+        assert!(validate_peer_password("").is_err());
+    }
+
+    #[test]
+    fn password_validation_rejects_oversized() {
+        // 81-byte password (a * 81) must be rejected
+        let pw = "a".repeat(81);
+        assert!(validate_peer_password(&pw).is_err());
+    }
+
+    #[test]
+    fn password_validation_accepts_max_length() {
+        // Exactly 80 bytes must succeed
+        let pw = "a".repeat(80);
+        assert!(validate_peer_password(&pw).is_ok());
+    }
+
+    #[test]
+    fn peer_password_field_deserializes() {
+        let toml = r#"
+router_id = "10.0.0.1"
+local_as = 65000
+
+[[peers]]
+address = "10.0.0.2"
+remote_as = 65001
+password = "secret"
+"#;
+        let config: RouterConfig = toml::from_str(toml).unwrap();
+        assert_eq!(config.peers[0].password, Some("secret".to_string()));
+    }
+
+    #[test]
+    fn peer_password_absent_is_none() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001";
+        let config: RouterConfig = toml::from_str(toml).unwrap();
+        assert_eq!(config.peers[0].password, None);
     }
 
     // ── Existing tests ───────────────────────────────────────────────────────
