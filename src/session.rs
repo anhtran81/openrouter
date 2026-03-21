@@ -359,24 +359,39 @@ pub async fn peer_session_task(
                             let payload = payload.clone();
                             match parse_update(&payload, session_state.peer_is_ibgp) {
                                 Ok(parsed) => {
+                                    // RFC 4724 §2: detect End-of-RIB marker.
+                                    // Empty UPDATE (no withdrawn, no attributes, no NLRI) = EoR.
+                                    let is_eor = parsed.withdrawn.is_empty()
+                                        && parsed.attributes.is_empty()
+                                        && parsed.nlri.is_empty();
+
                                     // Send to RIB manager if channel available
                                     if let Some(ref rib_tx) = rib_tx {
                                         if let Some(ref peer_info) = session_state.peer_info {
-                                            let _ = rib_tx.try_send(RibCommand::UpdateReceived {
-                                                peer: peer_info.peer_addr,
-                                                update: parsed.clone(),
-                                                peer_info: peer_info.clone(),
-                                                route_source: session_state.route_source(),
-                                            });
+                                            if is_eor {
+                                                let _ = rib_tx.try_send(RibCommand::EorReceived {
+                                                    peer: peer_info.peer_addr,
+                                                });
+                                            } else {
+                                                let _ = rib_tx.try_send(RibCommand::UpdateReceived {
+                                                    peer: peer_info.peer_addr,
+                                                    update: parsed.clone(),
+                                                    peer_info: peer_info.clone(),
+                                                    route_source: session_state.route_source(),
+                                                });
+                                            }
                                         }
                                     }
-                                    // Send UpdateReceived PeerEvent for observers
-                                    let sock_addr = SocketAddr::new(config.address.into(), 179);
-                                    let _ = peer_tx.try_send(PeerEvent::UpdateReceived {
-                                        peer_addr: sock_addr,
-                                        update: parsed,
-                                    });
-                                    // Fire FSM UpdateMsg event (resets hold timer)
+                                    // Send UpdateReceived PeerEvent for observers (non-EoR only)
+                                    if !is_eor {
+                                        let sock_addr = SocketAddr::new(config.address.into(), 179);
+                                        let _ = peer_tx.try_send(PeerEvent::UpdateReceived {
+                                            peer_addr: sock_addr,
+                                            update: parsed,
+                                        });
+                                    }
+                                    // ALWAYS fire FSM UpdateMsg event — EoR is a valid UPDATE
+                                    // and MUST reset the hold timer (RFC 4724 §2)
                                     let actions = fsm.handle(Event::UpdateMsg);
                                     let neg = fsm.negotiated_hold_time;
                                     if execute_actions(actions, &mut framed, &mut hold_timer,
