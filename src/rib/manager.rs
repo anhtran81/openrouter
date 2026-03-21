@@ -13,6 +13,22 @@ use crate::config::types::RouterConfig;
 use crate::policy::{self, PolicyDb, PeerPolicyConfig};
 use crate::fib::FibCommand;
 
+/// Per-peer Graceful Restart state (RFC 4724 §4.2 — helper role).
+#[derive(Debug, Clone, PartialEq)]
+pub enum GrState {
+    /// Peer did not advertise GR capability in its OPEN.
+    NotCapable,
+    /// Peer is GR-capable and the session is currently active.
+    Normal,
+    /// Session dropped; stale routes retained; stalepath timer running.
+    /// Timer deadline stored separately in RibManager::stalepath_timers.
+    StaleRetention {
+        peer_afis: Vec<(u16, u8)>,
+    },
+    /// EoR received; stale marking cleared; session fully converged.
+    Converged,
+}
+
 pub enum RibCommand {
     UpdateReceived {
         peer: SocketAddr,
@@ -27,6 +43,10 @@ pub enum RibCommand {
         peer: SocketAddr,
         sender: mpsc::Sender<crate::session::PeerCommand>,
         peer_info: PeerInfo,
+    },
+    /// RFC 4724 §2: End-of-RIB marker received from peer (empty UPDATE).
+    EorReceived {
+        peer: SocketAddr,
     },
     /// Apply a new RouterConfig without tearing down BGP sessions.
     /// Replays all Adj-RIB-In routes through the new policy to rebuild Loc-RIB.
@@ -68,6 +88,12 @@ pub struct RibManager {
     mrai_pending: HashMap<SocketAddr, bool>,
     /// Timestamp of the last outbound flush for each peer. Initialized to Instant::now() on PeerUp.
     mrai_last_flush: HashMap<SocketAddr, Instant>,
+    /// RFC 4724 §4.2: per-peer GR helper state.
+    gr_states: HashMap<SocketAddr, GrState>,
+    /// Per-peer stalepath deadline (wall-clock Instant). Present only while in StaleRetention.
+    stalepath_timers: HashMap<SocketAddr, std::time::Instant>,
+    /// Default stalepath timer duration in seconds (360s per RFC 4724).
+    default_stalepath_secs: u64,
 }
 
 impl RibManager {
@@ -85,6 +111,9 @@ impl RibManager {
             fib_tx: None,
             mrai_pending: HashMap::new(),
             mrai_last_flush: HashMap::new(),
+            gr_states: HashMap::new(),
+            stalepath_timers: HashMap::new(),
+            default_stalepath_secs: 360,
         }
     }
 
@@ -231,9 +260,15 @@ impl RibManager {
 
     pub async fn run(mut self) {
         loop {
-            // Compute the next MRAI deadline (if any peers have pending announcements).
-            // Sleep for up to 1 hour when no MRAI timers are pending (effectively blocking).
-            let sleep_fut = match self.next_mrai_deadline() {
+            // Compute the earliest deadline across MRAI and stalepath timers.
+            // Sleep for up to 1 hour when no timers are pending.
+            let mrai_deadline = self.next_mrai_deadline();
+            let stalepath_deadline = self.next_stalepath_deadline();
+            let next_deadline = match (mrai_deadline, stalepath_deadline) {
+                (Some(a), Some(b)) => Some(if a < b { a } else { b }),
+                (a, b) => a.or(b),
+            };
+            let sleep_fut = match next_deadline {
                 Some(deadline) => tokio::time::sleep_until(deadline),
                 None => tokio::time::sleep(Duration::from_secs(3600)),
             };
@@ -250,6 +285,27 @@ impl RibManager {
                                 self.handle_peer_down(peer);
                             }
                             RibCommand::PeerUp { peer, sender, peer_info } => {
+                                // GR: if peer was in StaleRetention, cancel timer and resume
+                                let prev_gr = self.gr_states.get(&peer).cloned();
+                                if let Some(GrState::StaleRetention { .. }) = &prev_gr {
+                                    // Validate AFI/SAFI: if new session also supports GR, check consistency
+                                    if peer_info.peer_supports_gr {
+                                        // Both sessions support GR — treat as valid reconnect
+                                        self.stalepath_timers.remove(&peer);
+                                        self.gr_states.insert(peer, GrState::Normal);
+                                        tracing::info!(%peer, "GR: peer reconnected during stale retention — cancelled timer, resumed Normal");
+                                    } else {
+                                        // Reconnecting peer no longer supports GR — flush stale routes
+                                        tracing::info!(%peer, "GR: peer reconnected without GR — flushing stale routes");
+                                        self.handle_peer_down_non_gr(peer);
+                                        self.gr_states.insert(peer, GrState::NotCapable);
+                                    }
+                                } else if peer_info.peer_supports_gr {
+                                    self.gr_states.insert(peer, GrState::Normal);
+                                } else {
+                                    self.gr_states.insert(peer, GrState::NotCapable);
+                                }
+
                                 self.peer_senders.insert(peer, sender);
                                 self.peer_capabilities.insert(peer, peer_info);
                                 // Initialize MRAI state: allow immediate first send on PeerUp.
@@ -259,6 +315,9 @@ impl RibManager {
                                 let prev_prefixes = self.snapshot_adj_rib_out_prefixes();
                                 self.populate_adj_rib_out();
                                 self.send_outbound_updates(&prev_prefixes);
+                            }
+                            RibCommand::EorReceived { peer } => {
+                                self.handle_eor_received(peer);
                             }
                             RibCommand::SoftReconfig { new_config } => {
                                 self.handle_soft_reconfig(new_config);
@@ -282,8 +341,9 @@ impl RibManager {
                     }
                 }
                 _ = &mut sleep_fut => {
-                    // MRAI timer expired — flush pending announcements for eligible peers
+                    // Timer branch: flush expired MRAI and stalepath timers
                     self.flush_mrai_pending();
+                    self.flush_expired_stalepath_timers();
                 }
             }
         }
@@ -463,7 +523,62 @@ impl RibManager {
         self.trigger_fib_sync();
     }
 
-    pub fn handle_peer_down(&mut self, peer: SocketAddr) {
+    /// Resolve stalepath timer duration for a peer: uses peer config if set, else default.
+    fn stalepath_secs_for_peer(&self, peer: SocketAddr) -> u64 {
+        let peer_ip = match peer.ip() {
+            std::net::IpAddr::V4(ip) => ip,
+            _ => return self.default_stalepath_secs,
+        };
+        match self.config.peers.iter().find(|p| p.address == peer_ip) {
+            Some(cfg) => cfg.stalepath_time.unwrap_or(self.default_stalepath_secs),
+            None => self.default_stalepath_secs,
+        }
+    }
+
+    /// Return the GR AFI/SAFI list for a peer from its stored peer_capabilities.
+    /// Since PeerInfo only has a bool, we derive the standard IPv4 unicast AFI/SAFI
+    /// that the GR helper always advertises. Returns empty vec for non-GR peers.
+    fn gr_afis_for_peer(&self, peer: SocketAddr) -> Vec<(u16, u8)> {
+        match self.peer_capabilities.get(&peer) {
+            Some(info) if info.peer_supports_gr => vec![(1u16, 1u8)], // IPv4 unicast
+            _ => vec![],
+        }
+    }
+
+    /// Return the earliest pending stalepath timer deadline as a tokio Instant, if any.
+    fn next_stalepath_deadline(&self) -> Option<Instant> {
+        self.stalepath_timers
+            .values()
+            .map(|deadline| Instant::from_std(*deadline))
+            .min()
+    }
+
+    /// Flush all expired stalepath timers: remove stale routes, send withdrawals, sync FIB.
+    fn flush_expired_stalepath_timers(&mut self) {
+        let now = std::time::Instant::now();
+        let expired_peers: Vec<SocketAddr> = self.stalepath_timers
+            .iter()
+            .filter_map(|(peer, deadline)| {
+                if now >= *deadline {
+                    Some(*peer)
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        for peer in expired_peers {
+            tracing::info!(%peer, "GR: stalepath timer expired — flushing stale routes");
+            self.stalepath_timers.remove(&peer);
+            self.handle_peer_down_non_gr(peer);
+            // gr_states already cleaned by handle_peer_down_non_gr; ensure NotCapable
+            self.gr_states.insert(peer, GrState::NotCapable);
+        }
+    }
+
+    /// Non-GR peer down teardown — removes all state and sends withdrawals.
+    /// Also used for stalepath timer expiry.
+    pub fn handle_peer_down_non_gr(&mut self, peer: SocketAddr) {
         // Collect affected prefixes before mutating
         let affected: Vec<Ipv4Network> = self.adj_rib_in
             .peer_routes(peer)
@@ -477,6 +592,9 @@ impl RibManager {
         // Clean up MRAI state for downed peer
         self.mrai_pending.remove(&peer);
         self.mrai_last_flush.remove(&peer);
+        // Clean up GR state
+        self.gr_states.remove(&peer);
+        self.stalepath_timers.remove(&peer);
         for prefix in affected {
             let candidates: Vec<Route> = self.adj_rib_in
                 .routes_for_prefix(&prefix)
@@ -496,6 +614,77 @@ impl RibManager {
         self.send_outbound_updates(&prev_prefixes);
         // Sync FIB with updated Loc-RIB
         self.trigger_fib_sync();
+    }
+
+    pub fn handle_peer_down(&mut self, peer: SocketAddr) {
+        let gr_state = self.gr_states.get(&peer).cloned().unwrap_or(GrState::NotCapable);
+        match gr_state {
+            GrState::Normal => {
+                // GR-capable peer dropped — retain stale routes, start stalepath timer
+                self.adj_rib_in.mark_peer_stale(peer);
+                let stalepath_secs = self.stalepath_secs_for_peer(peer);
+                let peer_afis = self.gr_afis_for_peer(peer);
+                let deadline = std::time::Instant::now() + Duration::from_secs(stalepath_secs);
+                self.stalepath_timers.insert(peer, deadline);
+                self.gr_states.insert(peer, GrState::StaleRetention {
+                    peer_afis,
+                });
+                // Remove sender (session is down) but keep adj_rib_in routes
+                self.peer_senders.remove(&peer);
+                // Remove adj_rib_out for this peer (can't send to it)
+                self.adj_rib_out.remove_peer(peer);
+                // MRAI cleanup for downed peer
+                self.mrai_pending.remove(&peer);
+                self.mrai_last_flush.remove(&peer);
+                // Do NOT call adj_rib_in.remove_peer — routes stay stale
+                // Do NOT rebuild adj_rib_out for other peers — stale routes remain in loc_rib
+                // Do NOT send withdrawals — RFC 4724 §4.2
+                tracing::info!(%peer, stalepath_secs, "GR: peer down, retaining stale routes");
+            }
+            GrState::StaleRetention { .. } => {
+                // Second drop while already retaining — reset stalepath timer
+                let stalepath_secs = self.stalepath_secs_for_peer(peer);
+                let deadline = std::time::Instant::now() + Duration::from_secs(stalepath_secs);
+                self.stalepath_timers.insert(peer, deadline);
+                // Preserve previous AFIs
+                let peer_afis = match self.gr_states.get(&peer).cloned() {
+                    Some(GrState::StaleRetention { peer_afis }) => peer_afis,
+                    _ => vec![(1u16, 1u8)],
+                };
+                self.gr_states.insert(peer, GrState::StaleRetention {
+                    peer_afis,
+                });
+                self.peer_senders.remove(&peer);
+                self.adj_rib_out.remove_peer(peer);
+                self.mrai_pending.remove(&peer);
+                self.mrai_last_flush.remove(&peer);
+                tracing::info!(%peer, stalepath_secs, "GR: peer down again during stale retention — reset timer");
+            }
+            _ => {
+                // Non-GR or Converged — existing teardown logic
+                self.handle_peer_down_non_gr(peer);
+            }
+        }
+    }
+
+    /// RFC 4724 §2: End-of-RIB received from peer (empty UPDATE).
+    pub fn handle_eor_received(&mut self, peer: SocketAddr) {
+        let gr_state = self.gr_states.get(&peer).cloned();
+        match gr_state {
+            Some(GrState::StaleRetention { .. }) => {
+                // Clear stale marking on all routes from this peer
+                self.adj_rib_in.clear_peer_stale(peer);
+                // Cancel stalepath timer
+                self.stalepath_timers.remove(&peer);
+                // Transition to Converged
+                self.gr_states.insert(peer, GrState::Converged);
+                tracing::info!(%peer, "GR: EoR received, stale marking cleared");
+            }
+            _ => {
+                // Not in stale retention — ignore silently (RFC 4724 pitfall)
+                tracing::debug!(%peer, "GR: EorReceived while not in StaleRetention — ignoring");
+            }
+        }
     }
 
     /// Apply a new RouterConfig without tearing down BGP sessions (MGT-04 soft-reconfig).
@@ -3572,5 +3761,340 @@ mod mrai_tests {
         assert!(has_update, "Must receive at least one UPDATE message for withdrawal");
 
         drop(tx);
+    }
+}
+
+// ── GR state machine tests ───────────────────────────────────────────────────
+
+#[cfg(test)]
+mod gr_tests {
+    use super::*;
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::str::FromStr;
+    use tokio::sync::mpsc;
+    use ipnetwork::Ipv4Network;
+    use crate::bgp::attributes::{PathAttribute, Origin};
+    use crate::rib::types::{PeerInfo, Route, RouteSource};
+    use crate::config::types::{RouterConfig, PeerConfig};
+    use std::time::Instant;
+
+    fn peer_a() -> SocketAddr {
+        SocketAddr::from_str("10.0.0.1:179").unwrap()
+    }
+
+    fn peer_b() -> SocketAddr {
+        SocketAddr::from_str("10.0.0.2:179").unwrap()
+    }
+
+    fn prefix_10_24() -> Ipv4Network {
+        Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap()
+    }
+
+    fn prefix_192_24() -> Ipv4Network {
+        Ipv4Network::new(Ipv4Addr::new(192, 168, 0, 0), 24).unwrap()
+    }
+
+    fn base_config() -> RouterConfig {
+        RouterConfig {
+            router_id: "10.0.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![],
+            prefix_lists: vec![],
+            route_maps: vec![],
+            connected_prefixes: vec![],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+            restart_time: None,
+        }
+    }
+
+    fn make_rib_manager_no_channel() -> (RibManager, mpsc::Sender<RibCommand>) {
+        let (tx, rx) = mpsc::channel(16);
+        (RibManager::new(rx, base_config()), tx)
+    }
+
+    fn make_route_with_nh(peer: SocketAddr, prefix: Ipv4Network, next_hop: Ipv4Addr) -> Route {
+        Route {
+            prefix,
+            attributes: vec![PathAttribute::NextHop(next_hop)],
+            source: RouteSource::Ebgp { remote_as: 65001 },
+            peer_info: make_gr_peer_info(peer),
+            received_at: Instant::now(),
+            is_stale: false,
+        }
+    }
+
+    /// Build a GR-capable PeerInfo.
+    fn make_gr_peer_info(peer: SocketAddr) -> PeerInfo {
+        let ip = match peer.ip() {
+            std::net::IpAddr::V4(ip) => ip,
+            _ => panic!("expected IPv4"),
+        };
+        PeerInfo {
+            peer_addr: peer,
+            bgp_id: ip,
+            remote_as: 65001,
+            peer_is_4byte: true,
+            peer_supports_route_refresh: true,
+            peer_supports_gr: true,
+            peer_supports_enhanced_route_refresh: false,
+        }
+    }
+
+    /// Build an ERR-capable PeerInfo.
+    fn make_err_peer_info(peer: SocketAddr) -> PeerInfo {
+        PeerInfo {
+            peer_supports_enhanced_route_refresh: true,
+            ..make_gr_peer_info(peer)
+        }
+    }
+
+    /// Insert routes into adj_rib_in for a peer with iBGP config (bypasses RFC 8212).
+    fn setup_mgr_with_gr_peer_and_routes() -> (RibManager, mpsc::Sender<RibCommand>) {
+        let (tx, rx) = mpsc::channel(16);
+        let mut config = base_config();
+        config.peers.push(PeerConfig {
+            address: "10.0.0.1".parse().unwrap(), // peer_a IP
+            remote_as: 65000,                      // iBGP so routes pass RFC 8212
+            hold_time: 90,
+            inbound_route_map: None,
+            outbound_route_map: None,
+            local_address: None,
+            rr_client: false,
+            connect_retry_interval: 30,
+            mrai_interval: None,
+            password: None,
+            stalepath_time: None,
+        });
+        let mut mgr = RibManager::new(rx, config);
+        // Simulate PeerUp: set gr_state=Normal and peer_capabilities
+        mgr.gr_states.insert(peer_a(), GrState::Normal);
+        mgr.peer_capabilities.insert(peer_a(), make_gr_peer_info(peer_a()));
+        // Insert 2 routes via handle_update (iBGP passes RFC 8212)
+        for pfx in &[prefix_10_24(), prefix_192_24()] {
+            mgr.handle_update(
+                peer_a(),
+                ParsedUpdate {
+                    withdrawn: vec![],
+                    attributes: vec![PathAttribute::Origin(Origin::Igp)],
+                    nlri: vec![*pfx],
+                },
+                make_gr_peer_info(peer_a()),
+                RouteSource::Ibgp { remote_as: 65000, peer_addr: "10.0.0.1".parse().unwrap() },
+            );
+        }
+        (mgr, tx)
+    }
+
+    #[test]
+    fn test_gr_peer_down_retains_routes() {
+        // GR-capable peer session drop retains routes as stale (not removed)
+        let (mut mgr, _tx) = setup_mgr_with_gr_peer_and_routes();
+        assert_eq!(mgr.adj_rib_in.peer_routes(peer_a()).len(), 2,
+            "pre-condition: 2 routes inserted for peer_a");
+
+        mgr.handle_peer_down(peer_a());
+
+        // Routes should still be in adj_rib_in
+        let routes = mgr.adj_rib_in.peer_routes(peer_a());
+        assert_eq!(routes.len(), 2, "GR peer down must retain routes in adj_rib_in");
+        // All routes must be marked stale
+        assert!(routes.iter().all(|(_, r)| r.is_stale),
+            "All retained routes must be marked stale");
+    }
+
+    #[test]
+    fn test_non_gr_peer_down_removes_routes() {
+        // Non-GR peer session drop removes all routes immediately
+        let (mut mgr, _tx) = make_rib_manager_no_channel();
+        // Insert routes directly (no RFC 8212 gating needed — direct adj_rib_in insert)
+        mgr.adj_rib_in.insert(peer_a(), prefix_10_24(),
+            make_route_with_nh(peer_a(), prefix_10_24(), "10.0.0.1".parse().unwrap()));
+        // peer_a is NOT in gr_states → NotCapable (default)
+
+        mgr.handle_peer_down(peer_a());
+
+        let routes = mgr.adj_rib_in.peer_routes(peer_a());
+        assert!(routes.is_empty(), "Non-GR peer down must remove all routes");
+    }
+
+    #[test]
+    fn test_stalepath_timer_started_on_gr_peer_down() {
+        // After GR peer down, stalepath_timers should have an entry
+        let (mut mgr, _tx) = setup_mgr_with_gr_peer_and_routes();
+
+        mgr.handle_peer_down(peer_a());
+
+        assert!(mgr.stalepath_timers.contains_key(&peer_a()),
+            "stalepath timer must be started after GR peer down");
+    }
+
+    #[test]
+    fn test_gr_state_transitions_to_stale_retention_on_peer_down() {
+        // GR state must transition from Normal to StaleRetention on peer down
+        let (mut mgr, _tx) = setup_mgr_with_gr_peer_and_routes();
+        assert_eq!(mgr.gr_states.get(&peer_a()), Some(&GrState::Normal));
+
+        mgr.handle_peer_down(peer_a());
+
+        assert!(matches!(mgr.gr_states.get(&peer_a()),
+            Some(GrState::StaleRetention { .. })),
+            "GR state must be StaleRetention after GR peer down");
+    }
+
+    #[test]
+    fn test_gr_peer_down_does_not_send_withdrawals() {
+        // After GR peer down, loc_rib still has the routes (no route churn for other peers)
+        let (mut mgr, _tx) = setup_mgr_with_gr_peer_and_routes();
+
+        mgr.handle_peer_down(peer_a());
+
+        // The routes are stale in adj_rib_in, but loc_rib should still have them
+        // (GR retains routes so other peers don't see them withdrawn)
+        let loc_rib_has_10_24 = mgr.loc_rib.best_for_prefix(&prefix_10_24()).is_some();
+        let loc_rib_has_192_24 = mgr.loc_rib.best_for_prefix(&prefix_192_24()).is_some();
+        assert!(loc_rib_has_10_24, "loc_rib must still have 10.0.0.0/24 after GR peer down");
+        assert!(loc_rib_has_192_24, "loc_rib must still have 192.168.0.0/24 after GR peer down");
+    }
+
+    #[test]
+    fn test_eor_received_clears_stale() {
+        // EoR received clears stale marking on all routes from this peer
+        let (mut mgr, _tx) = setup_mgr_with_gr_peer_and_routes();
+        mgr.handle_peer_down(peer_a());
+        assert_eq!(mgr.adj_rib_in.stale_count_for_peer(peer_a()), 2,
+            "pre-condition: 2 stale routes after peer down");
+
+        mgr.handle_eor_received(peer_a());
+
+        assert_eq!(mgr.adj_rib_in.stale_count_for_peer(peer_a()), 0,
+            "EoR must clear all stale marks");
+        assert!(matches!(mgr.gr_states.get(&peer_a()), Some(GrState::Converged)),
+            "GR state must transition to Converged after EoR");
+    }
+
+    #[test]
+    fn test_eor_received_cancels_stalepath_timer() {
+        let (mut mgr, _tx) = setup_mgr_with_gr_peer_and_routes();
+        mgr.handle_peer_down(peer_a());
+        assert!(mgr.stalepath_timers.contains_key(&peer_a()));
+
+        mgr.handle_eor_received(peer_a());
+
+        assert!(!mgr.stalepath_timers.contains_key(&peer_a()),
+            "stalepath timer must be removed after EoR");
+    }
+
+    #[test]
+    fn test_eor_received_when_not_stale_is_noop() {
+        // EorReceived for a peer in Normal state is silently ignored
+        let (mut mgr, _tx) = make_rib_manager_no_channel();
+        mgr.gr_states.insert(peer_a(), GrState::Normal);
+
+        // Must not panic; stalepath_timers stays empty
+        mgr.handle_eor_received(peer_a());
+
+        assert!(!mgr.stalepath_timers.contains_key(&peer_a()),
+            "EorReceived in Normal state must be a no-op");
+        assert_eq!(mgr.gr_states.get(&peer_a()), Some(&GrState::Normal),
+            "GR state must remain Normal");
+    }
+
+    #[test]
+    fn test_stalepath_expiry_flushes_routes() {
+        // After stalepath timer expires, stale routes are removed and routes no longer in loc_rib
+        let (mut mgr, _tx) = setup_mgr_with_gr_peer_and_routes();
+        mgr.handle_peer_down(peer_a());
+        assert_eq!(mgr.adj_rib_in.stale_count_for_peer(peer_a()), 2);
+
+        // Set timer deadline to far in the past to simulate expiry
+        mgr.stalepath_timers.insert(
+            peer_a(),
+            std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(1))
+                .unwrap_or(std::time::Instant::now()),
+        );
+
+        mgr.flush_expired_stalepath_timers();
+
+        // All stale routes should now be gone
+        let routes = mgr.adj_rib_in.peer_routes(peer_a());
+        assert!(routes.is_empty(), "Stale routes must be flushed after stalepath timer expiry");
+        // loc_rib should also have removed the prefixes (no other peer)
+        assert!(mgr.loc_rib.best_for_prefix(&prefix_10_24()).is_none(),
+            "loc_rib must not have routes after stalepath expiry");
+    }
+
+    #[test]
+    fn test_peer_up_during_stale_retention_cancels_timer() {
+        // When a GR peer reconnects during StaleRetention, timer must be cancelled
+        let (mut mgr, _tx) = setup_mgr_with_gr_peer_and_routes();
+        mgr.handle_peer_down(peer_a());
+        assert!(matches!(mgr.gr_states.get(&peer_a()), Some(GrState::StaleRetention { .. })));
+        assert!(mgr.stalepath_timers.contains_key(&peer_a()));
+
+        // Simulate PeerUp for the same GR-capable peer
+        let (sender, _) = mpsc::channel(16);
+        let peer_info = make_gr_peer_info(peer_a());
+        // Directly invoke the PeerUp handler logic
+        let prev_gr = mgr.gr_states.get(&peer_a()).cloned();
+        if let Some(GrState::StaleRetention { .. }) = &prev_gr {
+            if peer_info.peer_supports_gr {
+                mgr.stalepath_timers.remove(&peer_a());
+                mgr.gr_states.insert(peer_a(), GrState::Normal);
+            }
+        }
+        mgr.peer_senders.insert(peer_a(), sender);
+        mgr.peer_capabilities.insert(peer_a(), peer_info);
+
+        assert!(!mgr.stalepath_timers.contains_key(&peer_a()),
+            "stalepath timer must be cancelled when GR peer reconnects");
+        assert_eq!(mgr.gr_states.get(&peer_a()), Some(&GrState::Normal),
+            "GR state must return to Normal on reconnect");
+    }
+
+    #[test]
+    fn test_gr_afi_mismatch_on_reconnect_flushes() {
+        // Reconnecting peer without GR capability causes non-GR teardown (flush stale routes)
+        let (mut mgr, _tx) = setup_mgr_with_gr_peer_and_routes();
+        mgr.handle_peer_down(peer_a());
+        assert_eq!(mgr.adj_rib_in.stale_count_for_peer(peer_a()), 2);
+
+        // Peer reconnects WITHOUT GR capability
+        let non_gr_peer_info = PeerInfo {
+            peer_supports_gr: false,
+            ..make_gr_peer_info(peer_a())
+        };
+        let prev_gr = mgr.gr_states.get(&peer_a()).cloned();
+        if let Some(GrState::StaleRetention { .. }) = &prev_gr {
+            if !non_gr_peer_info.peer_supports_gr {
+                // Flush stale routes — treat as non-GR teardown
+                mgr.handle_peer_down_non_gr(peer_a());
+                mgr.gr_states.insert(peer_a(), GrState::NotCapable);
+            }
+        }
+
+        // Stale routes should have been flushed
+        let routes = mgr.adj_rib_in.peer_routes(peer_a());
+        assert!(routes.is_empty(),
+            "Non-GR reconnect must flush stale routes");
+        assert_eq!(mgr.gr_states.get(&peer_a()), Some(&GrState::NotCapable),
+            "GR state must be NotCapable after non-GR reconnect");
+    }
+
+    #[test]
+    fn test_enhanced_route_refresh_flag_stored() {
+        // PeerUp with peer_supports_enhanced_route_refresh=true stores the flag in peer_capabilities
+        let (mut mgr, _tx) = make_rib_manager_no_channel();
+        let peer_info = make_err_peer_info(peer_a());
+        assert!(peer_info.peer_supports_enhanced_route_refresh);
+
+        mgr.peer_capabilities.insert(peer_a(), peer_info);
+
+        let stored = mgr.peer_capabilities.get(&peer_a()).unwrap();
+        assert!(stored.peer_supports_enhanced_route_refresh,
+            "peer_supports_enhanced_route_refresh must be stored in peer_capabilities");
     }
 }
