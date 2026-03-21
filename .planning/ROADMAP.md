@@ -92,9 +92,9 @@ Plans:
   4. Sending a CEASE NOTIFICATION (without Hard Reset subcode) from a GR-capable peer causes OpenRouter to retain stale routes as if TCP dropped; a Hard Reset NOTIFICATION causes immediate stale flush
 **Plans:** 3 plans
 Plans:
-- [ ] 14-01-PLAN.md — GR capability encoding, config fields, Route is_stale, AdjRibIn stale methods
-- [ ] 14-02-PLAN.md — RibManager GR state machine, stalepath timer, EoR detection
-- [ ] 14-03-PLAN.md — Containerlab GR integration tests (FRR + BIRD restart cycles)
+- [ ] 15-01-PLAN.md — Config, restart detection, R bit in build_open, Hard Reset capability
+- [ ] 15-02-PLAN.md — Selection Deferral Timer, EoR to all peers, NOTIFICATION GR session handling
+- [ ] 15-03-PLAN.md — Containerlab integration tests for restarting speaker and NOTIFICATION GR
 
 ### Phase 16: GR and Auth Observability
 **Goal**: Per-peer GR state and TCP-MD5 authentication status are visible in gRPC GetOperationalState so operational behavior can be verified without inspecting internal state
@@ -103,11 +103,9 @@ Plans:
 **Success Criteria** (what must be TRUE):
   1. `GetOperationalState` for a GR-capable peer in the stale-retention window returns non-zero `stale_route_count` and a decreasing `stalepath_timer_remaining` value
   2. `GetOperationalState` for a peer with TCP-MD5 enabled returns `tcp_md5_enabled: true`; for a peer without authentication it returns `tcp_md5_enabled: false`
-**Plans:** 3 plans
+**Plans:** TBD
 Plans:
-- [ ] 14-01-PLAN.md — GR capability encoding, config fields, Route is_stale, AdjRibIn stale methods
-- [ ] 14-02-PLAN.md — RibManager GR state machine, stalepath timer, EoR detection
-- [ ] 14-03-PLAN.md — Containerlab GR integration tests (FRR + BIRD restart cycles)
+- TBD — planned in Phase 16 planning
 
 ## Progress
 
@@ -127,11 +125,11 @@ Plans:
 | 10. Attribute Completeness | v1.1 | 3/3 | Complete | 2026-03-20 |
 | 11. Capability Tracking and Session State | v1.1 | 2/2 | Complete | 2026-03-20 |
 | 12. Route Refresh, MRAI, Policy, and Interop Validation | v1.1 | 4/4 | Complete | 2026-03-20 |
-| 13. TCP-MD5 Authentication | 2/2 | Complete    | 2026-03-21 | - |
-| 14. GR Capability, Helper Role, and Enhanced Route Refresh | 3/3 | Complete   | 2026-03-21 | - |
-| 15. GR Restarting Speaker and NOTIFICATION GR | v2.0 | 0/TBD | Not started | - |
+| 13. TCP-MD5 Authentication | v2.0 | 2/2 | Complete | 2026-03-21 |
+| 14. GR Capability, Helper Role, and Enhanced Route Refresh | v2.0 | 3/3 | Complete | 2026-03-21 |
+| 15. GR Restarting Speaker and NOTIFICATION GR | v2.0 | 0/3 | Not started | - |
 | 16. GR and Auth Observability | v2.0 | 0/TBD | Not started | - |
 
 ---
 
-*Roadmap updated: 2026-03-20*
+*Roadmap updated: 2026-03-21*
