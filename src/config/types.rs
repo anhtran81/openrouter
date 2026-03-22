@@ -82,6 +82,11 @@ pub struct PeerConfig {
     /// Default false — IPv4-only unless explicitly enabled.
     #[serde(default)]
     pub enable_ipv6: bool,
+    /// Interface index for IPv6 link-local next-hop FIB installation (RTA_OIF).
+    /// Required when peer uses link-local next-hop (fe80::/10). If absent, link-local
+    /// routes are excluded from FIB with a warning log.
+    #[serde(default)]
+    pub interface_index: Option<u32>,
 }
 
 fn default_connect_retry_interval() -> u64 { 30 }

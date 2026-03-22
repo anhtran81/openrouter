@@ -12,7 +12,9 @@ use crate::rib::{AdjRibInV6, LocRibV6, AdjRibOutV6};
 use crate::decision::{select_best, select_best_v6};
 use crate::config::types::RouterConfig;
 use crate::policy::{self, PolicyDb, PeerPolicyConfig};
-use crate::fib::FibCommand;
+use crate::fib::{FibCommand, FibCommandV6};
+use ipnetwork::Ipv6Network;
+use std::net::Ipv6Addr;
 
 /// Per-peer Graceful Restart state (RFC 4724 §4.2 — helper role).
 #[derive(Debug, Clone, PartialEq)]
@@ -97,6 +99,7 @@ pub struct RibManager {
     config: RouterConfig,
     policy_db: PolicyDb,
     fib_tx: Option<mpsc::Sender<FibCommand>>,
+    fib_tx_v6: Option<mpsc::Sender<FibCommandV6>>,
     /// RFC 4271 §9.2.1.1 MRAI: true = outbound announcements pending for this peer.
     /// Withdrawals bypass MRAI and are sent immediately (never set this for withdrawals).
     mrai_pending: HashMap<SocketAddr, bool>,
@@ -142,6 +145,7 @@ impl RibManager {
             config,
             policy_db,
             fib_tx: None,
+            fib_tx_v6: None,
             mrai_pending: HashMap::new(),
             mrai_last_flush: HashMap::new(),
             gr_states: HashMap::new(),
@@ -206,6 +210,64 @@ impl RibManager {
         if let Some(tx) = &self.fib_tx {
             let snapshot = self.build_fib_snapshot();
             let _ = tx.try_send(FibCommand::Sync(snapshot));
+        }
+    }
+
+    /// Wire a V6 FIB sync channel — call this before starting `run()`.
+    pub fn with_fib_v6(mut self, fib_tx_v6: mpsc::Sender<FibCommandV6>) -> Self {
+        self.fib_tx_v6 = Some(fib_tx_v6);
+        self
+    }
+
+    /// True if the address falls within the fe80::/10 link-local range.
+    fn is_ipv6_link_local(addr: &Ipv6Addr) -> bool {
+        (addr.segments()[0] & 0xffc0) == 0xfe80
+    }
+
+    /// Build a V6 FIB snapshot from LocRibV6.
+    /// - Global next-hops: included with oif=None.
+    /// - Link-local next-hops: included with oif=Some(interface_index) when peer config has
+    ///   interface_index set; excluded with a warning when interface_index is absent.
+    /// - Routes without next_hop_v6(): excluded.
+    fn build_fib_snapshot_v6(&self) -> std::collections::HashMap<Ipv6Network, (Ipv6Addr, Option<u32>)> {
+        self.loc_rib_v6
+            .all_routes()
+            .filter_map(|(prefix, route)| {
+                let nh = route.next_hop_v6()?;
+                if Self::is_ipv6_link_local(&nh) {
+                    // Look up interface_index from the peer's config
+                    let peer_ip = match route.peer_info.peer_addr.ip() {
+                        std::net::IpAddr::V4(ip) => ip,
+                        _ => {
+                            tracing::warn!(%prefix, next_hop=%nh, "V6 route excluded from FIB: IPv6 peer address not yet supported for interface_index lookup");
+                            return None;
+                        }
+                    };
+                    let oif = self.config.peers.iter()
+                        .find(|p| p.address == peer_ip)
+                        .and_then(|p| p.interface_index);
+                    if oif.is_none() {
+                        tracing::warn!(
+                            %prefix,
+                            next_hop = %nh,
+                            "V6 route excluded from FIB: link-local next-hop requires interface_index in peer config"
+                        );
+                        return None;
+                    }
+                    Some((*prefix, (nh, oif)))
+                } else {
+                    Some((*prefix, (nh, None)))
+                }
+            })
+            .collect()
+    }
+
+    /// Send FibCommandV6::Sync with the current V6 FIB snapshot.
+    /// No-op if fib_tx_v6 is not wired. Uses try_send so a pending sync coalesces.
+    fn trigger_fib_sync_v6(&self) {
+        if let Some(tx) = &self.fib_tx_v6 {
+            let snapshot = self.build_fib_snapshot_v6();
+            let _ = tx.try_send(FibCommandV6::Sync(snapshot));
         }
     }
 
@@ -658,6 +720,7 @@ impl RibManager {
         self.send_outbound_updates(&prev_prefixes);
         // Sync FIB with updated Loc-RIB
         self.trigger_fib_sync();
+        self.trigger_fib_sync_v6();
     }
 
     /// Resolve stalepath timer duration for a peer: uses peer config if set, else default.
@@ -754,6 +817,7 @@ impl RibManager {
         self.send_outbound_updates(&prev_prefixes);
         // Sync FIB with updated Loc-RIB
         self.trigger_fib_sync();
+        self.trigger_fib_sync_v6();
     }
 
     /// Handle peer down with reason for GR NOTIFICATION classification (RFC 8538).
@@ -903,6 +967,7 @@ impl RibManager {
         self.populate_adj_rib_out();
         self.send_outbound_updates(&prev_prefixes);
         self.trigger_fib_sync();
+        self.trigger_fib_sync_v6();
     }
 
     /// Re-run the decision process for a single prefix against all current Adj-RIB-In candidates.
@@ -1579,6 +1644,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1614,6 +1680,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1659,6 +1726,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1868,6 +1936,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with outbound permit-all
@@ -1882,6 +1951,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1946,6 +2016,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP (route source, permit-all in)
@@ -1960,6 +2031,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2032,6 +2104,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP, no outbound policy
@@ -2046,6 +2119,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2147,6 +2221,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -2161,6 +2236,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2224,6 +2300,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2316,6 +2393,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2376,6 +2454,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2886,6 +2965,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -2900,6 +2980,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2967,6 +3048,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with permit-all out
@@ -2981,6 +3063,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -3054,6 +3137,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP (outbound target)
@@ -3068,6 +3152,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -3145,6 +3230,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP non-client
@@ -3159,6 +3245,7 @@ mod tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -3510,9 +3597,10 @@ mod soft_reconfig_tests {
                 rr_client: false,
                 connect_retry_interval: 30,
                 mrai_interval: None,
-                    password: None,
-                    stalepath_time: None,
-                    enable_ipv6: false,
+                password: None,
+                stalepath_time: None,
+                enable_ipv6: false,
+                interface_index: None,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -3550,9 +3638,10 @@ mod soft_reconfig_tests {
                 rr_client: false,
                 connect_retry_interval: 30,
                 mrai_interval: None,
-                    password: None,
-                    stalepath_time: None,
-                    enable_ipv6: false,
+                password: None,
+                stalepath_time: None,
+                enable_ipv6: false,
+                interface_index: None,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -3898,6 +3987,7 @@ mod mrai_tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -3933,6 +4023,7 @@ mod mrai_tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -4011,6 +4102,7 @@ mod mrai_tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -4096,6 +4188,7 @@ mod mrai_tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -4182,6 +4275,7 @@ mod mrai_tests {
                     password: None,
                     stalepath_time: None,
                     enable_ipv6: false,
+                    interface_index: None,
                 },
             ],
             prefix_lists: vec![],
@@ -4369,7 +4463,8 @@ mod gr_tests {
             mrai_interval: None,
             password: None,
             stalepath_time: None,
-                    enable_ipv6: false,
+            enable_ipv6: false,
+            interface_index: None,
         });
         let mut mgr = RibManager::new(rx, config);
         // Simulate PeerUp: set gr_state=Normal and peer_capabilities
@@ -4872,6 +4967,7 @@ mod gr_tests {
                 password: None,
                 stalepath_time: None,
                 enable_ipv6: true,
+                interface_index: None,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -4979,6 +5075,7 @@ mod ipv6_pipeline_tests {
             password: None,
             stalepath_time: None,
             enable_ipv6: true,
+            interface_index: None,
         }
     }
 
@@ -5219,6 +5316,7 @@ mod ipv6_pipeline_tests {
                 password: None,
                 stalepath_time: None,
                 enable_ipv6: true,
+                interface_index: None,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -5310,7 +5408,8 @@ mod get_gr_state_tests {
                 mrai_interval: None,
                 password: None,
                 stalepath_time: None,
-                    enable_ipv6: false,
+                enable_ipv6: false,
+                interface_index: None,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -5413,5 +5512,239 @@ mod get_gr_state_tests {
         assert_eq!(gr_str, "converged");
         assert_eq!(*stale_count, 0);
         assert_eq!(*stalepath_remaining, 0);
+    }
+}
+
+// ── V6 FIB sync tests ────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod v6_fib_tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+    use ipnetwork::{Ipv4Network, Ipv6Network};
+    use tokio::sync::mpsc;
+    use crate::bgp::attributes::{PathAttribute, Origin};
+    use crate::bgp::update::ParsedUpdate;
+    use crate::fib::FibCommandV6;
+    use crate::rib::types::{PeerInfo, RouteSource, RouteV6};
+    use crate::config::types::{PeerConfig, RouterConfig};
+    use std::time::Instant;
+
+    fn peer_a() -> SocketAddr {
+        "10.0.0.1:179".parse().unwrap()
+    }
+
+    fn peer_a_ip() -> Ipv4Addr {
+        "10.0.0.1".parse().unwrap()
+    }
+
+    fn make_peer_info_v6(peer: SocketAddr) -> PeerInfo {
+        let ip = match peer.ip() {
+            std::net::IpAddr::V4(ip) => ip,
+            _ => panic!("expected IPv4"),
+        };
+        PeerInfo {
+            peer_addr: peer,
+            bgp_id: ip,
+            remote_as: 65000, // iBGP to bypass RFC 8212
+            peer_is_4byte: true,
+            peer_supports_route_refresh: true,
+            peer_supports_gr: false,
+            peer_supports_enhanced_route_refresh: false,
+            peer_supports_ipv6_unicast: true,
+        }
+    }
+
+    fn make_v6_route(prefix: Ipv6Network, nh: Ipv6Addr, peer: SocketAddr) -> RouteV6 {
+        RouteV6 {
+            prefix,
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::MpReachNlri {
+                    afi: 2,
+                    safi: 1,
+                    next_hop_global: nh,
+                    next_hop_link_local: None,
+                    nlri: vec![prefix],
+                },
+            ],
+            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            peer_info: make_peer_info_v6(peer),
+            received_at: Instant::now(),
+            is_stale: false,
+        }
+    }
+
+    fn make_v6_route_no_nh(prefix: Ipv6Network, peer: SocketAddr) -> RouteV6 {
+        RouteV6 {
+            prefix,
+            attributes: vec![PathAttribute::Origin(Origin::Igp)],
+            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            peer_info: make_peer_info_v6(peer),
+            received_at: Instant::now(),
+            is_stale: false,
+        }
+    }
+
+    fn base_config_v6(peer_ip: Ipv4Addr, interface_index: Option<u32>) -> RouterConfig {
+        RouterConfig {
+            router_id: "10.0.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![PeerConfig {
+                address: peer_ip,
+                remote_as: 65000,
+                hold_time: 90,
+                inbound_route_map: None,
+                outbound_route_map: None,
+                local_address: None,
+                rr_client: false,
+                connect_retry_interval: 30,
+                mrai_interval: None,
+                password: None,
+                stalepath_time: None,
+                enable_ipv6: true,
+                interface_index,
+            }],
+            prefix_lists: vec![],
+            prefix_lists_v6: vec![],
+            route_maps: vec![],
+            connected_prefixes: vec![Ipv4Network::new("10.0.0.0".parse().unwrap(), 24).unwrap()],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+            restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
+        }
+    }
+
+    /// build_fib_snapshot_v6 returns correct prefix/gateway/oif=None for global next-hop
+    #[test]
+    fn fib_v6_sync_sends_snapshot_on_update() {
+        let (fib_tx_v6, mut fib_rx_v6) = mpsc::channel::<FibCommandV6>(16);
+        let (_rib_tx, rib_rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rib_rx, base_config_v6(peer_a_ip(), None))
+            .with_fib_v6(fib_tx_v6);
+
+        let prefix: Ipv6Network = "2001:db8::/32".parse().unwrap();
+        let nh: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let route = make_v6_route(prefix, nh, peer_a());
+        mgr.loc_rib_v6.insert_best(prefix, route);
+
+        mgr.trigger_fib_sync_v6();
+
+        let cmd = fib_rx_v6.try_recv().expect("FibCommandV6::Sync must be sent");
+        match cmd {
+            FibCommandV6::Sync(snapshot) => {
+                assert!(snapshot.contains_key(&prefix), "snapshot must contain prefix");
+                let (got_nh, got_oif) = snapshot[&prefix];
+                assert_eq!(got_nh, nh, "snapshot must have correct next-hop");
+                assert_eq!(got_oif, None, "global next-hop must have oif=None");
+            }
+        }
+    }
+
+    /// build_fib_snapshot_v6 excludes routes where next_hop_v6() returns None
+    #[test]
+    fn fib_v6_snapshot_excludes_no_nexthop() {
+        let (_rib_tx, rib_rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rib_rx, base_config_v6(peer_a_ip(), None));
+
+        let prefix: Ipv6Network = "2001:db8::/32".parse().unwrap();
+        let route = make_v6_route_no_nh(prefix, peer_a());
+        mgr.loc_rib_v6.insert_best(prefix, route);
+
+        let snapshot = mgr.build_fib_snapshot_v6();
+        assert!(snapshot.is_empty(), "route with no next-hop must be excluded from FIB snapshot");
+    }
+
+    /// trigger_fib_sync_v6 fires on peer_down (route withdrawal cleanup)
+    #[test]
+    fn fib_v6_sync_on_peer_down() {
+        let (fib_tx_v6, mut fib_rx_v6) = mpsc::channel::<FibCommandV6>(16);
+        let (_rib_tx, rib_rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rib_rx, base_config_v6(peer_a_ip(), None))
+            .with_fib_v6(fib_tx_v6);
+
+        // Insert a V6 route via MP_REACH_NLRI update
+        let prefix: Ipv6Network = "2001:db8::/32".parse().unwrap();
+        let nh: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::MpReachNlri {
+                    afi: 2,
+                    safi: 1,
+                    next_hop_global: nh,
+                    next_hop_link_local: None,
+                    nlri: vec![prefix],
+                },
+            ],
+            nlri: vec![],
+        };
+        mgr.handle_update(peer_a(), update, make_peer_info_v6(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
+        // Drain the first sync triggered by handle_update
+        let _ = fib_rx_v6.try_recv();
+
+        // Bring peer down
+        mgr.handle_peer_down(peer_a());
+
+        // A second FibCommandV6::Sync must arrive after peer_down
+        let cmd = fib_rx_v6.try_recv().expect("FibCommandV6::Sync must be sent after peer_down");
+        match cmd {
+            FibCommandV6::Sync(_snapshot) => {
+                // Presence of the sync message is what we're testing
+            }
+        }
+    }
+
+    /// build_fib_snapshot_v6 passes interface_index from PeerConfig for link-local next-hop
+    #[test]
+    fn fib_v6_link_local_with_interface_index() {
+        let (_rib_tx, rib_rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rib_rx, base_config_v6(peer_a_ip(), Some(5)));
+
+        let prefix: Ipv6Network = "2001:db8::/32".parse().unwrap();
+        let link_local_nh: Ipv6Addr = "fe80::1".parse().unwrap();
+        let route = make_v6_route(prefix, link_local_nh, peer_a());
+        mgr.loc_rib_v6.insert_best(prefix, route);
+
+        let snapshot = mgr.build_fib_snapshot_v6();
+        assert!(snapshot.contains_key(&prefix), "link-local route with interface_index must be in snapshot");
+        let (got_nh, got_oif) = snapshot[&prefix];
+        assert_eq!(got_nh, link_local_nh);
+        assert_eq!(got_oif, Some(5), "interface_index must be passed as oif");
+    }
+
+    /// build_fib_snapshot_v6 excludes link-local next-hop route when peer has no interface_index
+    #[test]
+    fn fib_v6_link_local_excluded_without_interface_index() {
+        let (_rib_tx, rib_rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rib_rx, base_config_v6(peer_a_ip(), None));
+
+        let prefix: Ipv6Network = "2001:db8::/32".parse().unwrap();
+        let link_local_nh: Ipv6Addr = "fe80::1".parse().unwrap();
+        let route = make_v6_route(prefix, link_local_nh, peer_a());
+        mgr.loc_rib_v6.insert_best(prefix, route);
+
+        let snapshot = mgr.build_fib_snapshot_v6();
+        assert!(snapshot.is_empty(), "link-local route without interface_index must be excluded from FIB");
+    }
+
+    /// Default RibManager (no with_fib_v6) — must not panic
+    #[test]
+    fn fib_v6_not_sent_when_no_fib_tx_v6() {
+        let (_rib_tx, rib_rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rib_rx, base_config_v6(peer_a_ip(), None));
+
+        let prefix: Ipv6Network = "2001:db8::/32".parse().unwrap();
+        let nh: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let route = make_v6_route(prefix, nh, peer_a());
+        mgr.loc_rib_v6.insert_best(prefix, route);
+
+        // Must not panic when no fib_tx_v6 wired
+        mgr.trigger_fib_sync_v6();
     }
 }
