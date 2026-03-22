@@ -58,15 +58,15 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 - ✓ NOTIFICATION-based Graceful Restart with Hard Reset (RFC 8538) — v2.0
 - ✓ GR and auth observability via gRPC GetOperationalState — v2.0
 
+<!-- Shipped in v2.1 and confirmed working -->
+
+- ✓ MP_REACH_NLRI / MP_UNREACH_NLRI (RFC 4760) for IPv6/multiprotocol BGP — v2.1
+- ✓ Multiprotocol capability negotiation (AFI=2/IPv6, SAFI=1/Unicast) — v2.1
+- ✓ Per-AFI/SAFI RIB tables — v2.1
+- ✓ IPv6 FIB sync via netlink — v2.1
+- ✓ IPv6 peer transport and Containerlab lab validation — v2.1
+
 ### Active
-
-<!-- v2.1 scope -->
-
-- [ ] MP_REACH_NLRI / MP_UNREACH_NLRI (RFC 4760) for IPv6/multiprotocol BGP
-- [ ] Multiprotocol capability negotiation (AFI=2/IPv6, SAFI=1/Unicast)
-- [ ] Per-AFI/SAFI RIB tables
-- [ ] IPv6 FIB sync via netlink
-- [ ] IPv6 peer transport and Containerlab lab validation
 
 <!-- v2.2+ scope -->
 
@@ -91,14 +91,14 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 - Success means running as a router in a simulated ISP topology handling real traffic flows
 - BGP is the starting protocol — it's the most interesting for ISP operations and holds the internet together
 - Testing strategy: unit tests for protocol logic + virtual lab for end-to-end validation
-- Shipped v1.0 (core BGP), v1.1 (production readiness), v2.0 (GR + auth) — 13,530 LOC Rust, 364 tests passing
+- Shipped v1.0 (core BGP), v1.1 (production readiness), v2.0 (GR + auth), v2.1 (IPv6 MP-BGP) — 18,062 LOC Rust, 486 tests passing
 
 ## Constraints
 
 - **Language**: Rust — non-negotiable, part of the learning goal
 - **Hardware**: Commodity x86 servers — no custom hardware
 - **Testing**: Must be testable against real BGP implementations (FRR, BIRD) in virtual labs
-- **Standards**: RFC-compliant — BGP-4 (RFC 4271), Route Reflection (RFC 4456), Route Refresh (RFC 2918), Extended Communities (RFC 4360), Large Communities (RFC 8092), AS4 (RFC 6793), Graceful Restart (RFC 4724), NOTIFICATION GR (RFC 8538), TCP-MD5 (RFC 2385)
+- **Standards**: RFC-compliant — BGP-4 (RFC 4271), Route Reflection (RFC 4456), Route Refresh (RFC 2918), Extended Communities (RFC 4360), Large Communities (RFC 8092), AS4 (RFC 6793), Graceful Restart (RFC 4724), NOTIFICATION GR (RFC 8538), TCP-MD5 (RFC 2385), MP-BGP (RFC 4760), IPv6 next-hop (RFC 2545)
 
 ## Key Decisions
 
@@ -119,18 +119,14 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 | GR capability + helper atomically (Phase 14) | Code 64 without retention causes 120s+ stale routes on every session drop | ✓ Good — no half-implemented GR |
 | Enhanced Route Refresh (code 70) with GR (code 64) | FRR bug #16126 breaks code 70 without code 64 in same OPEN | ✓ Good — atomic advertisement |
 | GrState in RibManager not PeerManager | Stalepath timer fires route flushes which only RibManager can perform | ✓ Good — clean state machine |
-| TCP-AO deferred to v2.1 | FRR interop status unverified; kernel 6.7+ only | — Pending |
+| TCP-AO deferred to v2.2 | FRR interop status unverified; kernel 6.7+ only | — Pending |
+| Additive parallel V6 structs, not generics | Preserves 364-test IPv4 suite untouched | ✓ Good — zero IPv4 regressions |
+| AFI dispatch at RibManager boundary | Session/FSM actors stay fully AFI-agnostic | ✓ Good — clean separation |
+| TCP-MD5 short-circuited for IPv6 peers | TCP-AO is the proper IPv6 auth solution | ✓ Good — deferred to v2.2 |
 
-## Current Milestone: v2.1 IPv6 Unicast MP-BGP
+## Current Milestone
 
-**Goal:** Extend OpenRouter from IPv4-only to multiprotocol BGP with IPv6 unicast support (RFC 4760).
-
-**Target features:**
-- MP_REACH_NLRI / MP_UNREACH_NLRI attribute encoding/decoding (RFC 4760)
-- Multiprotocol capability negotiation (AFI=2/IPv6, SAFI=1/Unicast)
-- Per-AFI/SAFI RIB tables (separate Adj-RIB-In, Loc-RIB, Adj-RIB-Out per family)
-- IPv6 FIB sync via netlink
-- IPv6 peer transport and Containerlab lab validation
+Planning next milestone.
 
 ## Current State
 
@@ -149,7 +145,7 @@ v2.1 IPv6 Unicast MP-BGP shipped. The router is a dual-stack BGP speaker with fu
 - Dual-stack TCP listener (0.0.0.0:179 + [::]:179 with IPV6_V6ONLY)
 - gRPC management interface with operational state API
 
-**Stats:** ~17,400 LOC Rust, 476 tests passing, 4 milestones shipped (v1.0, v1.1, v2.0, v2.1)
+**Stats:** ~18,000 LOC Rust, 486 tests passing, 4 milestones shipped (v1.0, v1.1, v2.0, v2.1)
 
 ## Evolution
 
@@ -169,4 +165,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-03-22 after v2.1 milestone started*
+*Last updated: 2026-03-22 after v2.1 milestone completed*
