@@ -61,6 +61,33 @@ fn parse_nlri_list(data: &[u8]) -> Result<Vec<Ipv4Network>, UpdateParseError> {
     Ok(prefixes)
 }
 
+/// Parse a sequence of variable-length IPv6 NLRI prefixes from `data`.
+///
+/// Returns `Err(TreatAsWithdraw)` on any malformation (truncated, prefix_len > 128).
+fn parse_nlri_list_v6(data: &[u8]) -> Result<Vec<Ipv6Network>, UpdateParseError> {
+    let mut prefixes = Vec::new();
+    let mut cursor = 0;
+    while cursor < data.len() {
+        let prefix_len = data[cursor];
+        cursor += 1;
+        if prefix_len > 128 {
+            return Err(UpdateParseError::TreatAsWithdraw);
+        }
+        let octets = ((prefix_len as usize) + 7) / 8;
+        if cursor + octets > data.len() {
+            return Err(UpdateParseError::TreatAsWithdraw);
+        }
+        let mut addr_bytes = [0u8; 16];
+        addr_bytes[..octets].copy_from_slice(&data[cursor..cursor + octets]);
+        cursor += octets;
+        let addr = Ipv6Addr::from(addr_bytes);
+        let net = Ipv6Network::new(addr, prefix_len)
+            .map_err(|_| UpdateParseError::TreatAsWithdraw)?;
+        prefixes.push(net);
+    }
+    Ok(prefixes)
+}
+
 // ───────────────────────────────────────────────────────────────────────────
 // Attribute value parsers
 // ───────────────────────────────────────────────────────────────────────────
@@ -259,6 +286,68 @@ fn parse_large_community(value: &[u8]) -> Result<PathAttribute, UpdateParseError
     Ok(PathAttribute::LargeCommunity(communities))
 }
 
+fn parse_mp_reach_nlri(value: &[u8]) -> Result<PathAttribute, UpdateParseError> {
+    // Minimum: AFI(2) + SAFI(1) + nhlen(1) + SNPA(1) = 5 bytes
+    if value.len() < 5 {
+        return Err(UpdateParseError::AttributeDiscard);
+    }
+    let afi = u16::from_be_bytes([value[0], value[1]]);
+    let safi = value[2];
+    let nh_len = value[3] as usize;
+    if value.len() < 4 + nh_len + 1 {
+        return Err(UpdateParseError::AttributeDiscard);
+    }
+    let nh_bytes = &value[4..4 + nh_len];
+
+    let (next_hop_global, next_hop_link_local) = match nh_len {
+        16 => {
+            let bytes: [u8; 16] = nh_bytes.try_into()
+                .map_err(|_| UpdateParseError::AttributeDiscard)?;
+            (Ipv6Addr::from(bytes), None)
+        }
+        32 => {
+            let global_bytes: [u8; 16] = nh_bytes[..16].try_into()
+                .map_err(|_| UpdateParseError::AttributeDiscard)?;
+            let ll_bytes: [u8; 16] = nh_bytes[16..].try_into()
+                .map_err(|_| UpdateParseError::AttributeDiscard)?;
+            let global = Ipv6Addr::from(global_bytes);
+            let ll = Ipv6Addr::from(ll_bytes);
+            if global == Ipv6Addr::UNSPECIFIED {
+                // FRR/BIRD pattern: :: / fe80::X — normalize to global=fe80::X, no link-local
+                (ll, None)
+            } else {
+                (global, Some(ll))
+            }
+        }
+        _ => return Err(UpdateParseError::AttributeDiscard),
+    };
+
+    let snpa_offset = 4 + nh_len;
+    let nlri_start = snpa_offset + 1; // skip SNPA count byte
+    let nlri = if nlri_start < value.len() {
+        parse_nlri_list_v6(&value[nlri_start..])?
+    } else {
+        Vec::new()
+    };
+
+    Ok(PathAttribute::MpReachNlri { afi, safi, next_hop_global, next_hop_link_local, nlri })
+}
+
+fn parse_mp_unreach_nlri(value: &[u8]) -> Result<PathAttribute, UpdateParseError> {
+    // Minimum: AFI(2) + SAFI(1) = 3 bytes
+    if value.len() < 3 {
+        return Err(UpdateParseError::AttributeDiscard);
+    }
+    let afi = u16::from_be_bytes([value[0], value[1]]);
+    let safi = value[2];
+    let withdrawn = if value.len() > 3 {
+        parse_nlri_list_v6(&value[3..])?
+    } else {
+        Vec::new()
+    };
+    Ok(PathAttribute::MpUnreachNlri { afi, safi, withdrawn })
+}
+
 // ───────────────────────────────────────────────────────────────────────────
 // Public API
 // ───────────────────────────────────────────────────────────────────────────
@@ -346,6 +435,8 @@ pub fn parse_update(payload: &[u8], _peer_is_ibgp: bool) -> Result<ParsedUpdate,
             attr_type::AS4_PATH        => Some(parse_as4_path(value)?),
             attr_type::AS4_AGGREGATOR  => Some(parse_as4_aggregator(value)?),
             attr_type::LARGE_COMMUNITY => Some(parse_large_community(value)?),
+            attr_type::MP_REACH_NLRI   => Some(parse_mp_reach_nlri(value)?),
+            attr_type::MP_UNREACH_NLRI => Some(parse_mp_unreach_nlri(value)?),
             attr_type::ORIGINATOR_ID   => {
                 if value.len() != 4 {
                     return Err(UpdateParseError::AttributeDiscard);
@@ -387,7 +478,14 @@ pub fn parse_update(payload: &[u8], _peer_is_ibgp: bool) -> Result<ParsedUpdate,
         }
     }
 
-    // ── 4. NLRI ──────────────────────────────────────────────────────────
+    // ── 4. CODEC-05: RFC 4760 §5 — NEXT_HOP MUST NOT appear with MP_REACH_NLRI ──
+    let has_mp_reach = attributes.iter().any(|a| matches!(a, PathAttribute::MpReachNlri { .. }));
+    let has_next_hop = attributes.iter().any(|a| matches!(a, PathAttribute::NextHop(_)));
+    if has_mp_reach && has_next_hop {
+        return Err(UpdateParseError::TreatAsWithdraw);
+    }
+
+    // ── 5. NLRI ──────────────────────────────────────────────────────────
     let nlri_data = &payload[cursor..];
     let nlri = parse_nlri_list(nlri_data)?;
 
