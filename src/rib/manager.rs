@@ -417,6 +417,31 @@ impl RibManager {
                                 self.populate_adj_rib_out();
                                 self.populate_adj_rib_out_v6();
                                 self.send_outbound_updates_deferral_aware(&prev_prefixes);
+
+                                // RFC 4724 §2: send End-of-RIB markers after initial advertisement.
+                                // IOS-XR requires EoR to exit read-only mode and install routes.
+                                if !self.deferral_active {
+                                    let sender = self.peer_senders.get(&peer).unwrap();
+                                    let ipv4_eor = crate::bgp::messages::BgpMessage::Update(
+                                        crate::bgp::update::encode_update(&crate::bgp::update::ParsedUpdate {
+                                            withdrawn: vec![],
+                                            attributes: vec![],
+                                            nlri: vec![],
+                                        }),
+                                    );
+                                    let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(ipv4_eor));
+                                    let supports_ipv6 = self.peer_capabilities
+                                        .get(&peer)
+                                        .map(|pi| pi.peer_supports_ipv6_unicast)
+                                        .unwrap_or(false);
+                                    if supports_ipv6 {
+                                        let ipv6_eor = Self::encode_ipv6_eor();
+                                        let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(ipv6_eor));
+                                        tracing::info!(%peer, "sent End-of-RIB markers (IPv4 + IPv6) after initial advertisement");
+                                    } else {
+                                        tracing::info!(%peer, "sent End-of-RIB marker (IPv4) after initial advertisement");
+                                    }
+                                }
                             }
                             RibCommand::EorReceived { peer, afi, safi } => {
                                 self.handle_eor_received(peer, afi, safi);
@@ -532,6 +557,10 @@ impl RibManager {
             }
 
             let peer_policy = self.peer_policy_config(peer_addr);
+            let outbound_peer_is_4byte = self.peer_capabilities
+                .get(&peer_addr)
+                .map(|info| info.peer_is_4byte)
+                .unwrap_or(true);
             let mut peer_routes: Vec<crate::rib::types::RouteV6> = Vec::new();
             for (_prefix, best_route) in self.loc_rib_v6.all_routes() {
                 // Split-horizon: don't advertise routes back to the originating peer
@@ -540,6 +569,12 @@ impl RibManager {
                 }
                 // Apply outbound policy (RFC 8212: eBGP requires explicit policy, iBGP passes through)
                 if let Some(out_route) = policy::apply_outbound_v6(best_route, &peer_policy, &self.policy_db) {
+                    // Apply eBGP outbound attribute transformations (AS_PATH prepend, strip LOCAL_PREF, etc.)
+                    let out_route = if peer_policy.is_ebgp {
+                        apply_ebgp_outbound_attrs_v6(out_route, self.config.local_as, outbound_peer_is_4byte)
+                    } else {
+                        out_route
+                    };
                     peer_routes.push(out_route);
                 }
             }
@@ -1048,7 +1083,7 @@ impl RibManager {
             crate::bgp::messages::BgpMessage::RouteRefresh(RouteRefreshMessage::eorr()),
         ));
 
-        // 4. Send End-of-RIB (empty UPDATE — RFC 4724 §2)
+        // 4. Send End-of-RIB: IPv4 (empty UPDATE) + IPv6 if peer supports it
         let end_of_rib = encode_update(&crate::bgp::update::ParsedUpdate {
             withdrawn: vec![],
             attributes: vec![],
@@ -1057,6 +1092,14 @@ impl RibManager {
         let _ = sender.try_send(PeerCommand::SendUpdate(
             crate::bgp::messages::BgpMessage::Update(end_of_rib),
         ));
+        let supports_ipv6 = self.peer_capabilities
+            .get(&peer)
+            .map(|pi| pi.peer_supports_ipv6_unicast)
+            .unwrap_or(false);
+        if supports_ipv6 {
+            let ipv6_eor = Self::encode_ipv6_eor();
+            let _ = sender.try_send(PeerCommand::SendUpdate(ipv6_eor));
+        }
 
         tracing::debug!(%peer, "RouteRefreshReceived: sent BoRR + updates + EoRR + End-of-RIB");
     }
@@ -1405,18 +1448,47 @@ impl RibManager {
     }
 
     /// RFC 4724 §3: send End-of-RIB marker (empty UPDATE) to all connected peers.
+    /// Sends IPv4 EoR (empty UPDATE) to all peers, plus IPv6 EoR
+    /// (UPDATE with empty MP_UNREACH_NLRI {AFI=2, SAFI=1}) to IPv6-capable peers.
     fn send_eor_to_all_peers(&self) {
         use crate::bgp::update::encode_update;
-        let eor_bytes = encode_update(&crate::bgp::update::ParsedUpdate {
+        let ipv4_eor_bytes = encode_update(&crate::bgp::update::ParsedUpdate {
             withdrawn: vec![],
             attributes: vec![],
             nlri: vec![],
         });
-        let eor = crate::bgp::messages::BgpMessage::Update(eor_bytes);
+        let ipv4_eor = crate::bgp::messages::BgpMessage::Update(ipv4_eor_bytes);
+        let ipv6_eor = Self::encode_ipv6_eor();
         for (peer_addr, sender) in &self.peer_senders {
-            let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(eor.clone()));
-            tracing::info!(%peer_addr, "GR: sent End-of-RIB marker");
+            let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(ipv4_eor.clone()));
+            // RFC 4724 §2: IPv6 EoR is a separate marker per AFI/SAFI
+            let supports_ipv6 = self.peer_capabilities
+                .get(peer_addr)
+                .map(|pi| pi.peer_supports_ipv6_unicast)
+                .unwrap_or(false);
+            if supports_ipv6 {
+                let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(ipv6_eor.clone()));
+                tracing::info!(%peer_addr, "GR: sent End-of-RIB markers (IPv4 + IPv6)");
+            } else {
+                tracing::info!(%peer_addr, "GR: sent End-of-RIB marker (IPv4)");
+            }
         }
+    }
+
+    /// Build an IPv6 End-of-RIB marker: UPDATE containing only
+    /// MP_UNREACH_NLRI { AFI=2, SAFI=1, withdrawn=[] } (RFC 4724 §2 + RFC 4760).
+    fn encode_ipv6_eor() -> crate::bgp::messages::BgpMessage {
+        use crate::bgp::update::encode_update;
+        let eor_bytes = encode_update(&crate::bgp::update::ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::MpUnreachNlri {
+                afi: 2,
+                safi: 1,
+                withdrawn: vec![],
+            }],
+            nlri: vec![],
+        });
+        crate::bgp::messages::BgpMessage::Update(eor_bytes)
     }
 }
 
@@ -1516,6 +1588,49 @@ fn apply_ebgp_outbound_attrs(mut route: crate::rib::types::Route, local_as: u32,
     route.attributes.retain(|a| !matches!(a, PathAttribute::OriginatorId(_) | PathAttribute::ClusterList(_)));
     // RFC 6793: strip AS4_PATH and AS4_AGGREGATOR for 4-byte-capable peers
     // (they understand native 4-byte ASNs; AS4_ attrs are only for 2-byte intermediaries)
+    if peer_is_4byte {
+        route.attributes.retain(|a| !matches!(
+            a,
+            PathAttribute::As4Path(_) | PathAttribute::As4Aggregator { .. }
+        ));
+    }
+
+    route
+}
+
+/// Apply eBGP outbound attribute transformations for IPv6 routes (RFC 4271 §9.1.3):
+///   1. Prepend own AS to AS_PATH (or create AS_PATH if absent).
+///   2. Strip LOCAL_PREF — MUST NOT be sent to eBGP peers (RFC 4271 §5.1.5).
+///   3. Strip RR attributes — MUST NOT cross AS boundary (RFC 4456).
+///
+/// Unlike the IPv4 variant, NEXT_HOP (type 3) is NOT touched — IPv6 next-hop
+/// is carried in MP_REACH_NLRI and rewritten in send_outbound_updates().
+fn apply_ebgp_outbound_attrs_v6(mut route: crate::rib::types::RouteV6, local_as: u32, peer_is_4byte: bool) -> crate::rib::types::RouteV6 {
+    let mut as_path_found = false;
+
+    for attr in route.attributes.iter_mut() {
+        if let PathAttribute::AsPath(ref mut path) = attr {
+            as_path_found = true;
+            // Prepend to leading AS_SEQUENCE, or insert new Sequence at front
+            if let Some(AsPathSegment::Sequence(ref mut asns)) = path.0.first_mut() {
+                asns.insert(0, local_as);
+            } else {
+                path.0.insert(0, AsPathSegment::Sequence(vec![local_as]));
+            }
+        }
+    }
+
+    if !as_path_found {
+        route.attributes.push(PathAttribute::AsPath(AsPath(vec![
+            AsPathSegment::Sequence(vec![local_as])
+        ])));
+    }
+
+    // Strip LOCAL_PREF — MUST NOT be sent to eBGP peers (RFC 4271 §5.1.5)
+    route.attributes.retain(|a| !matches!(a, PathAttribute::LocalPref(_)));
+    // Strip RR attributes (OPTIONAL | non-transitive — MUST NOT cross AS boundary per RFC 4456)
+    route.attributes.retain(|a| !matches!(a, PathAttribute::OriginatorId(_) | PathAttribute::ClusterList(_)));
+    // RFC 6793: strip AS4_PATH and AS4_AGGREGATOR for 4-byte-capable peers
     if peer_is_4byte {
         route.attributes.retain(|a| !matches!(
             a,
@@ -5038,6 +5153,93 @@ mod gr_tests {
             "GR state must be Converged after V6 EoR");
         drop(tx);
     }
+
+    // ── IPv6 End-of-RIB marker tests ─────────────────────────────────────────
+
+    #[test]
+    fn encode_ipv6_eor_is_valid_mp_unreach_nlri() {
+        // IPv6 EoR per RFC 4724 §2: UPDATE with only MP_UNREACH_NLRI { AFI=2, SAFI=1, withdrawn=[] }
+        let msg = RibManager::encode_ipv6_eor();
+        let bytes = match msg {
+            crate::bgp::messages::BgpMessage::Update(b) => b,
+            other => panic!("expected Update message, got {:?}", other),
+        };
+        let parsed = crate::bgp::update::parse_update(&bytes, false)
+            .expect("IPv6 EoR should parse without error");
+        assert!(parsed.withdrawn.is_empty(), "no IPv4 withdrawn");
+        assert!(parsed.nlri.is_empty(), "no IPv4 NLRI");
+        assert_eq!(parsed.attributes.len(), 1, "exactly one attribute");
+        match &parsed.attributes[0] {
+            PathAttribute::MpUnreachNlri { afi, safi, withdrawn } => {
+                assert_eq!(*afi, 2, "AFI must be 2 (IPv6)");
+                assert_eq!(*safi, 1, "SAFI must be 1 (unicast)");
+                assert!(withdrawn.is_empty(), "withdrawn must be empty for EoR");
+            }
+            other => panic!("expected MpUnreachNlri, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn ipv6_eor_sent_to_v6_capable_peer_on_deferral_end() {
+        // IPv6-capable peer should receive both IPv4 and IPv6 EoR on deferral end
+        let (mut mgr, _tx) = make_restarting_mgr_short_deferral();
+        mgr.deferral_deadline = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+
+        let (peer_cmd_tx, mut peer_cmd_rx) = mpsc::channel::<crate::session::PeerCommand>(16);
+        mgr.peer_senders.insert(peer_a(), peer_cmd_tx);
+        mgr.gr_states.insert(peer_a(), GrState::Normal);
+        mgr.peer_capabilities.insert(peer_a(), make_v6_peer_info_gr(peer_a()));
+        mgr.mrai_last_flush.insert(peer_a(), tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        mgr.mrai_pending.insert(peer_a(), false);
+
+        mgr.check_deferral_timer();
+        assert!(!mgr.deferral_active, "deferral must have ended");
+
+        let mut msgs = vec![];
+        while let Ok(msg) = peer_cmd_rx.try_recv() {
+            msgs.push(msg);
+        }
+        assert!(msgs.len() >= 2, "must have at least 2 messages (IPv4 EoR + IPv6 EoR), got {}", msgs.len());
+        let has_ipv6_eor = msgs.iter().any(|m| {
+            if let crate::session::PeerCommand::SendUpdate(crate::bgp::messages::BgpMessage::Update(bytes)) = m {
+                if let Ok(parsed) = crate::bgp::update::parse_update(bytes, false) {
+                    return parsed.attributes.iter().any(|a| matches!(a, PathAttribute::MpUnreachNlri { afi: 2, safi: 1, withdrawn } if withdrawn.is_empty()));
+                }
+            }
+            false
+        });
+        assert!(has_ipv6_eor, "IPv6-capable peer must receive IPv6 EoR on deferral end");
+    }
+
+    #[test]
+    fn ipv6_eor_not_sent_to_ipv4_only_peer_on_deferral_end() {
+        // IPv4-only peer should NOT receive IPv6 EoR
+        let (mut mgr, _tx) = make_restarting_mgr_short_deferral();
+        mgr.deferral_deadline = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+
+        let (peer_cmd_tx, mut peer_cmd_rx) = mpsc::channel::<crate::session::PeerCommand>(16);
+        mgr.peer_senders.insert(peer_a(), peer_cmd_tx);
+        mgr.gr_states.insert(peer_a(), GrState::Normal);
+        // peer_a uses default peer_info (IPv4 only)
+        mgr.mrai_last_flush.insert(peer_a(), tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        mgr.mrai_pending.insert(peer_a(), false);
+
+        mgr.check_deferral_timer();
+
+        let mut msgs = vec![];
+        while let Ok(msg) = peer_cmd_rx.try_recv() {
+            msgs.push(msg);
+        }
+        let has_ipv6_eor = msgs.iter().any(|m| {
+            if let crate::session::PeerCommand::SendUpdate(crate::bgp::messages::BgpMessage::Update(bytes)) = m {
+                if let Ok(parsed) = crate::bgp::update::parse_update(bytes, false) {
+                    return parsed.attributes.iter().any(|a| matches!(a, PathAttribute::MpUnreachNlri { afi: 2, safi: 1, withdrawn } if withdrawn.is_empty()));
+                }
+            }
+            false
+        });
+        assert!(!has_ipv6_eor, "IPv4-only peer must NOT receive IPv6 EoR");
+    }
 }
 
 // ── IPv6 inbound/outbound pipeline tests ─────────────────────────────────────
@@ -5552,6 +5754,214 @@ mod ipv6_pipeline_tests {
             panic!("Expected SendUpdate for BIRD but got different message");
         }
     }
+
+    // ── apply_ebgp_outbound_attrs_v6 tests ────────────────────────────────
+
+    fn make_v6_route_with_attrs(attrs: Vec<PathAttribute>) -> crate::rib::types::RouteV6 {
+        crate::rib::types::RouteV6 {
+            prefix: prefix_v6(),
+            attributes: attrs,
+            source: RouteSource::Ebgp { remote_as: 65001 },
+            peer_info: make_peer_info(peer_a(), true),
+            received_at: Instant::now(),
+            is_stale: false,
+        }
+    }
+
+    #[test]
+    fn v6_ebgp_outbound_prepends_own_as_to_existing_as_path() {
+        use crate::bgp::attributes::{AsPath, AsPathSegment};
+        let route = make_v6_route_with_attrs(vec![
+            PathAttribute::Origin(Origin::Igp),
+            PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
+        ]);
+        let result = apply_ebgp_outbound_attrs_v6(route, 65000, true);
+        let as_path = result.attributes.iter().find_map(|a| {
+            if let PathAttribute::AsPath(p) = a { Some(p) } else { None }
+        }).expect("AS_PATH must be present");
+        if let AsPathSegment::Sequence(asns) = &as_path.0[0] {
+            assert_eq!(asns, &vec![65000u32, 65001u32], "local AS must be prepended");
+        } else {
+            panic!("expected Sequence segment");
+        }
+    }
+
+    #[test]
+    fn v6_ebgp_outbound_creates_as_path_when_absent() {
+        use crate::bgp::attributes::{AsPath, AsPathSegment};
+        let route = make_v6_route_with_attrs(vec![
+            PathAttribute::Origin(Origin::Igp),
+        ]);
+        let result = apply_ebgp_outbound_attrs_v6(route, 65000, true);
+        let as_path = result.attributes.iter().find_map(|a| {
+            if let PathAttribute::AsPath(p) = a { Some(p) } else { None }
+        }).expect("AS_PATH must be created when absent");
+        if let AsPathSegment::Sequence(asns) = &as_path.0[0] {
+            assert_eq!(asns, &vec![65000u32], "AS_PATH must contain local AS");
+        } else {
+            panic!("expected Sequence segment");
+        }
+    }
+
+    #[test]
+    fn v6_ebgp_outbound_strips_local_pref() {
+        let route = make_v6_route_with_attrs(vec![
+            PathAttribute::Origin(Origin::Igp),
+            PathAttribute::LocalPref(200),
+        ]);
+        let result = apply_ebgp_outbound_attrs_v6(route, 65000, true);
+        assert!(!result.attributes.iter().any(|a| matches!(a, PathAttribute::LocalPref(_))),
+            "LOCAL_PREF must be stripped for eBGP V6 routes");
+    }
+
+    #[test]
+    fn v6_ebgp_outbound_strips_rr_attributes() {
+        let route = make_v6_route_with_attrs(vec![
+            PathAttribute::Origin(Origin::Igp),
+            PathAttribute::OriginatorId("10.0.0.1".parse().unwrap()),
+            PathAttribute::ClusterList(vec!["10.0.0.2".parse().unwrap()]),
+        ]);
+        let result = apply_ebgp_outbound_attrs_v6(route, 65000, true);
+        assert!(!result.attributes.iter().any(|a| matches!(a, PathAttribute::OriginatorId(_))),
+            "ORIGINATOR_ID must be stripped for eBGP V6 routes");
+        assert!(!result.attributes.iter().any(|a| matches!(a, PathAttribute::ClusterList(_))),
+            "CLUSTER_LIST must be stripped for eBGP V6 routes");
+    }
+
+    #[test]
+    fn v6_ebgp_outbound_does_not_add_ipv4_next_hop() {
+        let route = make_v6_route_with_attrs(vec![
+            PathAttribute::Origin(Origin::Igp),
+        ]);
+        let result = apply_ebgp_outbound_attrs_v6(route, 65000, true);
+        assert!(!result.attributes.iter().any(|a| matches!(a, PathAttribute::NextHop(_))),
+            "IPv4 NEXT_HOP must NOT be added for V6 routes");
+    }
+
+    #[test]
+    fn v6_populate_adj_rib_out_applies_ebgp_attrs_for_ebgp_peer() {
+        // End-to-end: verify that populate_adj_rib_out_v6 prepends AS for eBGP peers
+        use crate::bgp::attributes::{AsPath, AsPathSegment};
+
+        // Config with eBGP peer
+        let peer_xrd_ip: std::net::IpAddr = "2001:db8:3::2".parse().unwrap();
+        let local_addr_toward_xrd: std::net::IpAddr = "2001:db8:3::1".parse().unwrap();
+        let config = RouterConfig {
+            router_id: "192.168.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                crate::config::types::PeerConfig {
+                    address: peer_xrd_ip,
+                    remote_as: 65008,  // eBGP
+                    hold_time: 90,
+                    inbound_route_map: Some("PERMIT-ALL".to_string()),
+                    outbound_route_map: Some("PERMIT-ALL".to_string()),
+                    local_address: Some(local_addr_toward_xrd),
+                    rr_client: false,
+                    connect_retry_interval: 30,
+                    mrai_interval: None,
+                    password: None,
+                    stalepath_time: None,
+                    enable_ipv6: true,
+                    interface_index: None,
+                },
+            ],
+            prefix_lists: vec![],
+            prefix_lists_v6: vec![],
+            route_maps: vec![
+                RouteMap {
+                    name: "PERMIT-ALL".to_string(),
+                    entries: vec![RouteMapEntry {
+                        seq: 10,
+                        action: crate::config::types::PolicyAction::Permit,
+                        match_clauses: vec![],
+                        set_actions: vec![],
+                    }],
+                },
+            ],
+            connected_prefixes: vec![],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+            restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
+        };
+
+        let (tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, config);
+
+        let peer_xrd: SocketAddr = "[2001:db8:3::2]:179".parse().unwrap();
+        let (xrd_tx, _xrd_rx) = mpsc::channel(16);
+        mgr.peer_senders.insert(peer_xrd, xrd_tx);
+        mgr.peer_capabilities.insert(peer_xrd, PeerInfo {
+            peer_addr: peer_xrd,
+            bgp_id: "192.168.0.8".parse().unwrap(),
+            remote_as: 65008,
+            peer_is_4byte: true,
+            peer_supports_route_refresh: false,
+            peer_supports_gr: false,
+            peer_supports_enhanced_route_refresh: false,
+            peer_supports_ipv6_unicast: true,
+        });
+        mgr.mrai_last_flush.insert(peer_xrd,
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        mgr.mrai_pending.insert(peer_xrd, false);
+
+        // Insert a V6 route from a different source peer into loc_rib_v6
+        let prefix: Ipv6Network = "2001:db8:100::/48".parse().unwrap();
+        let v6_route = crate::rib::types::RouteV6 {
+            prefix,
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65006])])),
+                PathAttribute::MpReachNlri {
+                    afi: 2, safi: 1,
+                    next_hop_global: "2001:db8:1::2".parse().unwrap(),
+                    next_hop_link_local: None,
+                    nlri: vec![prefix],
+                },
+            ],
+            source: RouteSource::Ebgp { remote_as: 65006 },
+            peer_info: PeerInfo {
+                peer_addr: "192.168.1.1:179".parse().unwrap(),
+                bgp_id: "192.168.0.6".parse().unwrap(),
+                remote_as: 65006,
+                peer_is_4byte: true,
+                peer_supports_route_refresh: false,
+                peer_supports_gr: false,
+                peer_supports_enhanced_route_refresh: false,
+                peer_supports_ipv6_unicast: true,
+            },
+            received_at: Instant::now(),
+            is_stale: false,
+        };
+        mgr.loc_rib_v6.insert_best(prefix, v6_route);
+
+        // Run populate_adj_rib_out_v6
+        mgr.populate_adj_rib_out_v6();
+
+        // Check that the route in adj_rib_out_v6 for XRd has AS_PATH prepended
+        let routes = mgr.adj_rib_out_v6.get_routes(peer_xrd)
+            .expect("XRd must have V6 routes in adj_rib_out_v6");
+        assert!(!routes.is_empty(), "XRd must have at least one V6 route");
+
+        let as_path = routes[0].attributes.iter().find_map(|a| {
+            if let PathAttribute::AsPath(p) = a { Some(p) } else { None }
+        }).expect("AS_PATH must be present in outbound V6 route");
+
+        if let AsPathSegment::Sequence(asns) = &as_path.0[0] {
+            assert_eq!(asns[0], 65000, "first AS in AS_PATH must be local AS (65000), got: {:?}", asns);
+            assert_eq!(asns[1], 65006, "second AS must be original source AS (65006)");
+        } else {
+            panic!("expected Sequence segment in AS_PATH");
+        }
+
+        // LOCAL_PREF must not be present (eBGP outbound)
+        assert!(!routes[0].attributes.iter().any(|a| matches!(a, PathAttribute::LocalPref(_))),
+            "LOCAL_PREF must be stripped from eBGP V6 outbound");
+    }
 }
 
 #[cfg(test)]
@@ -5929,4 +6339,5 @@ mod v6_fib_tests {
         // Must not panic when no fib_tx_v6 wired
         mgr.trigger_fib_sync_v6();
     }
+
 }
