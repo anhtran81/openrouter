@@ -126,7 +126,7 @@ Phases execute in numeric order: 17 → 18 → 19 → 20 → 21 → 22
 | 1-9. v1.0 Phases | v1.0 | 24/24 | Complete | 2026-03-19 |
 | 10-12. v1.1 Phases | v1.1 | 9/9 | Complete | 2026-03-20 |
 | 13-16. v2.0 Phases | v2.0 | 9/9 | Complete | 2026-03-22 |
-| 17. Wire Codec | v2.1 | 2/2 | Complete   | 2026-03-22 |
+| 17. Wire Codec | v2.1 | 2/2 | Complete    | 2026-03-22 |
 | 18. Capability Negotiation | v2.1 | 0/TBD | Not started | - |
 | 19. IPv6 RIB Tables | v2.1 | 0/TBD | Not started | - |
 | 20. Policy Engine IPv6 | v2.1 | 0/TBD | Not started | - |
