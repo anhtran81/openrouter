@@ -94,6 +94,8 @@ pub struct Fsm {
     peer_open: Option<crate::bgp::messages::OpenMessage>,
     /// True if this startup is a graceful restart (R bit set in GR capability OPEN).
     is_restarting: bool,
+    /// Whether to advertise IPv6 unicast capability (AFI=2, SAFI=1) in OPEN.
+    advertise_ipv6: bool,
 }
 
 impl Fsm {
@@ -103,6 +105,7 @@ impl Fsm {
         configured_hold_time: Duration,
         peer_addr: SocketAddr,
         is_restarting: bool,
+        advertise_ipv6: bool,
     ) -> Self {
         Self {
             state: State::Idle,
@@ -114,6 +117,7 @@ impl Fsm {
             peer_addr,
             peer_open: None,
             is_restarting,
+            advertise_ipv6,
         }
     }
 
@@ -479,26 +483,36 @@ impl Fsm {
     fn build_open(&self) -> crate::bgp::messages::OpenMessage {
         use crate::bgp::capabilities::Capability;
         use crate::bgp::messages::OpenMessage;
+
+        let mut caps = vec![
+            Capability::MultiprotocolExtensions { afi: 1, safi: 1 }, // IPv4 Unicast — always at index 0
+        ];
+        if self.advertise_ipv6 {
+            caps.push(Capability::MultiprotocolExtensions { afi: 2, safi: 1 }); // IPv6 Unicast at index 1
+        }
+        caps.push(Capability::FourOctetAsn(self.local_as));
+        caps.push(Capability::RouteRefresh);
+        // RFC 4724: GR capability. R bit set if this is a graceful restart.
+        // N bit (RFC 8538) advertises Hard Reset support.
+        // Code 64 MUST appear before code 70 to work around FRR bug #16126
+        let mut gr_afis = vec![(1u16, 1u8, false)]; // IPv4 unicast
+        if self.advertise_ipv6 {
+            gr_afis.push((2u16, 1u8, false)); // IPv6 unicast (CAP-03)
+        }
+        caps.push(Capability::GracefulRestart {
+            restart_time: 120,
+            restart_state: self.is_restarting,
+            notification: true, // RFC 8538 Hard Reset via N bit
+            afis: gr_afis,
+        });
+        // RFC 7313: Enhanced Route Refresh
+        caps.push(Capability::EnhancedRouteRefresh);
+
         OpenMessage::new(
             self.local_as,
             self.configured_hold_time.as_secs() as u16,
             self.local_bgp_id,
-            vec![
-                Capability::MultiprotocolExtensions { afi: 1, safi: 1 }, // IPv4 Unicast
-                Capability::FourOctetAsn(self.local_as),
-                Capability::RouteRefresh,
-                // RFC 4724: GR capability. R bit set if this is a graceful restart.
-                // N bit (RFC 8538) advertises Hard Reset support.
-                // Code 64 MUST appear before code 70 to work around FRR bug #16126
-                Capability::GracefulRestart {
-                    restart_time: 120,
-                    restart_state: self.is_restarting,
-                    notification: true, // RFC 8538 Hard Reset via N bit
-                    afis: vec![(1, 1, false)], // IPv4 unicast, forwarding not preserved
-                },
-                // RFC 7313: Enhanced Route Refresh
-                Capability::EnhancedRouteRefresh,
-            ],
+            caps,
         )
     }
 
@@ -550,6 +564,7 @@ mod tests {
             Duration::from_secs(90),
             "10.0.0.1:179".parse().unwrap(),
             false,
+            false, // advertise_ipv6
         )
     }
 
@@ -560,6 +575,7 @@ mod tests {
             Duration::from_secs(hold_secs),
             "10.0.0.1:179".parse().unwrap(),
             false,
+            false, // advertise_ipv6
         )
     }
 
@@ -919,7 +935,8 @@ mod tests {
             Ipv4Addr::new(10, 0, 0, 2),
             Duration::from_secs(90),
             "10.0.0.1:179".parse().unwrap(),
-            true, // is_restarting
+            true,  // is_restarting
+            false, // advertise_ipv6
         );
         let open = fsm.build_open();
         let gr = open.capabilities.iter().find_map(|c| {
@@ -941,6 +958,7 @@ mod tests {
             Duration::from_secs(90),
             "10.0.0.1:179".parse().unwrap(),
             false, // is_restarting
+            false, // advertise_ipv6
         );
         let open = fsm.build_open();
         let gr = open.capabilities.iter().find_map(|c| {
@@ -983,6 +1001,115 @@ mod tests {
         let gr_pos = open.capabilities.iter().position(|c| matches!(c, Capability::GracefulRestart { .. })).unwrap();
         let err_pos = open.capabilities.iter().position(|c| matches!(c, Capability::EnhancedRouteRefresh)).unwrap();
         assert!(gr_pos < err_pos, "GracefulRestart (code 64) must appear before EnhancedRouteRefresh (code 70)");
+    }
+
+    // ── IPv6 capability advertisement (CAP-01, CAP-03) ───────────────────────
+
+    fn make_fsm_ipv6() -> Fsm {
+        Fsm::new(
+            65000,
+            Ipv4Addr::new(10, 0, 0, 2),
+            Duration::from_secs(90),
+            "10.0.0.1:179".parse().unwrap(),
+            false,
+            true, // advertise_ipv6
+        )
+    }
+
+    #[test]
+    fn build_open_ipv6_includes_mp_ext() {
+        use crate::bgp::capabilities::Capability;
+        let fsm = make_fsm_ipv6();
+        let open = fsm.build_open();
+        let has_ipv6_mp = open.capabilities.iter().any(|c| matches!(
+            c,
+            Capability::MultiprotocolExtensions { afi: 2, safi: 1 }
+        ));
+        assert!(has_ipv6_mp, "OPEN with advertise_ipv6=true must contain MultiprotocolExtensions {{ afi: 2, safi: 1 }}");
+    }
+
+    #[test]
+    fn build_open_ipv4_only_no_ipv6_cap() {
+        use crate::bgp::capabilities::Capability;
+        let fsm = make_fsm(); // advertise_ipv6=false
+        let open = fsm.build_open();
+        let has_ipv6_mp = open.capabilities.iter().any(|c| matches!(
+            c,
+            Capability::MultiprotocolExtensions { afi: 2, safi: 1 }
+        ));
+        assert!(!has_ipv6_mp, "OPEN with advertise_ipv6=false must NOT contain MultiprotocolExtensions {{ afi: 2, safi: 1 }}");
+    }
+
+    #[test]
+    fn build_open_ipv6_gr_includes_ipv6_afi() {
+        use crate::bgp::capabilities::Capability;
+        let fsm = make_fsm_ipv6();
+        let open = fsm.build_open();
+        let gr_afis = open.capabilities.iter().find_map(|c| {
+            if let Capability::GracefulRestart { afis, .. } = c {
+                Some(afis.clone())
+            } else {
+                None
+            }
+        });
+        let afis = gr_afis.expect("GR capability must be present");
+        assert!(
+            afis.contains(&(2u16, 1u8, false)),
+            "GR afis must contain (2, 1, false) for IPv6 unicast when advertise_ipv6=true"
+        );
+    }
+
+    #[test]
+    fn build_open_ipv4_only_gr_no_ipv6_afi() {
+        use crate::bgp::capabilities::Capability;
+        let fsm = make_fsm(); // advertise_ipv6=false
+        let open = fsm.build_open();
+        let gr_afis = open.capabilities.iter().find_map(|c| {
+            if let Capability::GracefulRestart { afis, .. } = c {
+                Some(afis.clone())
+            } else {
+                None
+            }
+        });
+        let afis = gr_afis.expect("GR capability must be present");
+        assert_eq!(
+            afis,
+            vec![(1u16, 1u8, false)],
+            "GR afis must be [(1, 1, false)] only when advertise_ipv6=false"
+        );
+    }
+
+    #[test]
+    fn build_open_ipv6_capability_order() {
+        use crate::bgp::capabilities::Capability;
+        let fsm = make_fsm_ipv6();
+        let open = fsm.build_open();
+        // IPv4 MP at index 0
+        assert!(
+            matches!(open.capabilities[0], Capability::MultiprotocolExtensions { afi: 1, safi: 1 }),
+            "IPv4 MultiprotocolExtensions must be at index 0"
+        );
+        // IPv6 MP at index 1
+        assert!(
+            matches!(open.capabilities[1], Capability::MultiprotocolExtensions { afi: 2, safi: 1 }),
+            "IPv6 MultiprotocolExtensions must be at index 1"
+        );
+        // GR (code 64) before EnhancedRouteRefresh (code 70)
+        let gr_pos = open.capabilities.iter().position(|c| matches!(c, Capability::GracefulRestart { .. })).unwrap();
+        let err_pos = open.capabilities.iter().position(|c| matches!(c, Capability::EnhancedRouteRefresh)).unwrap();
+        assert!(gr_pos < err_pos, "GracefulRestart (code 64) must appear before EnhancedRouteRefresh (code 70)");
+    }
+
+    #[test]
+    fn build_open_ipv6_always_includes_ipv4_mp() {
+        use crate::bgp::capabilities::Capability;
+        let fsm = make_fsm_ipv6();
+        let open = fsm.build_open();
+        let has_ipv4_mp = open.capabilities.iter().any(|c| matches!(
+            c,
+            Capability::MultiprotocolExtensions { afi: 1, safi: 1 }
+        ));
+        assert!(has_ipv4_mp, "IPv4 MultiprotocolExtensions must always be present even when advertise_ipv6=true");
     }
 
     #[test]

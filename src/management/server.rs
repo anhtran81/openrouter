@@ -149,6 +149,7 @@ pub fn router_config_from_proto(proto: openrouter_v1::RouterConfigProto) -> Resu
             mrai_interval: None,         // not in proto — TOML-only config, use RFC default
             password: None,              // not in proto — TOML-only config
             stalepath_time: None,        // not in proto — TOML-only config
+            enable_ipv6: false,          // not in proto — TOML-only config, default IPv4-only
         })
     }).collect::<Result<Vec<_>, _>>()?;
     Ok(crate::config::types::RouterConfig {

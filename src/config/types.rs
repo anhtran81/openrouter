@@ -73,6 +73,11 @@ pub struct PeerConfig {
     /// RFC 4724: per-peer stalepath retention time in seconds. None = use router default.
     #[serde(default)]
     pub stalepath_time: Option<u64>,
+    /// Enable IPv6 unicast MP-BGP capability (AFI=2, SAFI=1) for this peer.
+    /// When true, OPEN messages include MultiprotocolExtensions and GR AFI tuples for IPv6.
+    /// Default false — IPv4-only unless explicitly enabled.
+    #[serde(default)]
+    pub enable_ipv6: bool,
 }
 
 fn default_connect_retry_interval() -> u64 { 30 }

@@ -1413,6 +1413,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -1446,6 +1447,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -1489,6 +1491,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -1696,6 +1699,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with outbound permit-all
@@ -1709,6 +1713,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -1771,6 +1776,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP (route source, permit-all in)
@@ -1784,6 +1790,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -1854,6 +1861,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP, no outbound policy
@@ -1867,6 +1875,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -1966,6 +1975,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -1979,6 +1989,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2040,6 +2051,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2130,6 +2142,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2188,6 +2201,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2696,6 +2710,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -2709,6 +2724,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2774,6 +2790,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with permit-all out
@@ -2787,6 +2804,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2858,6 +2876,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP (outbound target)
@@ -2871,6 +2890,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2946,6 +2966,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP non-client
@@ -2959,6 +2980,7 @@ mod tests {
                     mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3311,6 +3333,7 @@ mod soft_reconfig_tests {
                 mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
             }],
             prefix_lists: vec![],
             route_maps: vec![RouteMap {
@@ -3349,6 +3372,7 @@ mod soft_reconfig_tests {
                 mrai_interval: None,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
             }],
             prefix_lists: vec![],
             route_maps: vec![RouteMap {
@@ -3687,6 +3711,7 @@ mod mrai_tests {
                     mrai_interval,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3720,6 +3745,7 @@ mod mrai_tests {
                     mrai_interval,
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3796,6 +3822,7 @@ mod mrai_tests {
                     mrai_interval: Some(30), // 30s MRAI
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3879,6 +3906,7 @@ mod mrai_tests {
                     mrai_interval: Some(1), // very short MRAI for testing
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3963,6 +3991,7 @@ mod mrai_tests {
                     mrai_interval: Some(30), // 30s MRAI — long enough to block announcements
                     password: None,
                     stalepath_time: None,
+                    enable_ipv6: false,
                 },
             ],
             prefix_lists: vec![],
@@ -4147,6 +4176,7 @@ mod gr_tests {
             mrai_interval: None,
             password: None,
             stalepath_time: None,
+                    enable_ipv6: false,
         });
         let mut mgr = RibManager::new(rx, config);
         // Simulate PeerUp: set gr_state=Normal and peer_capabilities
@@ -4626,6 +4656,7 @@ mod get_gr_state_tests {
                 mrai_interval: None,
                 password: None,
                 stalepath_time: None,
+                    enable_ipv6: false,
             }],
             prefix_lists: vec![],
             route_maps: vec![],
