@@ -32,10 +32,18 @@ impl Router {
         let fib_task = crate::fib::FibSyncTask::new(fib_rx, netlink_fib);
         tokio::spawn(fib_task.run());
 
+        // ── V6 FIB actor: NetlinkFibV6 + FibSyncTaskV6 ──────────────────────
+        let netlink_fib_v6 = crate::fib::netlink::NetlinkFibV6::new()
+            .expect("Failed to open IPv6 Netlink connection — is the process running with NET_ADMIN capability?");
+        let (fib_tx_v6, fib_rx_v6) = mpsc::channel::<crate::fib::FibCommandV6>(8);
+        let fib_task_v6 = crate::fib::FibSyncTaskV6::new(fib_rx_v6, netlink_fib_v6);
+        tokio::spawn(fib_task_v6.run());
+
         // ── RIB manager ──────────────────────────────────────────────────────
         let (rib_tx, rib_rx) = mpsc::channel::<RibCommand>(64);
         let rib_manager = RibManager::new(rib_rx, self.config.clone())
-            .with_fib(fib_tx);
+            .with_fib(fib_tx)
+            .with_fib_v6(fib_tx_v6);
         tokio::spawn(rib_manager.run());
 
         // ── Peer manager ─────────────────────────────────────────────────────
