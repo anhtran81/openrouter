@@ -114,11 +114,11 @@ Plans:
   1. After best-path selection installs an IPv6 prefix into `LocRibV6`, `ip -6 route show` on the host shows the route with the correct next-hop gateway and metric
   2. After the advertising peer withdraws an IPv6 prefix (or the session drops), `ip -6 route show` confirms the route is removed from the kernel FIB
   3. An IPv6 route with a link-local next-hop (e.g., `fe80::1`) is installed with `RTA_OIF` set to the correct interface index — the route is resolvable and netlink does not return `ENODEV` or `EINVAL`
-**Plans:** 1/2 plans executed
+**Plans:** 2/2 plans complete
 
 Plans:
 - [x] 21-01-PLAN.md — FibSinkV6 trait, NetlinkFibV6, FibSyncTaskV6 with unit tests
-- [ ] 21-02-PLAN.md — RibManager V6 FIB wiring, PeerConfig interface_index, Router actor spawn
+- [x] 21-02-PLAN.md — RibManager V6 FIB wiring, PeerConfig interface_index, Router actor spawn
 
 #### Phase 22: Transport and Containerlab Validation
 
@@ -150,5 +150,5 @@ Phases execute in numeric order: 17 → 18 → 19 → 20 → 21 → 22
 | 18. Capability Negotiation | v2.1 | 2/2 | Complete    | 2026-03-22 |
 | 19. IPv6 RIB Tables | v2.1 | 2/2 | Complete    | 2026-03-22 |
 | 20. Policy Engine IPv6 | v2.1 | 2/2 | Complete    | 2026-03-22 |
-| 21. FIB IPv6 Sync | v2.1 | 1/2 | In Progress|  |
+| 21. FIB IPv6 Sync | v2.1 | 2/2 | Complete   | 2026-03-22 |
 | 22. Transport and Containerlab Validation | v2.1 | 0/TBD | Not started | - |

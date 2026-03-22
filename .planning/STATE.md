@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.1
 milestone_name: IPv6 Unicast MP-BGP
 status: unknown
-stopped_at: Completed 21-01-PLAN.md
-last_updated: "2026-03-22T07:24:10.684Z"
+stopped_at: Completed 21-02-PLAN.md
+last_updated: "2026-03-22T07:33:25.117Z"
 progress:
   total_phases: 6
-  completed_phases: 4
+  completed_phases: 5
   total_plans: 10
-  completed_plans: 9
+  completed_plans: 10
 ---
 
 # Project State: OpenRouter
@@ -50,6 +50,7 @@ Plan: 2 of 2
 | Phase 20-policy-engine-ipv6 P01 | 4 | 2 tasks | 6 files |
 | Phase 20-policy-engine-ipv6 P02 | 3 | 2 tasks | 3 files |
 | Phase 21-fib-ipv6-sync P01 | 2 | 1 tasks | 3 files |
+| Phase 21-fib-ipv6-sync P02 | 7 | 2 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -81,6 +82,8 @@ Recent decisions affecting v2.1 (full log in PROJECT.md):
 - [Phase 20-policy-engine-ipv6]: ipv6_pipeline_tests use iBGP peers (remote_as==local_as) to bypass RFC 8212 without needing route map setup
 - [Phase 21-fib-ipv6-sync]: OIF stored in FibCommandV6::Sync as (Ipv6Addr, Option<u32>) — callers resolve interface index before dispatching to FIB layer
 - [Phase 21-fib-ipv6-sync]: Conditional output_interface() via builder chaining for link-local next-hops — symmetric with IPv4 builder pattern
+- [Phase 21-fib-ipv6-sync]: interface_index stored on PeerConfig (TOML-configured) for link-local OIF resolution — explicit, no runtime netlink calls needed
+- [Phase 21-fib-ipv6-sync]: trigger_fib_sync_v6 always called alongside trigger_fib_sync at all 3 sync points — V6 FIB synced in lockstep with IPv4 FIB
 
 ### Pending Todos
 
@@ -94,6 +97,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-22T07:24:10.675Z
-Stopped at: Completed 21-01-PLAN.md
+Last session: 2026-03-22T07:33:25.110Z
+Stopped at: Completed 21-02-PLAN.md
 Resume file: None
