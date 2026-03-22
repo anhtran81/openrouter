@@ -2,7 +2,9 @@ use serde::{Deserialize, Deserializer};
 use serde::de::{self, Visitor};
 use std::fmt;
 use std::net::Ipv4Addr;
+use std::net::Ipv6Addr;
 use ipnetwork::Ipv4Network;
+use ipnetwork::Ipv6Network;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct RouterConfig {
@@ -14,6 +16,8 @@ pub struct RouterConfig {
     pub peers: Vec<PeerConfig>,
     #[serde(default)]
     pub prefix_lists: Vec<PrefixList>,
+    #[serde(default)]
+    pub prefix_lists_v6: Vec<PrefixListV6>,
     #[serde(default)]
     pub route_maps: Vec<RouteMap>,
     #[serde(default)]
@@ -162,6 +166,21 @@ pub struct PrefixList {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct PrefixListEntryV6 {
+    pub seq: u32,
+    pub action: PolicyAction,
+    pub prefix: Ipv6Network,
+    pub ge: Option<u8>,
+    pub le: Option<u8>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct PrefixListV6 {
+    pub name: String,
+    pub entries: Vec<PrefixListEntryV6>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MatchClause {
     PrefixList { name: String },
@@ -182,6 +201,7 @@ pub enum MatchClause {
 pub enum SetAction {
     LocalPref { value: u32 },
     NextHop { addr: Ipv4Addr },
+    NextHopV6 { addr: Ipv6Addr },
     Med { value: u32 },
     CommunityAdd { values: Vec<u32> },
     CommunityRemove { values: Vec<u32> },
@@ -559,6 +579,83 @@ password = "secret"
         let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000";
         let c: RouterConfig = toml::from_str(toml).unwrap();
         assert_eq!(c.restart_time, None);
+    }
+
+    // ── IPv6 prefix list config type tests ──────────────────────────────────
+
+    #[test]
+    fn prefix_list_v6_deserializes_from_toml() {
+        let toml_str = r#"
+seq = 10
+action = "permit"
+prefix = "2001:db8::/32"
+ge = 32
+le = 48
+"#;
+        #[derive(serde::Deserialize)]
+        struct Wrapper {
+            seq: u32,
+            action: PolicyAction,
+            prefix: Ipv6Network,
+            ge: Option<u8>,
+            le: Option<u8>,
+        }
+        let w: Wrapper = toml::from_str(toml_str).expect("should deserialize PrefixListEntryV6 fields");
+        assert_eq!(w.seq, 10);
+        assert_eq!(w.action, PolicyAction::Permit);
+        assert_eq!(w.prefix, "2001:db8::/32".parse::<Ipv6Network>().unwrap());
+        assert_eq!(w.ge, Some(32));
+        assert_eq!(w.le, Some(48));
+    }
+
+    #[test]
+    fn router_config_prefix_lists_v6_default_empty() {
+        let toml_str = r#"
+router_id = "10.0.0.1"
+local_as = 65000
+"#;
+        let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize without prefix_lists_v6");
+        assert!(config.prefix_lists_v6.is_empty());
+    }
+
+    #[test]
+    fn router_config_prefix_lists_v6_deserializes() {
+        let toml_str = r#"
+router_id = "10.0.0.1"
+local_as = 65000
+
+[[prefix_lists_v6]]
+name = "V6-LIST"
+
+[[prefix_lists_v6.entries]]
+seq = 10
+action = "permit"
+prefix = "2001:db8::/32"
+ge = 32
+le = 48
+"#;
+        let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize");
+        assert_eq!(config.prefix_lists_v6.len(), 1);
+        assert_eq!(config.prefix_lists_v6[0].name, "V6-LIST");
+        assert_eq!(config.prefix_lists_v6[0].entries.len(), 1);
+        assert_eq!(config.prefix_lists_v6[0].entries[0].seq, 10);
+        assert_eq!(config.prefix_lists_v6[0].entries[0].action, PolicyAction::Permit);
+        assert_eq!(config.prefix_lists_v6[0].entries[0].ge, Some(32));
+        assert_eq!(config.prefix_lists_v6[0].entries[0].le, Some(48));
+    }
+
+    #[test]
+    fn set_action_next_hop_v6_deserializes() {
+        let toml_str = r#"type = "next_hop_v6"
+addr = "2001:db8::1"
+"#;
+        let action: SetAction = toml::from_str(toml_str).expect("should deserialize SetAction::NextHopV6");
+        match action {
+            SetAction::NextHopV6 { addr } => {
+                assert_eq!(addr, "2001:db8::1".parse::<Ipv6Addr>().unwrap());
+            }
+            _ => panic!("unexpected variant"),
+        }
     }
 
     // ── Existing tests ───────────────────────────────────────────────────────

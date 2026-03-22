@@ -229,6 +229,7 @@ mod tests {
                 name: "MY-LIST".to_string(),
                 entries: vec![],
             }],
+            prefix_lists_v6: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: None,
@@ -251,6 +252,7 @@ mod tests {
             hold_time: 90,
             peers: vec![],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![crate::config::types::RouteMap {
                 name: "MY-MAP".to_string(),
                 entries: vec![],

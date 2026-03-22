@@ -1541,6 +1541,7 @@ mod tests {
             hold_time: 90,
             peers: vec![],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: None,
@@ -1575,6 +1576,7 @@ mod tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: None,
@@ -1609,6 +1611,7 @@ mod tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![
                 RouteMap {
                     name: "PERMIT-ALL".to_string(),
@@ -1653,6 +1656,7 @@ mod tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![
                 RouteMap {
                     name: "DENY-ALL".to_string(),
@@ -1875,6 +1879,7 @@ mod tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![
                 RouteMap {
                     name: "OUT-PERMIT".to_string(),
@@ -1952,6 +1957,7 @@ mod tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![
                 RouteMap {
                     name: "PERMIT-ALL".to_string(),
@@ -2037,6 +2043,7 @@ mod tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: None,
@@ -2151,6 +2158,7 @@ mod tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: None,
@@ -2213,6 +2221,7 @@ mod tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![],
             connected_prefixes: vec![
                 Ipv4Network::new("10.0.0.0".parse().unwrap(), 24).unwrap(),
@@ -2304,6 +2313,7 @@ mod tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![],
             connected_prefixes: vec![
                 Ipv4Network::new("10.0.0.0".parse().unwrap(), 30).unwrap(), // only 10.0.0.0-3
@@ -2363,6 +2373,7 @@ mod tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![],
             connected_prefixes: vec![
                 Ipv4Network::new("192.168.1.0".parse().unwrap(), 30).unwrap(), // 192.168.1.0-3
@@ -2886,6 +2897,7 @@ mod tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: None,
@@ -2966,6 +2978,7 @@ mod tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![
                 RouteMap {
                     name: "PERMIT-ALL".to_string(),
@@ -3052,6 +3065,7 @@ mod tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![
                 RouteMap {
                     name: "PERMIT-ALL".to_string(),
@@ -3142,6 +3156,7 @@ mod tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: Some("10.0.0.100".parse().unwrap()),
@@ -3494,6 +3509,7 @@ mod soft_reconfig_tests {
                     enable_ipv6: false,
             }],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![RouteMap {
                 name: "DENY-ALL".into(),
                 entries: vec![RouteMapEntry {
@@ -3533,6 +3549,7 @@ mod soft_reconfig_tests {
                     enable_ipv6: false,
             }],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![RouteMap {
                 name: "PERMIT-ALL".into(),
                 entries: vec![RouteMapEntry {
@@ -3655,6 +3672,7 @@ mod route_refresh_tests {
             hold_time: 90,
             peers: vec![],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: None,
@@ -3877,6 +3895,7 @@ mod mrai_tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: None,
@@ -3911,6 +3930,7 @@ mod mrai_tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: None,
@@ -3988,6 +4008,7 @@ mod mrai_tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![RouteMap {
                 name: "PERMIT-ALL".to_string(),
                 entries: vec![RouteMapEntry {
@@ -4072,6 +4093,7 @@ mod mrai_tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![RouteMap {
                 name: "PERMIT-ALL".to_string(),
                 entries: vec![RouteMapEntry {
@@ -4157,6 +4179,7 @@ mod mrai_tests {
                 },
             ],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![RouteMap {
                 name: "PERMIT-ALL".to_string(),
                 entries: vec![RouteMapEntry {
@@ -4270,6 +4293,7 @@ mod gr_tests {
             hold_time: 90,
             peers: vec![],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: None,
@@ -4844,6 +4868,7 @@ mod gr_tests {
                 enable_ipv6: true,
             }],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: None,
@@ -4941,6 +4966,7 @@ mod ipv6_pipeline_tests {
             hold_time: 90,
             peers: vec![],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: None,
@@ -5192,6 +5218,7 @@ mod get_gr_state_tests {
                     enable_ipv6: false,
             }],
             prefix_lists: vec![],
+            prefix_lists_v6: vec![],
             route_maps: vec![],
             connected_prefixes: vec![],
             cluster_id: None,

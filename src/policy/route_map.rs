@@ -173,6 +173,8 @@ fn apply_set_actions(attrs: &mut Vec<PathAttribute>, actions: &[SetAction]) {
                     });
                 }
             }
+            // NextHopV6 is for IPv6 route maps (Plan 20-02); no-op in IPv4 context.
+            SetAction::NextHopV6 { .. } => {}
         }
     }
 }

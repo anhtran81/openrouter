@@ -158,6 +158,7 @@ pub fn router_config_from_proto(proto: openrouter_v1::RouterConfigProto) -> Resu
         hold_time: proto.hold_time,
         peers,
         prefix_lists: vec![],    // prefix_lists not in proto for v1 (set via TOML only)
+        prefix_lists_v6: vec![], // prefix_lists_v6 not in proto for v1 (set via TOML only)
         route_maps: vec![],       // route_maps not in proto for v1 (set via TOML only)
         connected_prefixes: vec![],
         cluster_id,
