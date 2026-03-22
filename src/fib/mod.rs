@@ -22,4 +22,24 @@ pub trait FibSink: Send + 'static {
     ) -> anyhow::Result<()>;
 }
 
-pub use task::{FibCommand, FibSyncTask};
+/// FibSinkV6 abstracts the IPv6 kernel FIB so that reconcile logic can be
+/// tested without Netlink syscalls. The `oif` parameter carries the output
+/// interface index required for link-local next-hops (fe80::/10).
+#[cfg_attr(test, mockall::automock)]
+#[async_trait]
+pub trait FibSinkV6: Send + 'static {
+    async fn add_route_v6(
+        &mut self,
+        prefix: ipnetwork::Ipv6Network,
+        gateway: std::net::Ipv6Addr,
+        oif: Option<u32>,
+    ) -> anyhow::Result<()>;
+
+    async fn del_route_v6(
+        &mut self,
+        prefix: ipnetwork::Ipv6Network,
+        gateway: std::net::Ipv6Addr,
+    ) -> anyhow::Result<()>;
+}
+
+pub use task::{FibCommand, FibSyncTask, FibCommandV6, FibSyncTaskV6};
