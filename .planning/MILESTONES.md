@@ -1,5 +1,26 @@
 # Milestones: OpenRouter
 
+## v2.0 Graceful Restart & Session Hardening (Shipped: 2026-03-22)
+
+**Phases completed:** 4 phases, 9 plans
+**Tests:** 306 → 361 (+55 new tests)
+**LOC:** 11,209 → 13,487 Rust (+2,278 LOC)
+
+**Key accomplishments:**
+
+- TCP-MD5 session authentication (RFC 2385) — per-peer password, socket2 setsockopt, FRR+BIRD interop
+- Graceful Restart helper role (RFC 4724) — stale route retention, stalepath timer, EoR detection
+- GR capability (code 64) and Enhanced Route Refresh (code 70) advertised atomically
+- Graceful Restart restarting speaker (RFC 4724) — R bit, Selection Deferral Timer, EoR broadcast
+- NOTIFICATION-based GR (RFC 8538) — Hard Reset distinction, graceful CEASE handling
+- GR/Auth observability — per-peer GR state and TCP-MD5 status in gRPC GetOperationalState
+
+**Known gaps (tech debt):**
+- GR-15: BoRR/EoRR handler doesn't gate on peer_supports_enhanced_route_refresh (operationally benign per RFC 7313 §4)
+- Containerlab GR integration tests deferred (test infrastructure complete)
+
+---
+
 ## v1.1 BGP Production Readiness (Shipped: 2026-03-20)
 
 **Phases completed:** 3 phases, 9 plans, 10 tasks

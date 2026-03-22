@@ -128,7 +128,7 @@ Plans:
 | 13. TCP-MD5 Authentication | v2.0 | 2/2 | Complete | 2026-03-21 |
 | 14. GR Capability, Helper Role, and Enhanced Route Refresh | v2.0 | 3/3 | Complete | 2026-03-21 |
 | 15. GR Restarting Speaker and NOTIFICATION GR | v2.0 | 3/3 | Complete | 2026-03-21 |
-| 16. GR and Auth Observability | 1/1 | Complete   | 2026-03-21 | - |
+| 16. GR and Auth Observability | 1/1 | Complete    | 2026-03-21 | - |
 
 ---
 

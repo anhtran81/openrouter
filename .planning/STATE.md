@@ -4,7 +4,7 @@ milestone: v2.0
 milestone_name: Graceful Restart & Session Hardening
 status: unknown
 stopped_at: Completed 16-01-PLAN.md (GR and auth observability via gRPC GetOperationalState)
-last_updated: "2026-03-21T23:14:32.372Z"
+last_updated: "2026-03-22T00:10:18.545Z"
 progress:
   total_phases: 4
   completed_phases: 4
