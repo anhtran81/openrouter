@@ -236,13 +236,7 @@ impl RibManager {
                 let nh = route.next_hop_v6()?;
                 if Self::is_ipv6_link_local(&nh) {
                     // Look up interface_index from the peer's config
-                    let peer_ip = match route.peer_info.peer_addr.ip() {
-                        std::net::IpAddr::V4(ip) => ip,
-                        _ => {
-                            tracing::warn!(%prefix, next_hop=%nh, "V6 route excluded from FIB: IPv6 peer address not yet supported for interface_index lookup");
-                            return None;
-                        }
-                    };
+                    let peer_ip = route.peer_info.peer_addr.ip();
                     let oif = self.config.peers.iter()
                         .find(|p| p.address == peer_ip)
                         .and_then(|p| p.interface_index);
@@ -421,6 +415,7 @@ impl RibManager {
                                 // During deferral, non-GR peers are withheld.
                                 let prev_prefixes = self.snapshot_adj_rib_out_prefixes();
                                 self.populate_adj_rib_out();
+                                self.populate_adj_rib_out_v6();
                                 self.send_outbound_updates_deferral_aware(&prev_prefixes);
                             }
                             RibCommand::EorReceived { peer, afi, safi } => {
@@ -872,6 +867,7 @@ impl RibManager {
                 self.peer_senders.remove(&peer);
                 // Remove adj_rib_out for this peer (can't send to it)
                 self.adj_rib_out.remove_peer(peer);
+                self.adj_rib_out_v6.remove_peer(peer);
                 // MRAI cleanup for downed peer
                 self.mrai_pending.remove(&peer);
                 self.mrai_last_flush.remove(&peer);
@@ -973,6 +969,7 @@ impl RibManager {
         let prev_prefixes = self.snapshot_adj_rib_out_prefixes();
         // Rebuild Adj-RIB-Out with new policy and push updates to peers.
         self.populate_adj_rib_out();
+        self.populate_adj_rib_out_v6();
         self.send_outbound_updates(&prev_prefixes);
         self.trigger_fib_sync();
         self.trigger_fib_sync_v6();
@@ -1381,6 +1378,7 @@ impl RibManager {
         // Full outbound advertisement sweep to non-GR peers that were withheld
         let prev = self.snapshot_adj_rib_out_prefixes();
         self.populate_adj_rib_out();
+        self.populate_adj_rib_out_v6();
         self.send_outbound_updates(&prev);
         // RFC 4724 §3: send EoR to ALL peers (not just GR-capable)
         self.send_eor_to_all_peers();
