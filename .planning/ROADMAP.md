@@ -53,10 +53,10 @@ installing them into the kernel FIB, with policy engine and Graceful Restart ful
   3. Router encodes outbound IPv6 UPDATEs with 16-byte global-only next-hop for iBGP/multihop sessions and 32-byte global+link-local for eBGP direct sessions per RFC 2545
   4. Router encodes outbound IPv6 withdrawal UPDATEs using MP_UNREACH_NLRI, not the legacy withdrawn NLRI field
   5. A unit test confirms no type-3 NEXT_HOP attribute (attribute code 3) appears in any encoded IPv6 UPDATE
-**Plans:** 2 plans
+**Plans:** 1/2 plans executed
 
 Plans:
-- [ ] 17-01-PLAN.md — Parse MP_REACH_NLRI/MP_UNREACH_NLRI with IPv6 types and CODEC-05 conflict check
+- [x] 17-01-PLAN.md — Parse MP_REACH_NLRI/MP_UNREACH_NLRI with IPv6 types and CODEC-05 conflict check
 - [ ] 17-02-PLAN.md — Encode MP_REACH_NLRI/MP_UNREACH_NLRI with round-trip verification
 
 #### Phase 18: Capability Negotiation
@@ -126,7 +126,7 @@ Phases execute in numeric order: 17 → 18 → 19 → 20 → 21 → 22
 | 1-9. v1.0 Phases | v1.0 | 24/24 | Complete | 2026-03-19 |
 | 10-12. v1.1 Phases | v1.1 | 9/9 | Complete | 2026-03-20 |
 | 13-16. v2.0 Phases | v2.0 | 9/9 | Complete | 2026-03-22 |
-| 17. Wire Codec | v2.1 | 0/2 | In progress | - |
+| 17. Wire Codec | v2.1 | 1/2 | In Progress|  |
 | 18. Capability Negotiation | v2.1 | 0/TBD | Not started | - |
 | 19. IPv6 RIB Tables | v2.1 | 0/TBD | Not started | - |
 | 20. Policy Engine IPv6 | v2.1 | 0/TBD | Not started | - |

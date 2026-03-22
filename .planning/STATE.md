@@ -2,14 +2,14 @@
 gsd_state_version: 1.0
 milestone: v2.1
 milestone_name: IPv6 Unicast MP-BGP
-status: ready_to_plan
-stopped_at: null
-last_updated: "2026-03-22"
+status: unknown
+stopped_at: Completed 17-01-PLAN.md
+last_updated: "2026-03-22T05:14:34.992Z"
 progress:
   total_phases: 6
   completed_phases: 0
-  total_plans: 0
-  completed_plans: 0
+  total_plans: 2
+  completed_plans: 1
 ---
 
 # Project State: OpenRouter
@@ -19,20 +19,17 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-22)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Phase 17 — Wire Codec (MP_REACH/UNREACH)
+**Current focus:** Phase 17 — Wire Codec
 
 ## Current Position
 
-Phase: 17 of 22 (Wire Codec)
-Plan: — of — (not yet planned)
-Status: Ready to plan
-Last activity: 2026-03-22 — Roadmap created for v2.1; 22 requirements mapped to 6 phases
-
-Progress: [░░░░░░░░░░] 0% (0/6 phases complete)
+Phase: 17 (Wire Codec) — EXECUTING
+Plan: 2 of 2
 
 ## Performance Metrics
 
 **Velocity (v2.0 reference):**
+
 - Total plans completed: 9
 - Average duration: unknown
 - Total execution time: ~1 day
@@ -44,15 +41,19 @@ Progress: [░░░░░░░░░░] 0% (0/6 phases complete)
 | 17-22 | TBD | - | - |
 
 *Updated after each plan completion*
+| Phase 17 P01 | 3m | 1 tasks | 2 files |
 
 ## Accumulated Context
 
 ### Decisions
 
 Recent decisions affecting v2.1 (full log in PROJECT.md):
+
 - Additive parallel V6 structs, not generics — preserves 364-test IPv4 suite untouched
 - AFI dispatch at RibManager boundary — session/FSM actors stay fully AFI-agnostic
 - TCP-MD5 short-circuited for IPv6 peers — TCP-AO is the proper IPv6 auth solution (v2.2)
+- [Phase 17]: Stub encoding arms for MpReachNlri/MpUnreachNlri: inbound-only codec in phase 17, outbound advertisement in future phases
+- [Phase 17]: FRR/BIRD :: / fe80::X normalization: when 32-byte next-hop global is UNSPECIFIED, promote link-local to global with next_hop_link_local=None
 
 ### Pending Todos
 
@@ -66,6 +67,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-22
-Stopped at: Roadmap created — v2.1 phases 17-22 defined, all 22 requirements mapped
+Last session: 2026-03-22T05:14:34.985Z
+Stopped at: Completed 17-01-PLAN.md
 Resume file: None
