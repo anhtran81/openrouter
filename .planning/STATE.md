@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.1
 milestone_name: IPv6 Unicast MP-BGP
 status: unknown
-stopped_at: Completed 19-02-PLAN.md
-last_updated: "2026-03-22T06:23:46.974Z"
+stopped_at: Completed 20-01-PLAN.md
+last_updated: "2026-03-22T06:40:50.900Z"
 progress:
   total_phases: 6
   completed_phases: 3
-  total_plans: 6
-  completed_plans: 6
+  total_plans: 8
+  completed_plans: 7
 ---
 
 # Project State: OpenRouter
@@ -19,12 +19,12 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-22)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Phase 19 — IPv6 RIB Tables
+**Current focus:** Phase 20 — Policy Engine IPv6
 
 ## Current Position
 
-Phase: 20
-Plan: Not started
+Phase: 20 (Policy Engine IPv6) — EXECUTING
+Plan: 2 of 2
 
 ## Performance Metrics
 
@@ -47,6 +47,7 @@ Plan: Not started
 | Phase 18 P02 | 8 | 1 tasks | 12 files |
 | Phase 19 P01 | 4 | 2 tasks | 8 files |
 | Phase 19-ipv6-rib-tables P02 | 20 | 2 tasks | 2 files |
+| Phase 20-policy-engine-ipv6 P01 | 4 | 2 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -71,6 +72,8 @@ Recent decisions affecting v2.1 (full log in PROJECT.md):
 - [Phase 19-ipv6-rib-tables]: V6 outbound bypasses IPv4 MRAI in Phase 19 — V6 MRAI is a Phase 23+ concern
 - [Phase 19-ipv6-rib-tables]: populate_adj_rib_out_v6 called alongside populate_adj_rib_out in handle_update — not a separate timer event
 - [Phase 19-ipv6-rib-tables]: Split-horizon in populate_adj_rib_out_v6: routes not advertised back to originating peer
+- [Phase 20-policy-engine-ipv6]: SetAction::NextHopV6 is no-op in IPv4 apply_set_actions — V6 route map wiring is Plan 20-02
+- [Phase 20-policy-engine-ipv6]: Parallel V6 types (PrefixListEntryV6, PrefixListV6) mirror IPv4 counterparts with Ipv6Network — compile-time AF isolation preserved
 
 ### Pending Todos
 
@@ -84,6 +87,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-22T06:19:58.256Z
-Stopped at: Completed 19-02-PLAN.md
+Last session: 2026-03-22T06:40:50.894Z
+Stopped at: Completed 20-01-PLAN.md
 Resume file: None
