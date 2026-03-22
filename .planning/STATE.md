@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.1
 milestone_name: IPv6 Unicast MP-BGP
 status: unknown
-stopped_at: Completed 20-02-PLAN.md
-last_updated: "2026-03-22T07:09:01.810Z"
+stopped_at: Completed 21-01-PLAN.md
+last_updated: "2026-03-22T07:24:10.684Z"
 progress:
   total_phases: 6
   completed_phases: 4
-  total_plans: 8
-  completed_plans: 8
+  total_plans: 10
+  completed_plans: 9
 ---
 
 # Project State: OpenRouter
@@ -19,12 +19,12 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-22)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Phase 20 — Policy Engine IPv6
+**Current focus:** Phase 21 — FIB IPv6 Sync
 
 ## Current Position
 
-Phase: 21
-Plan: Not started
+Phase: 21 (FIB IPv6 Sync) — EXECUTING
+Plan: 2 of 2
 
 ## Performance Metrics
 
@@ -49,6 +49,7 @@ Plan: Not started
 | Phase 19-ipv6-rib-tables P02 | 20 | 2 tasks | 2 files |
 | Phase 20-policy-engine-ipv6 P01 | 4 | 2 tasks | 6 files |
 | Phase 20-policy-engine-ipv6 P02 | 3 | 2 tasks | 3 files |
+| Phase 21-fib-ipv6-sync P01 | 2 | 1 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -78,6 +79,8 @@ Recent decisions affecting v2.1 (full log in PROJECT.md):
 - [Phase 20-policy-engine-ipv6]: AF guard implemented by looking up PrefixList name in prefix_lists_v6 only — IPv4-only names return false; no cross-family fallback
 - [Phase 20-policy-engine-ipv6]: apply_set_actions_v6 omits SetAction::NextHop arm entirely — prevents accidental IPv4 NH injection into V6 routes
 - [Phase 20-policy-engine-ipv6]: ipv6_pipeline_tests use iBGP peers (remote_as==local_as) to bypass RFC 8212 without needing route map setup
+- [Phase 21-fib-ipv6-sync]: OIF stored in FibCommandV6::Sync as (Ipv6Addr, Option<u32>) — callers resolve interface index before dispatching to FIB layer
+- [Phase 21-fib-ipv6-sync]: Conditional output_interface() via builder chaining for link-local next-hops — symmetric with IPv4 builder pattern
 
 ### Pending Todos
 
@@ -91,6 +94,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-22T07:05:57.766Z
-Stopped at: Completed 20-02-PLAN.md
+Last session: 2026-03-22T07:24:10.675Z
+Stopped at: Completed 21-01-PLAN.md
 Resume file: None

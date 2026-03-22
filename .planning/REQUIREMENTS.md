@@ -36,9 +36,9 @@ Requirements for IPv6 Unicast MP-BGP. Each maps to roadmap phases.
 
 ### FIB Sync
 
-- [ ] **FIB-01**: Router installs IPv6 routes into kernel FIB via netlink
-- [ ] **FIB-02**: Router withdraws IPv6 routes from kernel FIB via netlink
-- [ ] **FIB-03**: Router sets RTA_OIF (interface index) for link-local IPv6 next-hops
+- [x] **FIB-01**: Router installs IPv6 routes into kernel FIB via netlink
+- [x] **FIB-02**: Router withdraws IPv6 routes from kernel FIB via netlink
+- [x] **FIB-03**: Router sets RTA_OIF (interface index) for link-local IPv6 next-hops
 
 ### Transport & Lab
 
@@ -87,9 +87,9 @@ Requirements for IPv6 Unicast MP-BGP. Each maps to roadmap phases.
 | POL-01 | Phase 20 | Complete |
 | POL-02 | Phase 20 | Complete |
 | POL-03 | Phase 20 | Complete |
-| FIB-01 | Phase 21 | Pending |
-| FIB-02 | Phase 21 | Pending |
-| FIB-03 | Phase 21 | Pending |
+| FIB-01 | Phase 21 | Complete |
+| FIB-02 | Phase 21 | Complete |
+| FIB-03 | Phase 21 | Complete |
 | XPORT-01 | Phase 22 | Pending |
 | XPORT-02 | Phase 22 | Pending |
 | XPORT-03 | Phase 22 | Pending |
