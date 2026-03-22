@@ -1,496 +1,514 @@
-# Architecture Research
+# Architecture Research: IPv6 Unicast MP-BGP (v2.1)
 
-**Domain:** BGP Graceful Restart + TCP Session Authentication integration
-**Researched:** 2026-03-20
-**Confidence:** HIGH (all integration points verified against source)
+**Domain:** Extending an existing Rust BGP router with IPv6 Unicast MP-BGP (RFC 4760)
+**Researched:** 2026-03-22
+**Confidence:** HIGH — based on RFC text (RFC 4760, RFC 2545, RFC 4724), direct codebase reading, and rtnetlink 0.20 API verification
 
-## Standard Architecture
+---
 
-### System Overview: Current State
+## Existing Architecture (v2.0 Baseline)
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│  router.rs (coordinator)                                         │
-│  Loop: peer_rx | management_rx                                   │
-│  Owns: peer_states (session_state, negotiated_hold_time)         │
-├─────────────────────────────────────────────────────────────────┤
-│  peer_manager.rs                      management/server.rs       │
-│  Owns: sessions HashMap               gRPC → ManagementCommand   │
-│  Handles: TCP accept + retry loop                                │
-├──────────────┬──────────────────────────────────────────────────┤
-│  session.rs  │  per-peer tokio task                              │
-│  Drives FSM  │  Framed<TcpStream, BgpCodec> select! loop        │
-│  Timers:     │  hold, keepalive, send_hold, connect_retry        │
-├──────────────┴──────────────────────────────────────────────────┤
-│  rib/manager.rs (RibManager)                                     │
-│  Owns: AdjRibIn, LocRib, AdjRibOut                              │
-│  Handles: UpdateReceived, PeerUp, PeerDown, RouteRefresh         │
-│  MRAI: per-peer timer; withdrawals bypass                        │
-├─────────────────────────────────────────────────────────────────┤
-│  fib.rs (FibSyncTask)    bgp/capabilities.rs                     │
-│  Netlink route sync      Capability enum + encode/parse          │
+│                        Session Layer                            │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐          │
+│  │ peer_session │  │ peer_session │  │ peer_session │  ...     │
+│  │  (FSM actor) │  │  (FSM actor) │  │  (FSM actor) │          │
+│  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘          │
+│         │ PeerEvent        │                  │                  │
+├─────────┴──────────────────┴──────────────────┴─────────────────┤
+│                       PeerManager                               │
+│  collision resolution, TCP-MD5 listener, session lifecycle      │
+│                         │ RibCommand                            │
+├─────────────────────────┴───────────────────────────────────────┤
+│                        RibManager                               │
+│  AdjRibIn   LocRib   AdjRibOut   GrState   MraiTimer           │
+│  keyed: HashMap<(Ipv4Addr,u8), Route>  per peer                 │
+│                         │ FibCommand::Sync                      │
+├─────────────────────────┴───────────────────────────────────────┤
+│                       FibSyncTask                               │
+│  diff-based reconciliation → FibSink (NetlinkFib)              │
+│  NetlinkFib: RouteMessageBuilder<Ipv4Addr> only                 │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-### Component Responsibilities (Current)
+### What Is IPv4-Only Today
 
-| Component | Responsibility | Key Types |
-|-----------|---------------|-----------|
-| `router.rs` | Top-level coordinator; routes events between PeerManager, RibManager, gRPC | `PeerRuntimeState` |
-| `peer_manager.rs` | TCP accept/reject, outgoing retry loop, collision resolution, RibManager wiring | `SessionHandle`, `CollisionOutcome` |
-| `session.rs` | Per-peer FSM select! loop; dispatches UPDATEs to RibManager, events to PeerManager | `SessionState`, `PeerCommand`, `PeerEvent` |
-| `bgp/fsm.rs` | Pure RFC 4271 state machine; no I/O; returns `Vec<Action>` | `Fsm`, `State`, `Event`, `Action` |
-| `bgp/capabilities.rs` | OPEN capability encode/parse; current codes: MP-Ext(1), RouteRefresh(2), FourOctetASN(65) | `Capability` |
-| `rib/manager.rs` | RIB pipeline: inbound policy, best-path selection, outbound encoding, MRAI, FIB sync | `RibManager`, `RibCommand` |
-| `rib/types.rs` | `Route` with attributes, source, peer_info; `RouteSource` eBGP/iBGP | `Route`, `PeerInfo` |
-| `config/types.rs` | TOML deserialization; `RouterConfig`, `PeerConfig` | `PeerConfig`, `RouterConfig` |
-| `fib.rs` | Netlink-based FIB sync from Loc-RIB snapshot | `FibCommand`, `FibSyncTask` |
-
----
-
-## v2.0 Integration Architecture
-
-### Two Independent Features
-
-GR and TCP auth are conceptually independent. TCP auth is a socket-level concern (pre-connection setup). GR is a session-state concern (RIB and FSM behaviour during reconnect). They share only `PeerConfig` as a common entry point for configuration.
-
-**Build order consequence:** TCP auth can ship without GR, and GR can ship without TCP auth. However, GR depends on the GR capability being properly negotiated (capability code 64), so capabilities.rs must be extended before GR RIB logic can be tested end-to-end.
+| Component | IPv4 Coupling |
+|-----------|---------------|
+| `rib/types.rs::Route` | `prefix: Ipv4Network` |
+| `rib/adj_rib_in.rs::AdjRibIn` | `HashMap<(Ipv4Addr, u8), Route>` inner key |
+| `rib/loc_rib.rs::LocRib` | `HashMap<Ipv4Network, Route>` |
+| `rib/adj_rib_out.rs::AdjRibOut` | `HashMap<Ipv4Network, Route>` |
+| `rib/manager.rs::RibManager` | `GetLocRib` reply is `Vec<(Ipv4Network, Route)>` |
+| `bgp/update.rs::ParsedUpdate` | `withdrawn: Vec<Ipv4Network>`, `nlri: Vec<Ipv4Network>` |
+| `bgp/update.rs::encode_update` | IPv4 NLRI/withdrawn only |
+| `bgp/attributes.rs::PathAttribute` | `NextHop(Ipv4Addr)` — no IPv6 next-hop variant |
+| `fib/mod.rs::FibSink` | `add_route(Ipv4Network, Ipv4Addr)` |
+| `fib/task.rs::FibSyncTask` | `HashMap<Ipv4Network, Ipv4Addr>` |
+| `fib/netlink.rs::NetlinkFib` | `RouteMessageBuilder<Ipv4Addr>` |
+| `bgp/fsm.rs` OPEN generation | advertises `MultiprotocolExtensions { afi: 1, safi: 1 }` only |
+| `bgp/fsm.rs` GR capability | `afis: vec![(1, 1, false)]` hardcoded IPv4 |
+| `policy/prefix_list.rs` | `Ipv4Network` only |
 
 ---
 
-### TCP-MD5 / TCP-AO Integration
-
-#### Where Socket Options Are Set
-
-TCP-MD5 (`TCP_MD5SIG`, sockopt 14) and TCP-AO (`TCP_AO_ADD_KEY`, sockopt 38) must be set **before** `connect()` or `accept()` returns to BGP code. The kernel associates the key with the socket at the time of the call; setting it after the TCP handshake is complete has undefined behavior for MD5 and is rejected for AO.
-
-This means the socket option must be applied in `peer_manager.rs`, not in `session.rs`. The session task receives an already-connected `TcpStream`.
-
-#### Config Flow: TOML to Socket
+## Target Architecture (v2.1)
 
 ```
-PeerConfig { tcp_auth: Option<TcpAuthConfig> }
-    ↓
-peer_manager.rs: spawn_peer()
-    ├── outgoing: TcpSocket::new_v4() → bind() → [apply_tcp_auth(socket, &auth)] → connect()
-    └── incoming: TcpListener::accept() → [apply_tcp_auth(&stream, &auth)] → spawn session task
+┌─────────────────────────────────────────────────────────────────┐
+│                        Session Layer (unchanged)                │
+│  peer_session FSM actors — no AFI awareness needed              │
+│  MP-BGP attributes arrive as opaque PathAttribute variants      │
+├─────────────────────────────────────────────────────────────────┤
+│                 Wire Codec / Update Parser                      │
+│  parse_update: recognizes attr type 14 (MP_REACH_NLRI)          │
+│               and attr type 15 (MP_UNREACH_NLRI)                │
+│  ParsedUpdate grows: mp_reach / mp_unreach optional fields      │
+│  encode_update: emits MP_REACH_NLRI / MP_UNREACH_NLRI           │
+├─────────────────────────────────────────────────────────────────┤
+│                       RibManager                               │
+│  Dispatches on AFI/SAFI:                                        │
+│  ┌─────────────────────┐  ┌─────────────────────┐             │
+│  │  IPv4 Unicast RIB   │  │  IPv6 Unicast RIB   │             │
+│  │  (AdjRibIn/Loc/Out) │  │  (AdjRibIn/Loc/Out) │             │
+│  └─────────────────────┘  └─────────────────────┘             │
+│  GrState per-peer already stores Vec<(u16, u8)> AFI/SAFI       │
+│  EoR detection extended: IPv6 EoR = MP_UNREACH_NLRI empty      │
+├─────────────────────────────────────────────────────────────────┤
+│                       FibSyncTask                              │
+│  Two commands:                                                  │
+│  FibCommand::Sync(HashMap<Ipv4Network, Ipv4Addr>)              │
+│  FibCommand::SyncV6(HashMap<Ipv6Network, Ipv6Addr>)            │
+│  NetlinkFib: RouteMessageBuilder<Ipv6Addr> for IPv6            │
+└─────────────────────────────────────────────────────────────────┘
 ```
-
-The `apply_tcp_auth` helper is a new `src/auth.rs` module with two functions:
-- `apply_md5(socket, peer_addr, key: &[u8])` — wraps `setsockopt(TCP_MD5SIG_EXT)`
-- `apply_ao(socket, peer_addr, key: &[u8], send_id: u8, recv_id: u8)` — wraps `setsockopt(TCP_AO_ADD_KEY)`
-
-Both use `libc::setsockopt` directly via FFI or the `socket2` crate's raw fd access. Kernel 6.8 on this machine has both `TCP_MD5SIG`/`TCP_MD5SIG_EXT` (codes 14, 32) and `TCP_AO_ADD_KEY` (code 38) in `/usr/include/linux/tcp.h`.
-
-#### Incoming TCP: Auth Mismatch Is Silent at BGP Layer
-
-If the peer sends MD5-signed packets but the listener has no key set, the kernel silently drops the TCP SYN. The BGP accept loop never sees the connection. This is correct RFC 2385 behavior. No BGP-layer error handling is needed.
-
-#### Listener-Side MD5: Must Set Before Accept
-
-For incoming connections with MD5, `TCP_MD5SIG` must be set on the `TcpListener` socket (not per-connection). This means `PeerManager::run()` must apply MD5 keys to the listener before entering the accept loop, one `setsockopt` per configured peer that has MD5 enabled.
-
-This is a structural constraint: the listener setup in `PeerManager::run()` must change from:
-```rust
-TcpListener::bind(("0.0.0.0", 179u16)).await
-```
-to using `socket2::Socket` so raw `setsockopt` calls can be made before binding. The `TcpListener` is then created from the `socket2::Socket` via `TcpListener::from_std()`.
-
-#### Component Changes for TCP Auth
-
-| Component | Change Type | What Changes |
-|-----------|-------------|--------------|
-| `config/types.rs` | Modified | Add `tcp_auth: Option<TcpAuthConfig>` to `PeerConfig` |
-| `peer_manager.rs` | Modified | Use `socket2::Socket` for listener; call `apply_tcp_auth` before connect/accept |
-| `src/auth.rs` | New | `TcpAuthConfig`, `apply_md5()`, `apply_ao()`, unsafe setsockopt wrappers |
-| `Cargo.toml` | Modified | Add `socket2 = { version = "0.5", features = ["all"] }` |
-
-#### No Changes Needed for TCP Auth
-
-- `session.rs` — receives an already-authenticated `TcpStream`; no changes
-- `bgp/fsm.rs` — auth is invisible to the FSM
-- `rib/manager.rs` — no changes
-- `bgp/capabilities.rs` — no changes
 
 ---
 
-### Graceful Restart Integration
+## Component-by-Component Integration Analysis
 
-#### Capability Wire Format (RFC 4724 §3)
+### 1. Wire Codec — PathAttribute and ParsedUpdate
 
-Capability code 64. Payload structure:
-```
- 0                   1                   2                   3
- 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-| Restart Flags |     Restart Time in Seconds   (12 bits)        |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|          AFI          |   SAFI    |  Flags for addr family     |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-```
+**Status: MODIFIED**
 
-- Restart Flags (4 bits): bit 0 = Restart State (R bit, set when restarting)
-- Restart Time (12 bits): seconds peer will take to re-establish BGP
-- Per-AFI/SAFI tuple: AFI(16) + SAFI(8) + Flags(8), where bit 7 of Flags = Forwarding State (F bit)
-
-For IPv4-only (v2.0 scope), a single AFI=1/SAFI=1 tuple is emitted.
-
-#### GR Negotiation: Capabilities Extension
-
-Add `Capability::GracefulRestart { restart_time: u16, afi_safi_list: Vec<(u16, u8, u8)> }` to the `Capability` enum. Parse code 64 in `parse_capabilities()`. Add encoding in `encode_capabilities()`.
-
-The FSM's `build_open()` must conditionally include the GR capability if the peer config enables GR. This requires threading `PeerConfig` (or a subset) into `Fsm::new()`, which currently only takes `local_as`, `router_id`, `hold_time`, and `peer_addr`.
-
-#### GR State: Where It Lives
-
-GR state per peer needs to be tracked in two places:
-
-**In `session.rs` / `SessionState`:** Whether the current session was established with a GR-capable peer, and the negotiated restart time. Populated on `ReportSessionEstablished` when peer's OPEN contains GR capability.
-
-**In `rib/manager.rs` / `RibManager`:** Whether Adj-RIB-In routes from a peer are stale (retained after session drop) and the deadline for the restart timer. This is the authoritative state for stale route retention.
+Add two new `PathAttribute` variants (RFC 4760 attribute type codes 14 and 15):
 
 ```rust
-// New struct in rib/manager.rs or gr.rs
-struct GrPeerState {
-    restart_time_secs: u16,           // from peer's GR capability in OPEN
-    stale_deadline: Option<Instant>,  // set when peer goes down, used for timer
-    eor_received: bool,               // whether EoR was received after reconnect
+pub enum PathAttribute {
+    // ... existing variants ...
+    MpReachNlri {
+        afi: u16,
+        safi: u8,
+        next_hop_global: Ipv6Addr,
+        next_hop_link_local: Option<Ipv6Addr>, // RFC 2545: present for eBGP on shared subnet
+        nlri: Vec<Ipv6Network>,
+    },
+    MpUnreachNlri {
+        afi: u16,
+        safi: u8,
+        withdrawn: Vec<Ipv6Network>,
+    },
 }
 ```
 
-`RibManager` gets a `HashMap<SocketAddr, GrPeerState>` (new field).
+`ParsedUpdate` does not need new fields. The MP_REACH/UNREACH information lives inside `attributes: Vec<PathAttribute>`. RibManager inspects attributes for `MpReachNlri` and `MpUnreachNlri` variants after parsing. This avoids a breaking change to `ParsedUpdate` and keeps the codec symmetric.
 
-#### GR Data Flow: Helper Role
+`parse_update` changes:
+- Add cases for type code 14 and 15 in the attribute parser loop
+- Type 14 (MP_REACH_NLRI): parse AFI (2B) + SAFI (1B) + next-hop-len (1B) + next-hop bytes + reserved (1B) + IPv6 NLRI prefix list
+- Type 15 (MP_UNREACH_NLRI): parse AFI (2B) + SAFI (1B) + withdrawn IPv6 prefix list
+- Unknown AFI/SAFI in MP_REACH: treat as `Unknown` attribute per RFC 4760 §5 (silently ignore unrecognized AFI/SAFI)
 
-The helper role is the simpler role to implement first (peer restarts, we help):
+`encode_update` changes:
+- Add encoding of `MpReachNlri` and `MpUnreachNlri` variants in `encode_attribute`
+- For IPv6 outbound: emit only `MP_REACH_NLRI` (no `NEXT_HOP` type-3 attribute — it does not apply to IPv6)
+- IPv4 outbound path is unchanged
 
-```
-Normal:  PeerDown → adj_rib_in.remove_peer() → loc_rib rebuild → withdrawals sent
-With GR: PeerDown → mark routes stale in adj_rib_in → start restart timer
-                  → loc_rib NOT rebuilt yet (stale routes stay)
-         Timer expires without reconnect → remove stale routes → loc_rib rebuild
-         Peer reconnects before timer → receive UPDATEs → EoR received
-                                     → remove remaining stale routes → loc_rib rebuild
-```
+IPv6 NLRI wire format: prefixes packed as `(prefix_len: u8, prefix_bytes[0..ceil(prefix_len/8)])` — same variable-length scheme as IPv4 NLRI, up to 16 address bytes. Prefix length is 0..=128.
 
-This requires `RibManager::handle_peer_down()` to branch on whether the peer is GR-capable. The branch decision requires `RibManager` to know if the peer had a GR capability in its OPEN — passed via an extended `RibCommand::PeerDown { peer, is_gr_capable: bool, restart_time_secs: u16 }`.
+### 2. Next-Hop Encoding (RFC 2545)
 
-The `Route` struct does not need a `stale` flag. Instead, `AdjRibIn` gets a separate `stale_peers: HashSet<SocketAddr>` that marks which peer's entire Adj-RIB-In is stale. Routes from stale peers participate in best-path selection (they stay in Loc-RIB) but are marked for deferred cleanup.
+**Status: NEW LOGIC in encode path**
 
-RFC 4724 §4.2 states: stale routes MUST be retained, but the restarting peer's routes should not be used to forward traffic if possible. For the helper role, the simplest correct implementation is to retain stale routes in Loc-RIB and in FIB unchanged — the routes remain valid because the restarting router claims forwarding state is preserved.
+IPv6 next-hop goes in `MP_REACH_NLRI`, never in `NEXT_HOP` (type 3).
 
-#### GR Data Flow: Restarting Speaker Role
+Next-hop length rules (RFC 2545 §2):
+- `next_hop_len = 16`: global IPv6 address only — used for iBGP and eBGP where link-local is unavailable
+- `next_hop_len = 32`: global (16 bytes) + link-local (16 bytes) — used for eBGP when sharing a direct IPv6 subnet
 
-The restarting speaker role requires:
-1. Setting the R bit in the GR capability on the next OPEN after restart
-2. Deferring best-path selection until EoR is received from all GR-capable peers (or Selection_Deferral_Timer expires)
-3. Sending EoR after finishing initial UPDATE flood
+Practical rule for v2.1: For eBGP peers on a direct IPv6 link, include both. For iBGP peers, send global only. `PeerConfig` needs to carry the local IPv6 interface address for next-hop-self on outbound advertisements.
 
-The Selection_Deferral_Timer lives in `RibManager`. After a full restart, the router must detect it is "restarting" — signaled by a config flag or by the R bit in the GR capability on reconnect.
+Receiving (inbound): Accept both 16-byte and 32-byte next-hop. Store global address in `RouteV6` for FIB. Store link-local separately if needed for kernel route install on directly connected eBGP links.
 
-For v2.0 scope, implement helper first; the restarting speaker role is a second phase within v2.0.
+### 3. Capability Negotiation — FSM OPEN Generation
 
-#### End-of-RIB Handling
+**Status: MODIFIED (bgp/fsm.rs)**
 
-End-of-RIB is already sent (as empty `ParsedUpdate`) in the existing code. What is missing:
+Current OPEN advertises:
+- `MultiprotocolExtensions { afi: 1, safi: 1 }` — IPv4 unicast
+- `GracefulRestart { afis: [(1, 1, false)] }` — IPv4 unicast only
 
-1. Detection of received EoR from peer: `parse_update()` must distinguish EoR (UPDATE with no withdrawn NLRI, no announced NLRI, and empty or absent path attributes) from a regular UPDATE with no routes
-2. `session.rs` must forward the EoR signal to `RibManager` via a new `RibCommand::EorReceived { peer, afi, safi }`
-3. `RibManager` must handle `EorReceived` by clearing stale marks for that peer and triggering Loc-RIB rebuild
+After v2.1:
+- `MultiprotocolExtensions { afi: 1, safi: 1 }` — IPv4 unicast (existing)
+- `MultiprotocolExtensions { afi: 2, safi: 1 }` — IPv6 unicast (new)
+- `GracefulRestart { afis: [(1, 1, false), (2, 1, false)] }` — both AFIs
 
-Currently, EoR falls through `parse_update` as an empty `ParsedUpdate` with zero NLRI and zero withdrawals. Adding detection requires checking for this specific combination and emitting a distinct signal.
+The FSM itself needs no AFI/SAFI awareness beyond advertising the capability. Capability parsing already handles `MultiprotocolExtensions` (code 1) in `capabilities.rs` — no changes there.
 
-#### Restart Timer: Select! Branch in RibManager
-
-The restart timer for stale route expiry is structurally identical to the MRAI timer already in `RibManager::run()`. The select! loop already has a pattern for sleeping until the next timer deadline:
-
+`PeerInfo` gains one new field:
 ```rust
-// Existing MRAI pattern in RibManager::run()
-let sleep_fut = match self.next_mrai_deadline() {
-    Some(deadline) => tokio::time::sleep_until(deadline),
-    None => tokio::time::sleep(Duration::from_secs(3600)),
-};
+pub peer_supports_ipv6_unicast: bool, // peer advertised AFI=2/SAFI=1 in OPEN
 ```
 
-The GR restart timer follows the same pattern: a `next_gr_deadline()` helper that returns the earliest stale peer expiry, and a `check_gr_timers()` function that removes stale routes for expired peers and triggers Loc-RIB rebuild. The select! branch combines both:
+Extracted from the peer's OPEN capabilities, passed into RibManager via `PeerUp`. Used to decide whether to advertise IPv6 routes to a given peer.
 
+### 4. RIB Manager — Per-AFI/SAFI Tables
+
+**Status: MODIFIED (rib/manager.rs, rib/adj_rib_in.rs, rib/loc_rib.rs, rib/adj_rib_out.rs, rib/types.rs)**
+
+Three options considered for the `Route` type:
+
+- Option A: Parallel `RouteV6` struct — requires duplicating RIB types
+- Option B: Enum-keyed `IpPrefix` in `Route` — requires touching all IPv4 code paths
+- Option C: Separate parallel V6 RIB structs — zero risk to existing IPv4 code
+
+**Recommendation: Option C.** This is the lowest-risk approach for v2.1. Zero breakage to the existing 364-test IPv4 suite. RibManager dispatches on AFI from parsed attributes. GrState already uses `Vec<(u16, u8)>` naturally extending to both AFIs.
+
+New types:
 ```rust
-let next_wake = [next_mrai_deadline(), next_gr_deadline()]
-    .into_iter()
-    .flatten()
-    .min()
-    .unwrap_or(now + Duration::from_secs(3600));
-let sleep_fut = tokio::time::sleep_until(next_wake);
+// rib/types.rs (new)
+pub struct RouteV6 {
+    pub prefix: Ipv6Network,
+    pub attributes: Vec<PathAttribute>,
+    pub source: RouteSource,
+    pub peer_info: PeerInfo,
+    pub received_at: Instant,
+    pub is_stale: bool,
+    pub next_hop_global: Ipv6Addr,
+    pub next_hop_link_local: Option<Ipv6Addr>,
+}
 ```
 
-#### PeerInfo: GR Capability Propagation
+New files: `rib/adj_rib_in_v6.rs`, `rib/loc_rib_v6.rs`, `rib/adj_rib_out_v6.rs` — mirror structure of their IPv4 counterparts with `Ipv6Network`/`Ipv6Addr` key types.
 
-`PeerInfo` (in `rib/types.rs`) currently carries:
+RibManager dispatch on `UpdateReceived`:
+```
+if attributes contains MpReachNlri { afi: 2, safi: 1 }:
+    → handle_ipv6_update(peer, mp_reach, peer_info, route_source)
+if attributes contains MpUnreachNlri { afi: 2, safi: 1 }:
+    → handle_ipv6_withdraw(peer, mp_unreach)
+// existing IPv4 path handles traditional withdrawn/nlri fields unchanged
+```
+
+`GetLocRib` command: add `GetLocRibV6` variant for the management interface. IPv4 path unchanged.
+
+### 5. IPv6 End-of-RIB (RFC 4724 Interaction)
+
+**Status: MODIFIED (rib/manager.rs EoR detection)**
+
+RFC 4724 §2 specifies:
+- IPv4 EoR: empty UPDATE (no withdrawn, no attributes, no NLRI)
+- IPv6 EoR: UPDATE containing only `MP_UNREACH_NLRI` with AFI=2/SAFI=1 and zero withdrawn routes
+
+IPv6 EoR detection:
 ```rust
-pub peer_is_4byte: bool,
-pub peer_supports_route_refresh: bool,
+fn is_ipv6_eor(update: &ParsedUpdate) -> bool {
+    update.withdrawn.is_empty()
+    && update.nlri.is_empty()
+    && update.attributes.len() == 1
+    && matches!(&update.attributes[0],
+        PathAttribute::MpUnreachNlri { afi: 2, safi: 1, withdrawn }
+        if withdrawn.is_empty()
+    )
+}
 ```
 
-Add:
+The existing `EorReceived` RibCommand is reused — session.rs detects IPv6 EoR and sends the same command. `GrState::StaleRetention { peer_afis }` already holds the negotiated AFI/SAFI list. The RibManager clears stale routes per AFI when EoR arrives.
+
+`gr_afis_for_peer()` currently returns `vec![(1u16, 1u8)]` hardcoded. After v2.1 it returns the correct list based on `peer_supports_ipv6_unicast` in the stored `PeerInfo`.
+
+### 6. Decision Process
+
+**Status: LOW CHANGE (decision/select.rs)**
+
+`compare_routes` / `select_best` takes `&Route`. A parallel `select_best_v6(routes: &[RouteV6]) -> Option<&RouteV6>` is needed. The comparison logic is identical — LOCAL_PREF, AS_PATH length, ORIGIN, MED, eBGP/iBGP, oldest, BGP-ID, peer-IP. Only the type signature changes. A shared generic helper or a trait bound is possible but not required for v2.1.
+
+### 7. Policy Engine — IPv6 Prefix Lists
+
+**Status: MODIFIED (policy/prefix_list.rs, config/types.rs)**
+
+Current `PrefixListEntry::prefix` is `Ipv4Network`. The `ipnetwork` crate already in Cargo.toml provides `IpNetwork` as an enum over both `Ipv4Network` and `Ipv6Network`.
+
+Change `PrefixListEntry::prefix` to `ipnetwork::IpNetwork`. The `entry_matches` comparison (prefix containment + ge/le prefix length checks) works the same for IPv6 — `IpNetwork` exposes `.contains()` and `.prefix()` for both address families. TOML deserialization of IPv6 CIDR strings ("2001:db8::/32") works out of the box via `serde`.
+
+`RouterConfig::connected_prefixes` changes from `Vec<Ipv4Network>` to `Vec<IpNetwork>` for next-hop reachability validation.
+
+### 8. FIB Manager — IPv6 Route Sync
+
+**Status: MODIFIED (fib/mod.rs, fib/task.rs, fib/netlink.rs)**
+
+`rtnetlink 0.20` provides `RouteMessageBuilder<Ipv6Addr>` natively. `new()` on the IPv6 specialization automatically sets `address_family: Inet6`. No crate upgrade required.
+
+`FibSink` trait extension:
 ```rust
-pub peer_supports_gr: bool,
-pub peer_gr_restart_time: u16,   // seconds; 0 if GR not supported
+#[async_trait]
+pub trait FibSink: Send + 'static {
+    async fn add_route(&mut self, prefix: Ipv4Network, gateway: Ipv4Addr) -> anyhow::Result<()>;
+    async fn del_route(&mut self, prefix: Ipv4Network, gateway: Ipv4Addr) -> anyhow::Result<()>;
+    async fn add_route_v6(&mut self, prefix: Ipv6Network, gateway: Ipv6Addr) -> anyhow::Result<()>;
+    async fn del_route_v6(&mut self, prefix: Ipv6Network, gateway: Ipv6Addr) -> anyhow::Result<()>;
+}
 ```
 
-`session.rs` populates these from the peer OPEN's capabilities when firing `ReportSessionEstablished`. `PeerManager` reads them when sending `RibCommand::PeerUp`. This is the same path that already exists for route refresh capability.
+`FibCommand` extension:
+```rust
+pub enum FibCommand {
+    Sync(HashMap<Ipv4Network, Ipv4Addr>),
+    SyncV6(HashMap<Ipv6Network, Ipv6Addr>),
+}
+```
 
-#### Component Changes for Graceful Restart
+`FibSyncTask` maintains `last_pushed_v4` and `last_pushed_v6` independently. Each `SyncV6` diffs against `last_pushed_v6` and calls `add_route_v6` / `del_route_v6`.
 
-| Component | Change Type | What Changes |
-|-----------|-------------|--------------|
-| `bgp/capabilities.rs` | Modified | Add `GracefulRestart` variant; parse code 64; encode |
-| `bgp/fsm.rs` | Modified | `build_open()` includes GR capability when config enables it |
-| `bgp/update.rs` | Modified | `parse_update()` detects EoR and distinguishes from empty UPDATE |
-| `session.rs` | Modified | `SessionState` tracks peer GR capability; `ReportSessionEstablished` includes GR fields; forwards EoR signal |
-| `rib/types.rs` | Modified | `PeerInfo` gains `peer_supports_gr`, `peer_gr_restart_time` |
-| `rib/manager.rs` | Modified | `GrPeerState` tracking; `handle_peer_down` branches on GR; restart timer in select! loop; `EorReceived` handler |
-| `rib/adj_rib_in.rs` | Modified | `stale_peers: HashSet<SocketAddr>`; `mark_stale(peer)`, `clear_stale(peer)`, `is_stale(peer)` |
-| `config/types.rs` | Modified | `PeerConfig` gains `graceful_restart: bool`, `restart_time_secs: u16` |
-| `src/gr.rs` | New (optional) | `GrPeerState` struct; timer helpers — can also live inline in `rib/manager.rs` |
+`NetlinkFib` new IPv6 methods use `RouteMessageBuilder::<Ipv6Addr>::new()`. `mockall` auto-generates the mock for the new trait methods — no manual mock changes needed.
+
+### 9. gRPC / Management Server
+
+**Status: MINOR MODIFICATION**
+
+The `GetLocRib` RPC currently returns IPv4 routes. Add a `GetLocRibV6` RPC or extend the existing response. The proto definition needs a new message type for IPv6 routes. This is observability only and does not affect protocol correctness.
 
 ---
 
-## Recommended Project Structure (post-v2.0)
+## Data Flow Changes
+
+### Inbound IPv6 Route
 
 ```
-src/
-├── auth.rs              # NEW: TcpAuthConfig, apply_md5(), apply_ao()
-├── gr.rs                # NEW (optional): GrPeerState, timer helpers
-├── bgp/
-│   ├── capabilities.rs  # MODIFIED: add GR capability code 64
-│   ├── codec.rs         # unchanged
-│   ├── fsm.rs           # MODIFIED: GR capability in build_open()
-│   ├── messages.rs      # unchanged
-│   ├── update.rs        # MODIFIED: EoR detection
-│   └── attributes.rs    # unchanged
-├── config/
-│   └── types.rs         # MODIFIED: TcpAuthConfig, GR fields in PeerConfig
-├── rib/
-│   ├── adj_rib_in.rs    # MODIFIED: stale_peers tracking
-│   ├── adj_rib_out.rs   # unchanged
-│   ├── loc_rib.rs       # unchanged
-│   ├── manager.rs       # MODIFIED: GR timer, EorReceived, stale-aware PeerDown
-│   └── types.rs         # MODIFIED: GR fields in PeerInfo
-├── fib/                 # unchanged
-├── management/          # unchanged
-├── peer_manager.rs      # MODIFIED: socket2 for listener, apply_tcp_auth
-├── session.rs           # MODIFIED: GR capability propagation, EoR forwarding
-└── router.rs            # unchanged (may add GR state to peer_states later)
+Peer (FRR/BIRD)
+    │ TCP stream
+    ↓
+bgp/codec.rs         frame BgpMessage::Update(payload)
+    ↓
+session.rs           parse_update(payload)
+                     detects MpReachNlri { afi: 2, safi: 1 } in attributes
+                     detects IPv6 EoR via is_ipv6_eor()
+    ↓
+RibCommand::UpdateReceived { peer, update, peer_info, route_source }
+    ↓
+rib/manager.rs       inspect attributes for MpReachNlri
+                     apply inbound policy (IpNetwork prefix list)
+                     AdjRibInV6::insert(peer, prefix6, route_v6)
+                     select_best_v6 → LocRibV6::update
+    ↓
+FibCommand::SyncV6(snapshot_v6)
+    ↓
+fib/task.rs          diff against last_pushed_v6
+    ↓
+fib/netlink.rs       RouteMessageBuilder<Ipv6Addr> → RTM_NEWROUTE / RTM_DELROUTE
 ```
+
+### Outbound IPv6 Route Advertisement
+
+```
+LocRibV6 update → AdjRibOutV6 build
+    ↓
+RibManager           for each peer where peer_supports_ipv6_unicast:
+                     apply outbound policy
+                     encode_update with MpReachNlri attribute (no NEXT_HOP type 3)
+                     MRAI gating (same timer as IPv4)
+    ↓
+PeerCommand::SendUpdate(BgpMessage::Update(...))
+    ↓
+bgp/codec.rs         frame and send
+    ↓
+Peer
+```
+
+### IPv6 End-of-RIB / GR Interaction
+
+```
+Peer sends UPDATE: only MP_UNREACH_NLRI { afi: 2, safi: 1, withdrawn: [] }
+    ↓
+session.rs           is_ipv6_eor() → true
+                     RibCommand::EorReceived { peer }  (reuse existing)
+    ↓
+RibManager           clear stale routes for IPv6 sub-RIB for this peer
+                     check if all peer_afis have received EoR
+                     if yes → GrState::Converged, cancel stalepath timer
+```
+
+---
+
+## Build Order (Phase Sequence)
+
+Dependencies flow bottom-up: codec before RIB, RIB before FIB, transport last.
+
+### Phase 1 — Wire Codec
+
+What: Add `MpReachNlri` and `MpUnreachNlri` `PathAttribute` variants. Implement parsing (attribute type codes 14 and 15) and encoding. Add IPv6 NLRI prefix codec (variable-length, 0..=128 prefix length). Handle next-hop length 16 and 32.
+
+Why first: All other components depend on parsed MP_REACH/UNREACH. Fully unit-testable in isolation with no RIB, FIB, or sessions involved.
+
+Tests: Decode known-good MP_REACH_NLRI bytes from Wireshark captures, encode/decode round-trips, 16-byte and 32-byte next-hop variants.
+
+### Phase 2 — Capability Negotiation
+
+What: FSM OPEN generation adds `MultiprotocolExtensions { afi: 2, safi: 1 }` and GR AFI list with `(2, 1, false)`. `PeerInfo` gains `peer_supports_ipv6_unicast`. `PeerManager` extracts the flag from received OPEN capabilities.
+
+Why second: Required before sessions correctly signal IPv6 support. RIB can still be IPv4-only at this point.
+
+Tests: OPEN encode/decode round-trip with dual AFI, `PeerInfo` field populated from parsed capabilities.
+
+### Phase 3 — IPv6 RIB Tables
+
+What: Add `RouteV6`, `AdjRibInV6`, `LocRibV6`, `AdjRibOutV6`. Add `select_best_v6`. Extend RibManager with dual-table dispatch. Handle `MpReachNlri`/`MpUnreachNlri` in `UpdateReceived`. Implement IPv6 EoR detection. Fix `gr_afis_for_peer` to return both AFIs when applicable.
+
+Why third: Depends on Phase 1 (parsed attributes) and Phase 2 (capability flags). Unit-testable with mock peers before FIB is extended.
+
+Tests: IPv6 route insert/withdraw, best path selection, stale marking, EoR clearing, GR AFI list covering both families.
+
+### Phase 4 — Policy Engine IPv6 Support
+
+What: Change `PrefixListEntry::prefix` to `IpNetwork`. Update `entry_matches`. Extend `RouterConfig::connected_prefixes` to `Vec<IpNetwork>`. Config deserialization of IPv6 CIDR strings.
+
+Why fourth: Can be done in parallel with Phase 3 but depends on `RouteV6` existing in the RIB layer.
+
+Tests: IPv6 prefix list match/deny, ge/le with 128-bit prefix lengths.
+
+### Phase 5 — FIB IPv6 Sync
+
+What: Extend `FibSink` trait with `add_route_v6`/`del_route_v6`. Add `FibCommand::SyncV6`. Dual-table `FibSyncTask`. `NetlinkFib` implements IPv6 via `RouteMessageBuilder<Ipv6Addr>`.
+
+Why fifth: Depends on Phase 3 (LocRibV6 snapshots). `rtnetlink 0.20` natively supports this — no crate upgrade.
+
+Tests: Mock FIB sink v6 calls, diff reconciliation for IPv6, no-op when unchanged.
+
+### Phase 6 — IPv6 Peer Transport + Containerlab Validation
+
+What: `PeerConfig` IPv6 address support. TCP listener accepts IPv6 connections (dual-stack or `[::]:179`). Containerlab topology with IPv6 peering between OpenRouter and FRR/BIRD. End-to-end route exchange validation.
+
+Why last: Integration validation. Requires all prior phases functional. `tokio::TcpStream` is already AFI-agnostic.
+
+Tests: Lab: OpenRouter peers with FRR over IPv6, exchanges `2001:db8::/48` prefixes, FIB receives kernel IPv6 routes, `show bgp ipv6 unicast` on FRR matches.
 
 ---
 
 ## Architectural Patterns
 
-### Pattern 1: Socket Auth Applied at TCP Layer, Transparent to BGP
+### Pattern 1: AFI Dispatch at RibManager Boundary
 
-**What:** TCP-MD5/AO keys are set on the socket before the TCP handshake completes. The BGP FSM and codec see a plain authenticated stream with no knowledge of auth.
+**What:** RibManager is the single point that inspects AFI/SAFI and routes to the correct sub-RIB. The session layer and FSM remain AFI-agnostic — they carry `ParsedUpdate` with opaque `PathAttribute` values.
 
-**When to use:** This is the only correct approach for TCP-MD5. The kernel enforces the signature check at the TCP layer; no BGP-layer handling is possible or required.
+**Why:** Keeps FSM complexity minimal. Session actors do not need to understand address families. This matches how production implementations (FRR, BIRD) structure their BGP daemon internally.
 
-**Trade-offs:** The peer_manager.rs TCP setup code becomes more complex (requires raw socket manipulation), but the rest of the stack is untouched. Testing requires either root access for setsockopt or mocking the socket setup path.
+**Trade-off:** RibManager grows larger, but it is already the central coordinator with all RIB state.
 
-### Pattern 2: GR State as RibManager Concern, Not FSM Concern
+### Pattern 2: Additive Variants in PathAttribute
 
-**What:** The FSM remains a pure RFC 4271 session state machine. GR behavior (stale route retention, restart timer, EoR handling) is owned entirely by `RibManager`. The FSM only advertises the GR capability in OPEN — it does not change state transitions.
+**What:** Add `MpReachNlri` and `MpUnreachNlri` as typed enum variants rather than raw bytes. Existing `Unknown` variant handles unrecognized AFI/SAFIs at the wire level.
 
-**When to use:** This is the correct separation because GR affects route retention policy, not connection state. The FSM going to Idle on peer drop is correct behavior; what changes is what `RibManager` does with routes when it receives `PeerDown`.
+**Why:** Type-safe extraction in RibManager. No stringly-typed parsing in business logic. Consistent with how `ExtCommunity`, `LargeCommunity`, and `As4Path` were added in v1.1.
 
-**Trade-offs:** `RibManager` becomes more complex. However, the alternative — making the FSM GR-aware — would couple protocol mechanics with routing policy in ways that are hard to test. The existing MRAI timer pattern in `RibManager` proves this approach is workable.
+**Trade-off:** `encode_attribute` match arm list grows. No functional downside.
 
-### Pattern 3: Capability Negotiation via PeerInfo Propagation
+### Pattern 3: Separate V6 RIB Structs
 
-**What:** Capabilities negotiated in OPEN (GR restart time, 4-byte ASN, route refresh) flow from `session.rs` to `PeerManager` to `RibManager::PeerUp` via the `PeerInfo` struct. The RIB pipeline then uses these capabilities to gate behavior.
+**What:** Parallel `RouteV6`, `AdjRibInV6`, `LocRibV6`, `AdjRibOutV6` rather than a generic or union type.
 
-**When to use:** Whenever a capability negotiated at session setup needs to influence RIB behavior. GR capability follows the same path as route refresh capability already does.
+**Why:** Zero risk to the existing IPv4 test suite. Simple, focused structs. The generalization (a single RIB parameterized by address family) is YAGNI at this scope — OpenRouter is not implementing MPLS VPN or EVPN in v2.1.
 
-**Trade-offs:** `PeerInfo` grows with each new capability. This is acceptable given the bounded set of BGP capabilities.
-
----
-
-## Data Flow
-
-### GR Helper: Peer Down and Stale Route Retention
-
-```
-session.rs: TCP connection drops
-    FSM: TcpConnectionFails → Idle → Action::ReportSessionDown
-        ↓
-session.rs: PeerEvent::SessionDown sent to PeerManager
-    ↓
-peer_manager.rs: forwards to Router coordinator
-    ↓
-router.rs: sends RibCommand::PeerDown { peer, is_gr_capable, restart_time }
-    ↓
-rib/manager.rs: handle_peer_down()
-    ├── [GR enabled for peer]
-    │   → adj_rib_in.mark_stale(peer)
-    │   → gr_state.insert(peer, GrPeerState { stale_deadline: now + restart_time, ... })
-    │   → loc_rib UNCHANGED (stale routes stay in selection + FIB)
-    │   → no withdrawals sent to other peers
-    └── [GR not enabled] → current behavior (remove routes, rebuild, send withdrawals)
-```
-
-### GR Helper: Peer Reconnects, EoR Received
-
-```
-session.rs: peer reconnects, sends UPDATEs
-    parse_update() detects EoR (empty UPDATE for IPv4 unicast)
-    → RibCommand::EorReceived { peer, afi: 1, safi: 1 }
-    ↓
-rib/manager.rs: handle_eor_received()
-    → adj_rib_in.clear_stale(peer)
-    → gr_state.remove(peer)          // cancel restart timer
-    → rebuild loc_rib for affected prefixes
-    → send_outbound_updates()
-```
-
-### GR Helper: Restart Timer Expires
-
-```
-rib/manager.rs: select! timer branch fires
-    check_gr_timers()
-    → for each peer where stale_deadline < now:
-        adj_rib_in.remove_peer(peer)   // remove stale routes
-        rebuild loc_rib
-        send withdrawals to other peers
-```
-
-### TCP Auth: Outgoing Connection Setup
-
-```
-peer_manager.rs: spawn_peer() outgoing retry loop
-    TcpSocket::new_v4()
-    socket.bind(local_addr)   // if configured
-    [auth configured]:
-        TCP_MD5: setsockopt(fd, IPPROTO_TCP, TCP_MD5SIG_EXT, &tcp_md5sig_struct)
-        TCP_AO:  setsockopt(fd, IPPROTO_TCP, TCP_AO_ADD_KEY, &tcp_ao_add_struct)
-    socket.connect(addr)
-    TcpStream from socket → peer_session_task(stream, ...)
-```
+**Trade-off:** Some code duplication in RIB structs. Acceptable for v2.1; can be refactored if more AFIs are added later.
 
 ---
 
-## Integration Points
+## Anti-Patterns to Avoid
 
-### Modified Boundaries
+### Anti-Pattern 1: IPv4 NEXT_HOP for IPv6 Routes
 
-| Boundary | Current | After v2.0 |
-|----------|---------|------------|
-| `router.rs` → `RibManager` | `RibCommand::PeerDown { peer }` | `RibCommand::PeerDown { peer, is_gr_capable, restart_time_secs }` |
-| `session.rs` → `RibManager` | no EoR signal | `RibCommand::EorReceived { peer, afi, safi }` |
-| `PeerManager` → TCP socket | `TcpSocket::connect()` simple path | `socket2::Socket` + `apply_tcp_auth()` before connect/accept |
-| `bgp/capabilities.rs` codes | 1, 2, 65 | + 64 (GracefulRestart) |
-| `PeerInfo` fields | `peer_is_4byte`, `peer_supports_route_refresh` | + `peer_supports_gr`, `peer_gr_restart_time` |
+**What people do:** Emit a `PathAttribute::NextHop(Ipv4Addr)` alongside `MpReachNlri` for IPv6 routes.
 
-### New Internal Boundaries
+**Why it's wrong:** RFC 4760 §5 and RFC 2545 §3 specify that IPv6 next-hop lives exclusively in `MP_REACH_NLRI`. FRR and BIRD will reject or mishandle an IPv4 `NEXT_HOP` attribute in an IPv6 UPDATE. `NEXT_HOP` (type 3) is mandatory only for IPv4 unicast.
 
-| Boundary | Communication | Notes |
-|----------|---------------|-------|
-| `auth.rs` ↔ `peer_manager.rs` | direct function call | applied before TCP connect/accept |
-| `rib/adj_rib_in.rs` stale tracking | method calls from `rib/manager.rs` | `mark_stale()`, `clear_stale()`, `is_stale()` |
-| `RibManager` GR timers | inline or `gr.rs` module | parallel to existing MRAI timer pattern |
+**Do this instead:** For outbound IPv6 UPDATEs, emit only `ORIGIN`, `AS_PATH`, `LOCAL_PREF` (if iBGP), and `MP_REACH_NLRI`. Never emit type-3 `NEXT_HOP`.
 
----
+### Anti-Pattern 2: Always Sending 32-Byte Next-Hop (Global + Link-Local)
 
-## Build Order (Dependency-Aware)
+**What people do:** Include both global and link-local in every IPv6 `MP_REACH_NLRI`.
 
-Dependencies flow upward: capabilities → session → RibManager. This dictates the order.
+**Why it's wrong:** RFC 2545 §2 specifies link-local is included only when sharing a common subnet with the peer. For iBGP sessions using loopback-addressed next-hops, a link-local is meaningless. FRR logs warnings when it receives link-local next-hops on non-directly-connected sessions.
 
-### Step 1: Config + Auth Module (no dependencies on other changes)
+**Do this instead:** 32-byte for eBGP on directly connected IPv6 link. 16-byte (global only) for iBGP and eBGP through loopbacks.
 
-Extend `PeerConfig` with `tcp_auth` and GR config fields. Create `src/auth.rs`. Modify `peer_manager.rs` TCP setup to use `socket2`. No other components change yet. This can be built and tested in isolation.
+### Anti-Pattern 3: Detecting IPv6 EoR as an Empty UPDATE
 
-**Dependency:** none. Can start immediately.
+**What people do:** Reuse the existing "empty UPDATE" IPv4 EoR check for IPv6.
 
-### Step 2: Capabilities Negotiation (depends on Step 1 for config)
+**Why it's wrong:** IPv6 EoR is an UPDATE with `MP_UNREACH_NLRI { afi: 2, safi: 1, withdrawn: [] }` — it is not an empty UPDATE. Missing this means the GR stalepath timer never clears for IPv6 peers, causing routes to be flushed after `stalepath_time` even after convergence.
 
-Add GR capability code 64 to `bgp/capabilities.rs`. Modify `bgp/fsm.rs` `build_open()` to include GR capability from config. Capability roundtrip tests are straightforward at this layer.
+**Do this instead:** Implement `is_ipv6_eor()` matching the RFC 4724 §2 MP-BGP EoR pattern. Emit IPv6 EoR correctly after sending all IPv6 routes to a peer.
 
-**Dependency:** Step 1 (config fields needed to gate GR capability advertisement).
+### Anti-Pattern 4: Locking Shared State Between IPv4 and IPv6 Sub-RIBs
 
-### Step 3: PeerInfo + Session GR Propagation (depends on Step 2)
+**What people do:** Introduce a shared Mutex or RwLock between IPv4 and IPv6 RIB tables.
 
-Add GR fields to `PeerInfo`. Modify `session.rs` to extract GR capability from peer OPEN and populate `PeerInfo`. Modify `PeerManager::handle_peer_event()` to include GR info in `RibCommand::PeerUp`. At this point, RibManager receives GR capability info but ignores it.
+**Why it's wrong:** RibManager is a single-threaded tokio actor that owns both tables. No synchronization is needed — the actor processes one RibCommand at a time. Adding shared locks reintroduces the complexity the actor model eliminates.
 
-**Dependency:** Step 2 (GR capability must be parsed before propagation).
-
-### Step 4: EoR Detection (can proceed in parallel with Step 3)
-
-Modify `bgp/update.rs` `parse_update()` to detect EoR. Add `RibCommand::EorReceived`. Wire `session.rs` to send it. RibManager receives it but stubs the handler.
-
-**Dependency:** Step 2 only (parse_update is independent of PeerInfo changes).
-
-### Step 5: RibManager GR Helper Logic (depends on Steps 3 and 4)
-
-Add `GrPeerState` tracking to `RibManager`. Modify `handle_peer_down()` to branch on GR. Implement `handle_eor_received()`. Add restart timer to the select! loop. Modify `AdjRibIn` to support stale peer marking. This is the most complex step and requires comprehensive unit tests before Containerlab validation.
-
-**Dependency:** Steps 3 and 4 both must be complete.
-
-### Step 6: Containerlab Validation
-
-Test GR helper role with FRR as the restarting speaker. Use FRR's `clear bgp * graceful` to simulate restart. Verify stale routes survive session drop and are cleaned up after EoR. Test TCP-MD5 with FRR's `neighbor X password Y` config.
-
-**Dependency:** Step 5.
+**Do this instead:** RibManager owns both `adj_rib_in` (IPv4) and `adj_rib_in_v6` (IPv6) as direct struct fields. Process them sequentially in the actor loop.
 
 ---
 
-## Anti-Patterns
+## Integration Points Summary
 
-### Anti-Pattern 1: Setting TCP Auth After TcpStream::connect()
-
-**What people do:** Call `TcpStream::connect()` then try to apply MD5/AO via socket options on the resulting stream.
-**Why it's wrong:** The TCP handshake has already completed without authentication. The kernel requires the key to be set before `connect()` is called. Post-handshake setsockopt is silently ignored for MD5 and rejected for AO.
-**Do this instead:** Use `socket2::Socket`, apply the auth option on the raw socket, then call `connect()`, then convert to `TcpStream` via `socket.into()`.
-
-### Anti-Pattern 2: Making the FSM GR-Aware
-
-**What people do:** Add GR state tracking to `bgp/fsm.rs` so the FSM knows to "hold routes" during restart.
-**Why it's wrong:** The FSM correctly transitions to Idle on connection loss. GR is a routing policy decision (which routes to retain) made by the RIB layer, not a connection state machine decision. Coupling them makes both harder to test.
-**Do this instead:** Let the FSM fire `ReportSessionDown` as usual. Have `RibManager` decide what to do with routes based on GR capability previously negotiated.
-
-### Anti-Pattern 3: Advertising GR Capability Without Implementing Stale Route Retention
-
-**What people do:** Add the GR capability to OPEN advertisements before implementing the helper role in RibManager.
-**Why it's wrong:** This was explicitly deferred in v1.1 (PROJECT.md key decision: "Advertising without full EoR causes 120s+ stale route retention"). FRR will retain the router's routes for the advertised restart time and not send withdrawals. If the helper role is not implemented, phantom routes accumulate in FRR's RIB for the full restart time (up to 120s) on every session drop.
-**Do this instead:** Implement GR capability advertisement and stale route retention together, in the same code change. Do not enable the GR capability bit in OPEN until `handle_peer_down` correctly implements the stale-route-retention path.
-
-### Anti-Pattern 4: Storing Stale Flag on Route
-
-**What people do:** Add `stale: bool` to the `Route` struct in `rib/types.rs`.
-**Why it's wrong:** Staleness is a property of which peer's entire Adj-RIB-In is in restart mode, not of individual routes. Marking individual routes creates correctness problems when new UPDATEs arrive during restart (some routes from the same peer become fresh while others remain stale, and the clearing logic becomes per-route rather than per-peer).
-**Do this instead:** Track `stale_peers: HashSet<SocketAddr>` in `AdjRibIn`. A route from a peer in `stale_peers` is stale; routes from peers not in the set are fresh. When EoR is received, remove the peer from `stale_peers` and all its routes become fresh simultaneously.
+| Boundary | Communication | Change Type |
+|----------|---------------|-------------|
+| Wire → RibManager | `PathAttribute::MpReachNlri` / `MpUnreachNlri` in `ParsedUpdate.attributes` | NEW variants in existing channel |
+| FSM → PeerManager | `Capability::MultiprotocolExtensions { afi: 2, safi: 1 }` in OPEN | EXTENDED (already parsed, now advertised) |
+| PeerManager → RibManager | `PeerInfo::peer_supports_ipv6_unicast` flag in `PeerUp` | NEW field in existing struct |
+| RibManager → FibSyncTask | `FibCommand::SyncV6(HashMap<Ipv6Network, Ipv6Addr>)` | NEW variant in existing channel |
+| FibSyncTask → NetlinkFib | `add_route_v6(Ipv6Network, Ipv6Addr)` / `del_route_v6` | NEW trait methods |
+| RibManager GrState | `gr_afis_for_peer()` returns `[(1,1), (2,1)]` when applicable | EXTENDED existing function |
+| RibManager EoR | `is_ipv6_eor()` detection, reuse `EorReceived` RibCommand | NEW detection, REUSE command |
 
 ---
 
-## Scaling Considerations
+## New vs Modified Components
 
-This is a single-instance router; user-count scaling is not applicable. The relevant concern is correctness under full table load (800K+ routes):
-
-| Concern | Current behavior | With GR |
-|---------|-----------------|---------|
-| PeerDown removes 800K routes | O(n) deletions from adj_rib_in, loc_rib rebuild, withdrawals to all peers | With GR: no removal, no rebuild, no withdrawals — actually faster on session drop |
-| Restart timer expiry | N/A | Worst case: 800K route deletions on timer expiry — same cost as current PeerDown, deferred |
-| EoR processing | N/A | O(n) scan to clear stale marks; same complexity as current PeerDown |
-
-No scalability concerns for the target deployment (ISP topology lab scale, 2-3 peers).
+| Component | New or Modified | Notes |
+|-----------|-----------------|-------|
+| `bgp/attributes.rs` | MODIFIED | Add `MpReachNlri`, `MpUnreachNlri` variants |
+| `bgp/update.rs` | MODIFIED | Parse/encode type 14/15; IPv6 NLRI prefix codec |
+| `bgp/fsm.rs` | MODIFIED | OPEN: add IPv6 capability + GR AFI list |
+| `bgp/capabilities.rs` | UNCHANGED | Already handles `MultiprotocolExtensions` parsing/encoding |
+| `rib/types.rs` | MODIFIED | Add `RouteV6`, extend `PeerInfo` with `peer_supports_ipv6_unicast` |
+| `rib/adj_rib_in_v6.rs` | NEW | IPv6 Adj-RIB-In |
+| `rib/loc_rib_v6.rs` | NEW | IPv6 Loc-RIB |
+| `rib/adj_rib_out_v6.rs` | NEW | IPv6 Adj-RIB-Out |
+| `rib/manager.rs` | MODIFIED | Dual-table dispatch, IPv6 EoR, GR AFI extension, SyncV6 push |
+| `rib/mod.rs` | MODIFIED | Re-export new V6 RIB types |
+| `decision/select.rs` | MODIFIED | Add `select_best_v6` / `compare_routes_v6` |
+| `policy/prefix_list.rs` | MODIFIED | `IpNetwork` instead of `Ipv4Network` for prefix entries |
+| `config/types.rs` | MODIFIED | `PrefixListEntry::prefix` → `IpNetwork`; `connected_prefixes` → `Vec<IpNetwork>`; `PeerConfig` IPv6 addr |
+| `fib/mod.rs` | MODIFIED | Extend `FibSink` trait with v6 methods |
+| `fib/task.rs` | MODIFIED | Dual-table `FibSyncTask`, `FibCommand::SyncV6` |
+| `fib/netlink.rs` | MODIFIED | `RouteMessageBuilder<Ipv6Addr>` for v6 install/remove |
+| `management/` | MODIFIED | Extend gRPC for IPv6 route observability |
+| `peer_manager.rs` | MODIFIED | Dual-stack or IPv6 TCP listener, `PeerConfig` IPv6 address |
+| `session.rs` | MODIFIED | `is_ipv6_eor()` detection logic |
 
 ---
 
 ## Sources
 
-- RFC 4724 GR wire format, timer semantics, helper/restarting roles: [https://www.rfc-editor.org/rfc/rfc4724.html](https://www.rfc-editor.org/rfc/rfc4724.html) — HIGH confidence, authoritative
-- Linux kernel TCP-AO documentation: [https://docs.kernel.org/networking/tcp_ao.html](https://docs.kernel.org/networking/tcp_ao.html) — HIGH confidence
-- Linux tcp.h headers verified at `/usr/include/linux/tcp.h` on kernel 6.8.0-100-generic: `TCP_MD5SIG` (14), `TCP_MD5SIG_EXT` (32), `TCP_AO_ADD_KEY` (38) present — HIGH confidence, on-system verification
-- PROJECT.md key decision log: rationale for deferring GR capability advertisement until fully implemented — HIGH confidence, on-disk
-- All integration points verified directly against source files in `src/` — HIGH confidence
+- [RFC 4760 — Multiprotocol Extensions for BGP-4](https://www.rfc-editor.org/rfc/rfc4760) (HIGH — primary spec for MP_REACH_NLRI / MP_UNREACH_NLRI)
+- [RFC 2545 — Use of BGP-4 Multiprotocol Extensions for IPv6](https://www.rfc-editor.org/rfc/rfc2545) (HIGH — IPv6 next-hop encoding rules, 16 vs 32 byte)
+- [RFC 4724 — Graceful Restart Mechanism for BGP](https://www.rfc-editor.org/rfc/rfc4724) (HIGH — IPv6 EoR marker format for MP-BGP)
+- [rtnetlink 0.20 RouteMessageBuilder docs](https://docs.rs/rtnetlink/0.20.0/rtnetlink/struct.RouteMessageBuilder.html) (HIGH — confirms `RouteMessageBuilder<Ipv6Addr>` with `Inet6` AF)
+- [ipnetwork crate docs](https://docs.rs/ipnetwork/latest/ipnetwork/struct.Ipv6Network.html) (HIGH — `Ipv6Network` already in Cargo.toml)
+- Codebase direct reading: all files under `src/bgp/`, `src/rib/`, `src/fib/`, `src/policy/`, `src/config/` (HIGH)
 
 ---
 
-*Architecture research for: OpenRouter v2.0 Graceful Restart + TCP Session Authentication*
-*Researched: 2026-03-20*
+*Architecture research for: IPv6 Unicast MP-BGP integration into OpenRouter v2.0 architecture*
+*Researched: 2026-03-22*

@@ -1,319 +1,231 @@
 # Stack Research
 
-**Domain:** BGP v2.0 — Graceful Restart (RFC 4724) + TCP-MD5/TCP-AO Authentication
-**Researched:** 2026-03-20
-**Confidence:** HIGH (GR: HIGH, TCP-MD5: HIGH, TCP-AO: MEDIUM — kernel version dependency)
+**Domain:** IPv6 Unicast MP-BGP (RFC 4760) — additions to existing Rust BGP router
+**Researched:** 2026-03-22
+**Confidence:** HIGH
 
 ---
 
-## Context
+## Context: What Already Exists
 
-This document covers ONLY new stack needs for v2.0. The existing stack (Rust, tokio 1.x, bytes,
-tokio-util, nom, bitflags, ipnetwork, iptrie, rtnetlink, netlink-packet-route, tonic, mockall,
-anyhow, thiserror, tracing) is validated and unchanged.
+The codebase ships at 13,530 LOC Rust with these crates already in `Cargo.toml`. Do not re-add or
+version-bump anything listed here unless the integration section explicitly calls it out.
 
-The existing codebase already uses `tokio::net::TcpSocket` with `as_raw_fd()` (in `peer_manager.rs`)
-for local address binding before connect. This is the same pattern needed for setting TCP auth socket
-options — the infrastructure is already present.
-
----
-
-## Verdict: One New Crate Required (libc)
-
-For v2.0, **one new crate is required: `libc`**. Both TCP-MD5 and TCP-AO are set via raw `setsockopt`
-calls with kernel structs that neither `socket2` nor `nix` expose at a high level. The `libc` crate
-provides the FFI bindings and constant values (`TCP_MD5SIG = 14`, `TCP_AO_ADD_KEY = 38`) needed to
-call these kernel interfaces directly.
-
-Graceful Restart requires zero new crates — it is pure protocol state machine work using tokio timers
-and RIB annotation already in place.
+| Existing Crate | Version | Current Use |
+|---------------|---------|-------------|
+| `ipnetwork` | 0.20 | `Ipv4Network` throughout RIB, FIB, codec, config |
+| `rtnetlink` | 0.20 | IPv4-only `RouteMessageBuilder<Ipv4Addr>` in `fib/netlink.rs` |
+| `netlink-packet-route` | 0.28 | Route protocol constants (`RouteProtocol::Bgp`) |
+| `iptrie` | 0.11 | Imported but no call sites in `src/` — available if needed |
+| `socket2` | 0.6 | TCP-MD5 listener/connect; `Domain::IPV4` sockets only |
+| `libc` | 0.2 | TCP-MD5 `setsockopt` FFI in `tcp_md5.rs` |
+| `tokio` | 1 | Async runtime, `TcpListener`, `TcpStream` |
+| `bytes` / `nom` | 1 / 7 | BGP wire codec |
+| `bitflags` / `thiserror` / `anyhow` | latest | Error types, flags |
+| `serde` / `toml` | 1 / 0.8 | Config deserialization |
+| `tonic` / `prost` | 0.14 | gRPC management |
+| `mockall` | 0.12 | Test mocking (dev-dep) |
 
 ---
 
-## Recommended Stack Delta
+## New Dependencies Required
 
-### New Crate
-
-| Crate | Version | Purpose | Why |
-|-------|---------|---------|-----|
-| `libc` | `0.2` | Raw setsockopt for TCP_MD5SIG and TCP_AO_ADD_KEY | Only crate that exposes `TCP_MD5SIG` constant and `libc::setsockopt` FFI for Linux. socket2 v0.6.3 and nix v0.30.1 do not expose these options. |
-
-### No Changes Required For
-
-| Area | Reason |
-|------|--------|
-| Graceful Restart timers | `tokio::time::Sleep::reset()` (already present via tokio full features) handles stale-route timer |
-| GR state in RIB | Add `stale: bool` field to existing route entry struct — no new crate |
-| GR capability codec | RFC 4724 capability is a simple TLV — `bytes` (already present) handles encoding |
-| GR End-of-RIB marker | Empty UPDATE message with AFI/SAFI — existing `BgpMessage` encoding handles this |
-| TCP socket access | `tokio::net::TcpSocket::as_raw_fd()` already used in `peer_manager.rs` |
+**Answer: Zero new crates needed.** Every library required for IPv6 MP-BGP is already present in
+`Cargo.toml`. The work is entirely in extending existing code to handle `Ipv6Addr` and `Ipv6Network`
+types that the existing crates already expose.
 
 ---
 
-## Feature-by-Feature Stack Analysis
+## Recommended Stack
 
-### 1. Graceful Restart (RFC 4724)
+### Core Technologies
 
-**What needs to change:**
+| Technology | Version | Purpose | Why Recommended |
+|------------|---------|---------|-----------------|
+| `ipnetwork::Ipv6Network` | 0.20 (installed) | IPv6 prefix representation in RIB/FIB/codec | Same crate as `Ipv4Network`; `Ipv6Network` struct with full `network()`, `prefix()`, `ip()` API already exists at 0.20. `IpNetwork` enum wraps both families. No crate change needed. |
+| `rtnetlink::RouteMessageBuilder<Ipv6Addr>` | 0.20 (installed) | IPv6 route install/delete via Linux netlink | The generic `RouteMessageBuilder<T>` has a concrete `impl RouteMessageBuilder<Ipv6Addr>` that sets `AddressFamily::Inet6` automatically. API mirrors the IPv4 path: `destination_prefix(addr, len)` + `gateway(addr)`. Source confirmed in `docs.rs/rtnetlink/latest/src/rtnetlink/route/builder.rs.html`. |
+| `std::net::Ipv6Addr` | stdlib | IPv6 address type for next-hops and peer addresses | No crate needed. Use `IpAddr::V6(Ipv6Addr)` for enum dispatch across address families in unified code paths. |
 
-**Capability codec** (`src/bgp/capabilities.rs`): Add capability code 64. The wire format is:
-2-byte field (Restart State R-bit + Restart Time in seconds) + per-AFI entries (AFI 2 bytes,
-SAFI 1 byte, flags 1 byte). All parsing uses existing `bytes::Buf` / `bytes::BufMut` — no new crate.
+### Supporting Libraries (already installed, new usage)
 
-**RIB route entry**: Add a `stale: bool` flag (or wrap entries in a `StaleRoute` enum variant)
-to routes received from a peer. When the peer session drops and the peer advertised GR, mark all
-its routes stale instead of withdrawing them. When End-of-RIB arrives, sweep and remove any
-remaining stale entries. This is a struct field addition — no new crate.
+| Library | Version | New Usage | When to Use |
+|---------|---------|---------|-------------|
+| `ipnetwork::IpNetwork` | 0.20 | Enum over `Ipv4Network` / `Ipv6Network` | Use in the generalised `Route` struct and `FibSink` trait when a single type needs to represent both address families. |
+| `iptrie::Ipv6RTrieMap` | 0.11 | Per-AFI IPv6 prefix trie | Available if a trie-backed Loc-RIB is introduced for IPv6 (not required for v2.1 MVP — `HashMap` is sufficient). The crate has `Ipv6Prefix`, `Ipv6RTrieMap`, `Ipv6LCTrieMap` confirmed at 0.11. |
+| `socket2::Domain::IPV6` | 0.6 | IPv6-capable TCP sockets for BGP peering | Use when `PeerConfig.address` is an `Ipv6Addr`. Create socket with `Domain::IPV6` instead of `Domain::IPV4`. The `socket2` 0.6 API is identical for both domains. |
 
-**Stale-route timer**: RFC 4724 mandates an upper-bound timer on stale retention (default 120s,
-configurable). Use `tokio::time::sleep()` already available from `tokio = { features = ["full"] }`.
-Pin the future and call `Sleep::reset(new_deadline)` if the peer reconnects to cancel the stale
-sweep early. This is the same pattern already used in the FSM for connect-retry and hold timers.
+### Development Tools
 
-**Selection deferral timer (Restarting Speaker role)**: When our router itself restarts with GR,
-defer route selection until End-of-RIB is received from all GR-capable peers or the
-`Selection_Deferral_Timer` fires. Again, `tokio::time::sleep()` — no new crate.
-
-**End-of-RIB generation**: Send an empty UPDATE (no withdrawn routes, no NLRI, no path attributes
-other than MP_REACH_NLRI for non-IPv4) after advertising all routes post-restart. For IPv4
-unicast (v2.0 scope), this is an UPDATE with empty WITHDRAWN and empty NLRI fields — existing
-`bytes::BytesMut` encoding handles it.
-
-**No new crate needed.** All GR logic is state machine + timer coordination + RIB annotation.
-
-**Confidence: HIGH** — RFC 4724 is well-specified. tokio timers are proven in the existing FSM.
+| Tool | Purpose | Notes |
+|------|---------|-------|
+| Containerlab + FRR | IPv6 BGP peer for integration tests | FRR natively supports `address-family ipv6 unicast`. Add `ip -6 addr add` and `ipv6 address` to existing topology nodes. |
+| BIRD 2.13 | Second IPv6 peer for RFC compliance validation | Already in topology (`ghcr.io/srl-labs/bird:2.13`). Configure with `channel ipv6 { import all; export all; }`. |
 
 ---
 
-### 2. TCP-MD5 (RFC 2385)
+## Integration Points with Existing Code
 
-**How it works at the kernel level:**
-Set `TCP_MD5SIG` (= 14) socket option on the TCP socket before `connect()` (outgoing) or on the
-listening socket before `accept()` (incoming). The option takes a `tcp_md5sig` struct:
+### 1. `bgp/attributes.rs` — Add MP_REACH_NLRI and MP_UNREACH_NLRI variants
 
-```c
-struct tcp_md5sig {
-    struct sockaddr_storage  tcpm_addr;       // peer address
-    __u8    tcpm_flags;
-    __u8    tcpm_prefixlen;
-    __u16   tcpm_keylen;                      // key length (max 80)
-    __u32   tcpm_ifindex;
-    __u8    tcpm_key[TCP_MD5SIG_MAXKEYLEN];  // the password (80 bytes max)
-};
-```
+RFC 4760 introduces two new optional-non-transitive path attributes:
+- Type 14: `MP_REACH_NLRI` — carries IPv6 next-hop + NLRI prefixes
+- Type 15: `MP_UNREACH_NLRI` — carries withdrawn IPv6 prefixes
 
-The kernel signs every TCP segment with HMAC-MD5 over (source IP, dest IP, source port, dest port,
-TCP header, payload). The peer must have the same key configured. If signatures don't match, the
-segment is silently dropped — the TCP connection never establishes.
-
-**Rust implementation pattern:**
-
-`tokio::net::TcpSocket` implements `AsRawFd`. Call `as_raw_fd()` before `connect()` (for outgoing)
-to get the file descriptor, then call `libc::setsockopt` with the struct. For incoming connections,
-set the option on the `TcpListener` socket before `bind()`.
+Add to the `PathAttribute` enum:
 
 ```rust
-// Conceptual — actual implementation in peer_manager.rs
-use std::os::unix::io::AsRawFd;
-
-let socket = tokio::net::TcpSocket::new_v4()?;
-// Build tcp_md5sig struct via libc types
-let md5sig = libc::tcp_md5sig {
-    tcpm_addr: /* sockaddr_storage for peer */,
-    tcpm_flags: 0,
-    tcpm_prefixlen: 32,
-    tcpm_keylen: key.len() as u16,
-    tcpm_ifindex: 0,
-    tcpm_key: /* key bytes padded to 80 */,
-};
-unsafe {
-    libc::setsockopt(
-        socket.as_raw_fd(),
-        libc::IPPROTO_TCP,
-        libc::TCP_MD5SIG,
-        &md5sig as *const _ as *const libc::c_void,
-        std::mem::size_of::<libc::tcp_md5sig>() as libc::socklen_t,
-    );
-}
-socket.connect(peer_addr).await?;
+MpReachNlri {
+    afi: u16,
+    safi: u8,
+    next_hop: Vec<u8>,   // variable-length: 16 bytes global + optional 16 bytes link-local
+    nlri: Vec<Ipv6Network>,
+},
+MpUnreachNlri {
+    afi: u16,
+    safi: u8,
+    withdrawn: Vec<Ipv6Network>,
+},
 ```
 
-**Why libc, not socket2 or nix:**
-- `socket2` v0.6.3 — does NOT expose `TCP_MD5SIG` or any authentication socket options. Confirmed
-  by reviewing the full method list at docs.rs/socket2. Would need raw fd access anyway.
-- `nix` v0.30.1 — `sockopt.rs` does NOT include `TcpMd5Sig` in its `sockopt_impl!` macro
-  definitions. The macro framework makes adding it feasible but it is not currently exposed.
-- `libc` v0.2 — defines `TCP_MD5SIG = 14`, `libc::tcp_md5sig` struct, and `libc::setsockopt`
-  on Linux targets. This is the authoritative path to kernel socket options.
-
-**Kernel requirement:** `CONFIG_TCP_MD5SIG=y` must be enabled (standard on Ubuntu/Debian server
-kernels). The containerlab VM running on Linux 6.8.0-100-generic (confirmed in env) will have it.
-FRR and BIRD both use TCP-MD5 in production — the Containerlab FRR/BIRD images have tested kernels.
-
-**Confidence: HIGH** — libc `TCP_MD5SIG` constant confirmed at value 14 in `unix/linux_like/mod.rs`
-in libc 0.2.183. The pattern of `TcpSocket::as_raw_fd()` + `libc::setsockopt` is documented in
-tokio's own `TcpSocket` docs as the recommended path for options not directly exposed.
-
----
-
-### 3. TCP-AO (RFC 5925)
-
-**Why TCP-AO matters:** TCP-AO supersedes TCP-MD5. It supports multiple simultaneous keys
-(enabling hitless key rotation), stronger algorithms (HMAC-SHA1, AES-128-CMAC), and per-connection
-replay protection. RFC 5925 is the recommended standard for new BGP deployments.
-
-**Linux kernel support:** TCP-AO merged into Linux mainline in **kernel 6.7** (January 2024).
-The implementation adds approximately 5,000 lines of networking code. The running kernel in this
-environment is 6.8.0-100-generic, which includes TCP-AO support.
-
-**Socket API:** Set `TCP_AO_ADD_KEY` (= 38) via `setsockopt` with `struct tcp_ao_add`:
-
-```c
-struct tcp_ao_add {
-    struct sockaddr_storage addr;        // peer address
-    char    alg_name[64];               // e.g. "hmac(sha1)", "cmac(aes128)"
-    __s32   ifindex;
-    __u32   set_current  :1,
-            set_rnext    :1,
-            reserved     :30;
-    __u8    prefix;
-    __u8    sndid;                       // SendID for outgoing
-    __u8    rcvid;                       // RecvID to match incoming
-    __u8    maclen;                      // MAC length in bytes
-    __u8    keyflags;
-    __u8    keylen;
-    __u8    key[TCP_AO_MAXKEYLEN];      // 80 bytes max
-} __attribute__((aligned(8)));
-```
-
-**Rust implementation:** Same pattern as TCP-MD5 — `TcpSocket::as_raw_fd()` + `libc::setsockopt`.
-The `libc` crate does NOT yet define `tcp_ao_add` or `TCP_AO_ADD_KEY` as of v0.2.183. This means
-the struct must be defined inline in the codebase as a `#[repr(C)]` type:
+Also add type constants to the existing `attr_type` module:
 
 ```rust
-const TCP_AO_ADD_KEY: libc::c_int = 38;
-const TCP_AO_MAXKEYLEN: usize = 80;
+pub const MP_REACH_NLRI: u8   = 14;
+pub const MP_UNREACH_NLRI: u8 = 15;
+```
 
-#[repr(C, align(8))]
-struct TcpAoAdd {
-    addr: libc::sockaddr_storage,
-    alg_name: [libc::c_char; 64],
-    ifindex: i32,
-    flags: u32,           // set_current:1 + set_rnext:1 + reserved:30
-    prefix: u8,
-    sndid: u8,
-    rcvid: u8,
-    maclen: u8,
-    keyflags: u8,
-    keylen: u8,
-    key: [u8; TCP_AO_MAXKEYLEN],
+### 2. `bgp/update.rs` — Parse MP_REACH_NLRI / MP_UNREACH_NLRI
+
+The existing `parse_update()` function dispatches on attribute type codes. Add cases for types 14
+and 15. IPv6 NLRI wire encoding is structurally identical to IPv4 (1-byte prefix length, minimal
+address bytes) but uses 16-byte addresses and up to 128-bit prefix lengths.
+
+The existing `parse_nlri_list()` is IPv4-specific (validates `prefix_len <= 32`, reads 4-byte
+addresses). Add a separate `parse_nlri_list_v6()` that validates `prefix_len <= 128` and reads
+into `[u8; 16]` before constructing `Ipv6Network`.
+
+`ParsedUpdate` currently holds `Vec<Ipv4Network>` for `withdrawn` and `nlri`. These fields need
+to become address-family-aware. The cleanest approach is adding parallel fields:
+
+```rust
+pub struct ParsedUpdate {
+    pub withdrawn: Vec<Ipv4Network>,           // legacy IPv4 withdrawn (RFC 4271)
+    pub attributes: Vec<PathAttribute>,
+    pub nlri: Vec<Ipv4Network>,                // legacy IPv4 NLRI (RFC 4271)
+    // MP-BGP extensions extracted from attributes:
+    pub mp_reach: Option<MpReachDecoded>,      // decoded from MP_REACH_NLRI attr
+    pub mp_unreach: Option<MpUnreachDecoded>,  // decoded from MP_UNREACH_NLRI attr
 }
 ```
 
-**Phasing recommendation:** Implement TCP-MD5 first (simpler, broader kernel compatibility, FRR/BIRD
-already support it for integration testing). Implement TCP-AO second, gated on a config flag.
-Both use the same `libc::setsockopt` pattern — TCP-AO adds the inline struct definition.
+This avoids touching the working IPv4 parse path — IPv4 routes continue to arrive via the legacy
+WITHDRAWN/NLRI fields; IPv6 routes arrive via the MP attributes.
 
-**Kernel version gate:** TCP-AO requires kernel >= 6.7. The current environment (6.8.0) satisfies
-this. The Containerlab FRR image must also run a kernel or use host networking — verify during
-implementation. FRR's TCP-AO support (issue #7240) was tracked but not yet merged as of 2024.
-BIRD's TCP-AO support status needs verification during the phase.
+### 3. `rib/types.rs` — Generalise Route prefix field
 
-**Confidence: MEDIUM** — TCP-AO kernel API confirmed from Linux docs and kernel source (`linux/tcp.h`).
-Libc struct definition requires manual FFI (libc doesn't expose it yet). FRR interop status needs
-phase-specific research since FRR's TCP-AO support may not be production-ready.
+`Route.prefix` is currently `Ipv4Network`. For per-AFI/SAFI RIBs the simplest approach is to
+change the prefix to `ipnetwork::IpNetwork` (the enum wrapping both) and leave all other fields
+unchanged. The helper methods `next_hop()`, `local_pref()`, `med()`, `neighboring_as()` all
+operate on path attributes and remain valid for both families.
 
----
+`RouteSource::Ibgp` carries `peer_addr: Ipv4Addr` for iBGP loop prevention. This must become
+`IpAddr` to support IPv6 iBGP peers.
 
-## Cargo.toml Delta
+### 4. `rib/adj_rib_in.rs` (and adj_rib_out, loc_rib) — Per-AFI tables
 
-```toml
-[dependencies]
-# --- existing entries unchanged ---
-tokio      = { version = "1", features = ["full"] }
-tokio-util = { version = "0.7", features = ["codec"] }
-bytes      = "1"
-nom        = "7"
-# ... all other existing deps ...
+Current inner key: `HashMap<(Ipv4Addr, u8), Route>`.
 
-# NEW for v2.0
-libc       = "0.2"   # TCP_MD5SIG / TCP_AO setsockopt FFI (Linux only)
-```
+For IPv6 this key needs 16 bytes. Two options:
 
-The `libc` crate is already an indirect dependency (pulled in by `rtnetlink` and other crates).
-Adding it as a direct dependency simply makes the version explicit and the usage intentional.
+**Option A (recommended for v2.1):** Introduce parallel `AdjRibInV6` with
+`HashMap<SocketAddr, HashMap<([u8; 16], u8), Route>>`. Keeps IPv4 RIB code untouched. Separate
+types are explicit and prevent accidental cross-family lookups.
 
----
+**Option B:** Replace `(Ipv4Addr, u8)` with `(IpAddr, u8)` in the existing table. Simpler in
+terms of code volume but requires touching all existing IPv4 paths.
 
-## Integration Points With Existing Stack
+Use Option A for v2.1. The IPv4 RIB has extensive test coverage; keeping it isolated reduces risk.
 
-### peer_manager.rs — Primary Integration Site
+### 5. `fib/mod.rs` and `fib/netlink.rs` — IPv6 FIB sink
 
-The existing outgoing connection code in `peer_manager.rs` already uses `tokio::net::TcpSocket::new_v4()`
-with `bind()` before `connect()`. The TCP auth socket option must be set on this same socket
-object, after creation and before `connect()`. The call site is:
-
-```
-// current (line ~227 in peer_manager.rs):
-match tokio::net::TcpSocket::new_v4() {
-    Ok(socket) => match socket.bind(bind_addr) {
-        Ok(()) => socket.connect(addr).await,
-```
-
-For auth-enabled peers, set the socket option between `new_v4()` and `connect()`:
-
-```
-socket created → [set TCP_MD5SIG or TCP_AO_ADD_KEY here] → bind → connect
-```
-
-For the listener (incoming connections), the `TcpListener` in `peer_manager.rs` is created via
-`TcpListener::bind(...)`. To authenticate incoming connections, the MD5/AO option must be set
-on a `socket2::Socket` before converting to `TcpListener`, since `TcpListener` doesn't expose
-raw fd setting before bind. The pattern is:
+`FibSink` trait currently takes `Ipv4Network` + `Ipv4Addr`. Generalise:
 
 ```rust
-// socket2 for listener path only (already an indirect dep via rtnetlink)
-let listener_sock = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
-listener_sock.set_reuse_address(true)?;
-// set TCP_MD5SIG on listener_sock.as_raw_fd() via libc::setsockopt
-listener_sock.bind(&addr.into())?;
-listener_sock.listen(128)?;
-let std_listener: std::net::TcpListener = listener_sock.into();
-let tokio_listener = tokio::net::TcpListener::from_std(std_listener)?;
+pub trait FibSink: Send + 'static {
+    async fn add_route(&mut self, prefix: IpNetwork, gateway: IpAddr) -> anyhow::Result<()>;
+    async fn del_route(&mut self, prefix: IpNetwork, gateway: IpAddr) -> anyhow::Result<()>;
+}
 ```
 
-Note: `socket2` is likely already an indirect dependency. Adding it as a direct dep for the
-listener path is optional — `libc::setsockopt` can also be called directly on the raw fd of
-the `TcpListener` using `std::os::unix::io::AsRawFd`.
+In `NetlinkFib`, dispatch on the `IpNetwork` variant:
 
-### session.rs — GR State Machine Integration
+```rust
+match (prefix, gateway) {
+    (IpNetwork::V4(net), IpAddr::V4(gw)) => {
+        RouteMessageBuilder::<Ipv4Addr>::new()
+            .destination_prefix(net.ip(), net.prefix())
+            .gateway(gw)
+            .protocol(RouteProtocol::Bgp)
+            .build()
+    }
+    (IpNetwork::V6(net), IpAddr::V6(gw)) => {
+        RouteMessageBuilder::<Ipv6Addr>::new()
+            .destination_prefix(net.ip(), net.prefix())
+            .gateway(gw)
+            .protocol(RouteProtocol::Bgp)
+            .build()
+    }
+    _ => return Err(anyhow::anyhow!("address family mismatch")),
+}
+```
 
-The `session.rs` FSM handles the ESTABLISHED state. GR adds:
-- On session drop for a GR-capable peer: transition to a new `StaleRetention` state instead of
-  immediately triggering route withdrawal. Fire a `tokio::time::sleep(restart_time)` future.
-- On reconnect before timer fires: cancel stale sweep, proceed to normal OPEN exchange.
-- On timer expiry: sweep stale routes and notify RIB pipeline.
+Both builders have identical method names — the dispatch is clean and `rtnetlink` 0.20 handles
+the `AddressFamily::Inet6` header automatically for the IPv6 case.
 
-The existing `select!` loop in `session.rs` already handles multiple concurrent futures. Adding
-the stale-route timer as another arm in the select is the natural integration point.
+The `mockall`-based `MockFibSink` in tests will need updating for the new signature — this is a
+find-and-replace mechanical change, not a logic change.
 
-### bgp/capabilities.rs — GR Capability
+### 6. `bgp/capabilities.rs` — Advertise IPv6 Unicast capability
 
-Add `GracefulRestart` variant to the capabilities enum with fields: `restart_state_bit: bool`,
-`restart_time: u16`, `per_afi_flags: Vec<(Afi, Safi, ForwardingState)>`. Encoding/decoding follows
-the existing `CapabilityCode` pattern using `bytes::Buf` / `bytes::BufMut`.
+The `Capability::MultiprotocolExtensions { afi, safi }` variant already exists and is parsed/
+encoded correctly as a 4-byte TLV. The session setup code just needs to include `{ afi: 2, safi: 1 }`
+(AFI=IPv6, SAFI=Unicast) in the OPEN message when a peer is configured for IPv6 family.
 
----
+No changes to capability parsing are needed — it is already AFI/SAFI-agnostic by design. This
+is one of the best-structured parts of the codebase for MP-BGP extension.
 
-## Alternatives Considered
+### 7. `config/types.rs` — IPv6 peer configuration
 
-| Recommended | Alternative | Why Not |
-|-------------|-------------|---------|
-| `libc` direct setsockopt | `nix` crate sockopt | nix does not expose TCP_MD5SIG or TCP_AO_ADD_KEY — would need to upstream first or use private fork |
-| `libc` direct setsockopt | `socket2` custom option | socket2 `set_sockopt_raw()` exists but requires the same unsafe block and constant definition — no benefit over libc |
-| Inline `TcpAoAdd` repr(C) struct | `bindgen` on tcp.h | bindgen adds a build-time C dependency; the struct has 5 fields and fits in 20 lines of Rust |
-| `tokio::time::sleep` for GR timer | `tokio_util::time::DelayQueue` | DelayQueue is for many simultaneous expiries (O(N) peers). One timer per peer session — plain Sleep is simpler |
-| Implement TCP-MD5 before TCP-AO | Implement both simultaneously | MD5 has simpler kernel struct, FRR/BIRD support it today. AO has FRR interop uncertainty. Phase MD5 first, validate in lab, then add AO. |
+`PeerConfig.address` is currently `Ipv4Addr`. Change to `IpAddr` to support IPv6 peers. This
+ripples through:
+
+- `peer_manager.rs`: socket dispatch logic (IPv4 vs IPv6)
+- `peer_manager.rs`: TCP listener (see §8 below)
+- `session.rs`: NEXT_HOP derivation for eBGP (currently returns `local_address: Ipv4Addr`)
+- `router.rs`: peer socket address construction
+
+The `tcp_md5.rs` module explicitly guards against IPv6 peers with an error return. For v2.1,
+IPv6 peers will NOT use TCP-MD5 (TCP-MD5 with IPv6 requires filling `sockaddr_in6` in
+`TcpMd5Sig.tcpm_addr` — additive work, deferred). The auth dispatch logic in `peer_manager.rs`
+should short-circuit TCP-MD5 for IPv6 peer addresses and use the plain `TcpStream::connect()`
+path instead.
+
+`PrefixListEntry.prefix` is `Ipv4Network`. Prefix-list filtering for IPv6 prefixes requires
+either a new `Ipv6Network` field or changing to `IpNetwork`. For v2.1, add a separate
+`ipv6_prefix` field or a new `PrefixListEntryV6` — do not change the IPv4 field (backward
+compat for existing TOML configs).
+
+### 8. `peer_manager.rs` — IPv6 listener
+
+The listener currently binds `"0.0.0.0:179"` (IPv4 wildcard only). Two approaches:
+
+**Recommended for v2.1:** Bind a second listener on `"[::]:179"` with `IPV6_V6ONLY=true` (explicit
+IPv6-only socket, separate from the IPv4 socket). This is the safest approach given the TCP-MD5
+listener path uses `Domain::IPV4` explicitly and cannot be trivially converted to dual-stack.
+
+The listener accept loop in `peer_manager.rs` uses a single `tokio::select!` on `listener.accept()`.
+Extend to `select!` on two listeners simultaneously — one IPv4, one IPv6. Accepted connections
+are handled identically after the accept point.
 
 ---
 
@@ -321,52 +233,52 @@ the existing `CapabilityCode` pattern using `bytes::Buf` / `bytes::BufMut`.
 
 | Avoid | Why | Use Instead |
 |-------|-----|-------------|
-| `openssl` | Heavyweight TLS library; MD5/AO are kernel-computed, not userspace crypto | `libc` setsockopt — kernel does the crypto |
-| `hmac` / `md-5` crates | TCP-MD5 signature is computed by the kernel, not application | `libc::setsockopt(TCP_MD5SIG)` with the key — kernel handles HMAC-MD5 |
-| `ring` / `rustls` | Same as openssl — session-layer crypto, wrong abstraction for TCP options | `libc` setsockopt |
-| `nix` | Does not expose TCP_MD5SIG or TCP_AO — would need feature addition | `libc` directly |
-| `bindgen` | Overkill for 2 structs from tcp.h | Inline `#[repr(C)]` struct definitions |
+| New trie crate (`ipnet-trie`, `prefix-trie`) | `iptrie` 0.11 already has `Ipv6RTrieMap` with confirmed IPv6 prefix support; adding another crate is redundant | `iptrie::Ipv6RTrieMap` if a trie is needed (HashMap is sufficient for MVP) |
+| `ip_network` crate | Separate crate from `ipnetwork`; introduces duplicate types with different API | `ipnetwork::IpNetwork` enum (already in `Cargo.toml`) |
+| Upgrading `rtnetlink` or `netlink-packet-route` | 0.20/0.28 already support IPv6 routes via `RouteMessageBuilder<Ipv6Addr>`; upgrading risks breaking the working IPv4 FIB | Stay on 0.20 — it works |
+| New BGP parsing crate (`bgpkit-parser`, etc.) | MP-BGP attribute parsing is ~100 lines of hand-written code that matches the project's exact error handling model; a dependency would own the security surface of BGP parsing | Extend existing `parse_update()` function |
+| `ipv6` feature flags on existing crates | `ipnetwork` and `rtnetlink` do not gate IPv6 behind Cargo features — it is always present in 0.20 | No feature flags needed |
+| Dual-stack `[::]` listener replacing the existing IPv4 listener | Conflicts with the TCP-MD5 path which uses `Domain::IPV4` socket; dual-stack complicates per-peer auth dispatch | Two separate listeners (IPv4 `0.0.0.0:179`, IPv6 `[::]:179`) |
 
 ---
 
-## Kernel Version Requirements
+## Alternatives Considered
 
-| Feature | Minimum Kernel | Current Env | Status |
-|---------|---------------|-------------|--------|
-| TCP-MD5 (CONFIG_TCP_MD5SIG) | 2.6.20+ (2007) | 6.8.0 | Available |
-| TCP-MD5 prefix support | 4.14 | 6.8.0 | Available |
-| TCP-AO (CONFIG_TCP_AO) | 6.7 (Jan 2024) | 6.8.0 | Available |
-
-The Containerlab lab VMs inherit the host kernel (6.8.0) when using network namespaces, which is the
-standard Containerlab mode. Both features are available without any kernel patching.
+| Recommended | Alternative | When to Use Alternative |
+|-------------|-------------|------------------------|
+| `ipnetwork::IpNetwork` enum for dual-stack `Route.prefix` | Separate `RouteV4` / `RouteV6` structs | If the RIB grows to need radically different per-AFI fields (e.g., MPLS labels in a future milestone). Not the case for v2.1 unicast. |
+| Parallel `AdjRibInV6` type (Option A) | Change inner key to `(IpAddr, u8)` (Option B) | Option B is simpler when IPv4 test coverage is less dense. Given 364 tests, Option A preserves existing coverage without risk. |
+| Two TCP listeners (IPv4 + IPv6) | Dual-stack single listener on `[::]` with `IPV6_V6ONLY=false` | Dual-stack would be simpler if TCP-MD5 did not exist. Since MD5 requires `Domain::IPV4`, keep them separate. |
+| Generalise `FibSink` to `IpNetwork` + `IpAddr` | New `FibSinkV6` trait | Separate trait doubles the wiring with no benefit. A single trait with address-family dispatch is cleaner. |
 
 ---
 
 ## Version Compatibility
 
-| Package | Version | Notes |
-|---------|---------|-------|
-| `libc` | 0.2 (latest 0.2.180+) | `TCP_MD5SIG` constant available since early 0.2.x; `tcp_md5sig` struct defined in `unix/linux_like/mod.rs` |
-| tokio | 1.x (latest 1.50.0) | `TcpSocket::as_raw_fd()` and `TcpStream::as_raw_fd()` stable since tokio 1.0 |
-| socket2 | N/A (not adding) | Current 0.6.3; does not expose TCP auth options |
-| nix | N/A (not adding) | Current 0.30.1; does not expose TCP auth options |
+| Package | Compatible With | Notes |
+|---------|-----------------|-------|
+| `ipnetwork` 0.20 | `rtnetlink` 0.20, `netlink-packet-route` 0.28 | `Ipv6Network` confirmed at 0.20; `IpNetwork` enum covers both families |
+| `rtnetlink` 0.20 | `netlink-packet-route` 0.28 | `RouteMessageBuilder<Ipv6Addr>` with `AddressFamily::Inet6` confirmed in source |
+| `socket2` 0.6 | `tokio` 1 | `Domain::IPV6` available; `TcpSocket::from_std_stream` works for both families |
+| `iptrie` 0.11 | standalone | `Ipv6RTrieMap`, `Ipv6LCTrieMap`, `Ipv6Prefix` confirmed at 0.11.1 |
+
+---
+
+## Cargo.toml Changes
+
+None. The existing `Cargo.toml` already has all required crates. No version bumps or new entries
+are needed for v2.1.
 
 ---
 
 ## Sources
 
-- `docs.rs/libc/latest/libc/constant.TCP_MD5SIG.html` — TCP_MD5SIG = 14, available in libc 0.2.183 on Linux; HIGH confidence
-- `docs.rs/socket2/latest/socket2/struct.Socket.html` — socket2 v0.6.3 full method list inspected, no TCP auth methods; HIGH confidence
-- `github.com/nix-rust/nix/blob/master/src/sys/socket/sockopt.rs` — nix sockopt_impl! macros inspected, no TcpMd5Sig defined; HIGH confidence
-- `docs.kernel.org/networking/tcp_ao.html` — Linux kernel TCP-AO documentation, socket options TCP_AO_ADD_KEY etc.; HIGH confidence
-- `github.com/torvalds/linux/blob/master/include/uapi/linux/tcp.h` — tcp_md5sig struct (TCP_MD5SIG_MAXKEYLEN=80), tcp_ao_add struct, constant values; HIGH confidence
-- `docs.rs/tokio/latest/tokio/net/struct.TcpSocket.html` — as_raw_fd() confirmed, from_raw_fd() confirmed, tokio 1.50.0; HIGH confidence
-- `kernelnewbies.org/Linux_6.7` — TCP-AO merged in Linux 6.7; MEDIUM confidence (cross-check with LWN.net below)
-- `lwn.net/Articles/940178/` — "net/tcp: Add TCP-AO support" patch merged; HIGH confidence kernel 6.7
-- `blog.habets.se/2019/11/TCP-MD5.html` — TCP-MD5 practical implementation notes; MEDIUM confidence (older but technically accurate)
-- Codebase inspection `src/peer_manager.rs` lines 221-246 — confirmed TcpSocket::new_v4() + as_raw_fd() pattern already in use; HIGH confidence
+- [rtnetlink 0.20 route/builder.rs source](https://docs.rs/rtnetlink/latest/src/rtnetlink/route/builder.rs.html) — Confirmed `impl RouteMessageBuilder<Ipv6Addr>` with `destination_prefix`, `gateway`, `AddressFamily::Inet6` (HIGH confidence)
+- [ipnetwork 0.20 docs](https://docs.rs/ipnetwork/0.20.0/ipnetwork/) — Confirmed `Ipv6Network`, `IpNetwork` enum present (HIGH confidence)
+- [iptrie 0.11 docs](https://docs.rs/iptrie/latest/iptrie/) — Confirmed `Ipv6RTrieMap`, `Ipv6LCTrieMap`, `Ipv6Prefix` available; tested with 175k+ real IPv6 prefixes (HIGH confidence)
+- Codebase review of `src/fib/netlink.rs`, `src/tcp_md5.rs`, `src/rib/types.rs`, `src/bgp/capabilities.rs`, `src/config/types.rs`, `src/peer_manager.rs` — Integration points and gaps identified by reading source directly (HIGH confidence)
 
 ---
 
-*Stack research for: BGP v2.0 Graceful Restart + TCP-MD5/AO Authentication*
-*Researched: 2026-03-20*
+*Stack research for: IPv6 Unicast MP-BGP (RFC 4760) additions to OpenRouter v2.1*
+*Researched: 2026-03-22*
