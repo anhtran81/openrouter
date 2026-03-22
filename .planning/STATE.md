@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.1
 milestone_name: IPv6 Unicast MP-BGP
 status: unknown
-stopped_at: Completed 18-02-PLAN.md
-last_updated: "2026-03-22T05:49:04.036Z"
+stopped_at: Completed 19-01-PLAN.md
+last_updated: "2026-03-22T06:09:56.245Z"
 progress:
   total_phases: 6
   completed_phases: 2
-  total_plans: 4
-  completed_plans: 4
+  total_plans: 6
+  completed_plans: 5
 ---
 
 # Project State: OpenRouter
@@ -19,12 +19,12 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-22)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Phase 18 — Capability Negotiation
+**Current focus:** Phase 19 — IPv6 RIB Tables
 
 ## Current Position
 
-Phase: 19
-Plan: Not started
+Phase: 19 (IPv6 RIB Tables) — EXECUTING
+Plan: 2 of 2
 
 ## Performance Metrics
 
@@ -45,6 +45,7 @@ Plan: Not started
 | Phase 17 P02 | 2m | 1 tasks | 1 files |
 | Phase 18 P01 | 5 | 1 tasks | 6 files |
 | Phase 18 P02 | 8 | 1 tasks | 12 files |
+| Phase 19 P01 | 4 | 2 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -65,6 +66,7 @@ Recent decisions affecting v2.1 (full log in PROJECT.md):
 - [Phase 18]: GR AFI list extends (not replaces) when IPv6 enabled — both (1,1,false) and (2,1,false) present
 - [Phase 18]: IPv6 gating guard uses _supports_ipv6 with underscore prefix to avoid dead-code warnings until Phase 19 adds IPv6 RIBs
 - [Phase 18]: Capability extraction follows same one-liner pattern as peer_supports_gr using matches! macro for consistency
+- [Phase 19]: RouteV6.next_hop_v6() extracts from MpReachNlri.next_hop_global — IPv4 uses PathAttribute::NextHop but IPv6 NLRI carries next-hop in the attribute itself per RFC 4760
 
 ### Pending Todos
 
@@ -78,6 +80,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-22T05:46:30.935Z
-Stopped at: Completed 18-02-PLAN.md
+Last session: 2026-03-22T06:09:56.236Z
+Stopped at: Completed 19-01-PLAN.md
 Resume file: None
