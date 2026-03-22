@@ -481,15 +481,17 @@ impl RibManager {
                 continue;
             }
 
-            // For Phase 19: pass through all LocRibV6 routes without policy (Phase 20 adds policy).
-            // Skip split-horizon: don't advertise routes back to the originating peer.
+            let peer_policy = self.peer_policy_config(peer_addr);
             let mut peer_routes: Vec<crate::rib::types::RouteV6> = Vec::new();
             for (_prefix, best_route) in self.loc_rib_v6.all_routes() {
-                // Don't advertise route back to the peer that originated it
+                // Split-horizon: don't advertise routes back to the originating peer
                 if best_route.peer_info.peer_addr == peer_addr {
                     continue;
                 }
-                peer_routes.push(best_route.clone());
+                // Apply outbound policy (RFC 8212: eBGP requires explicit policy, iBGP passes through)
+                if let Some(out_route) = policy::apply_outbound_v6(best_route, &peer_policy, &self.policy_db) {
+                    peer_routes.push(out_route);
+                }
             }
             self.adj_rib_out_v6.set_routes(peer_addr, peer_routes);
         }
@@ -606,7 +608,11 @@ impl RibManager {
                             received_at: Instant::now(),
                             is_stale: false,
                         };
-                        // Phase 20: apply_inbound_v6 policy here
+                        let peer_policy = self.peer_policy_config(peer);
+                        let v6_route = match policy::apply_inbound_v6(&v6_route, &peer_policy, &self.policy_db) {
+                            Some(r) => r,
+                            None => continue,  // filtered by inbound policy (RFC 8212 or route map)
+                        };
                         self.adj_rib_in_v6.insert(peer, *v6_prefix, v6_route);
                         // Re-run V6 decision for this prefix
                         let candidates: Vec<crate::rib::types::RouteV6> = self.adj_rib_in_v6
@@ -4950,7 +4956,7 @@ mod ipv6_pipeline_tests {
         PeerInfo {
             peer_addr: peer,
             bgp_id: ip,
-            remote_as: 65001,
+            remote_as: 65000, // iBGP: same AS as local_as in base_config_ipv6 — no RFC 8212 block
             peer_is_4byte: true,
             peer_supports_route_refresh: false,
             peer_supports_gr: false,
@@ -4959,12 +4965,36 @@ mod ipv6_pipeline_tests {
         }
     }
 
+    fn make_peer_config(peer_ip: Ipv4Addr, remote_as: u32) -> crate::config::types::PeerConfig {
+        crate::config::types::PeerConfig {
+            address: peer_ip,
+            remote_as,
+            hold_time: 90,
+            inbound_route_map: None,
+            outbound_route_map: None,
+            local_address: None,
+            rr_client: false,
+            connect_retry_interval: 30,
+            mrai_interval: None,
+            password: None,
+            stalepath_time: None,
+            enable_ipv6: true,
+        }
+    }
+
     fn base_config_ipv6() -> RouterConfig {
+        // local_as=65000; peer_a (10.0.0.1) and peer_b (10.0.0.2) are iBGP peers (remote_as=65000)
+        // This means RFC 8212 does not apply (iBGP passes through without policy).
+        let peer_a_ip = Ipv4Addr::new(10, 0, 0, 1);
+        let peer_b_ip = Ipv4Addr::new(10, 0, 0, 2);
         RouterConfig {
             router_id: "10.0.0.1".parse().unwrap(),
             local_as: 65000,
             hold_time: 90,
-            peers: vec![],
+            peers: vec![
+                make_peer_config(peer_a_ip, 65000),  // iBGP
+                make_peer_config(peer_b_ip, 65000),  // iBGP
+            ],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
             route_maps: vec![],
@@ -5154,6 +5184,71 @@ mod ipv6_pipeline_tests {
             .expect("loc_rib_v6 must have a best route");
         assert_eq!(best.local_pref(), 200,
             "Best V6 route must have LOCAL_PREF=200");
+    }
+
+    /// Test: eBGP peer with deny-all inbound route map filters V6 routes (RFC 8212 + policy).
+    /// Route must NOT appear in adj_rib_in_v6 after being filtered by inbound policy.
+    #[test]
+    fn test_v6_inbound_policy_filters_route() {
+        use crate::config::types::{PolicyAction, RouteMap, RouteMapEntry};
+        // Create config with an eBGP peer that has a deny-all inbound route map
+        let peer_a_ip = Ipv4Addr::new(10, 0, 0, 1);
+        let deny_all_map = RouteMap {
+            name: "DENY-ALL".to_string(),
+            entries: vec![RouteMapEntry {
+                seq: 10,
+                action: PolicyAction::Deny,
+                match_clauses: vec![],
+                set_actions: vec![],
+            }],
+        };
+        let config = RouterConfig {
+            router_id: "10.0.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![crate::config::types::PeerConfig {
+                address: peer_a_ip,
+                remote_as: 65001,  // eBGP peer
+                hold_time: 90,
+                inbound_route_map: Some("DENY-ALL".to_string()),
+                outbound_route_map: None,
+                local_address: None,
+                rr_client: false,
+                connect_retry_interval: 30,
+                mrai_interval: None,
+                password: None,
+                stalepath_time: None,
+                enable_ipv6: true,
+            }],
+            prefix_lists: vec![],
+            prefix_lists_v6: vec![],
+            route_maps: vec![deny_all_map],
+            connected_prefixes: vec![],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+            restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
+        };
+        let (_tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, config);
+        let prefix = prefix_v6();
+
+        mgr.handle_update(
+            peer_a(),
+            mp_reach_update(prefix, nh_v6()),
+            make_peer_info(peer_a(), true),
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
+
+        // Route must NOT be in adj_rib_in_v6 — filtered by deny-all inbound route map
+        let v6_routes = mgr.adj_rib_in_v6.routes_for_prefix(&prefix);
+        assert!(v6_routes.is_empty(), "V6 route must be filtered by deny-all inbound route map");
+
+        // loc_rib_v6 must also be empty
+        assert!(mgr.loc_rib_v6.best_for_prefix(&prefix).is_none(),
+            "loc_rib_v6 must be empty when inbound policy filters the route");
     }
 
     #[test]
