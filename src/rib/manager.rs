@@ -547,6 +547,19 @@ impl RibManager {
         }
     }
 
+    /// Resolve the local IPv6 interface address for a peer.
+    /// Returns the configured `local_address` if it is an IPv6 address; otherwise None.
+    /// Used for next-hop-self rewrite in V6 eBGP outbound (RFC 4760 §5).
+    fn local_address_v6_for_peer(&self, peer: SocketAddr) -> Option<std::net::Ipv6Addr> {
+        let peer_ip = peer.ip();
+        self.config.peers.iter()
+            .find(|p| p.address == peer_ip)
+            .and_then(|cfg| match cfg.local_address {
+                Some(std::net::IpAddr::V6(addr)) => Some(addr),
+                _ => None,
+            })
+    }
+
     /// Resolve the local interface address for a peer.
     /// Uses peer's local_address if configured; falls back to router_id with a warning.
     fn local_address_for_peer(&self, peer: SocketAddr) -> std::net::Ipv4Addr {
@@ -1218,18 +1231,33 @@ impl RibManager {
                             Some(s) => s,
                             None => continue,
                         };
+                        // Resolve OpenRouter's own IPv6 address toward this peer for next-hop-self.
+                        // RFC 4760 §5: the next-hop MUST be a valid global unicast address
+                        // reachable via the outgoing interface. Re-using the original peer's
+                        // link-local next-hop (fe80::) would be rejected by BIRD and XRd.
+                        let local_v6 = self.local_address_v6_for_peer(peer_addr);
+
                         // Build one UPDATE per route with its MpReachNlri (Phase 19: no batching)
                         for route in v6_routes.clone() {
-                            // Extract next-hop from stored MpReachNlri attribute
-                            let (next_hop_global, next_hop_link_local) = route.attributes.iter()
-                                .find_map(|a| {
-                                    if let PathAttribute::MpReachNlri { afi: 2, safi: 1, next_hop_global, next_hop_link_local, .. } = a {
-                                        Some((*next_hop_global, *next_hop_link_local))
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .unwrap_or((std::net::Ipv6Addr::UNSPECIFIED, None));
+                            // Determine outbound next-hop:
+                            // - If local_address_v6 is configured: use it (next-hop-self, RFC 4760 §5).
+                            // - Otherwise: fall back to the stored next-hop (may be link-local, non-conformant
+                            //   but acceptable for FRR which is lenient about this).
+                            let (outbound_nh_global, outbound_nh_ll) = match local_v6 {
+                                Some(local) => (local, None),
+                                None => {
+                                    // Extract original next-hop from stored MpReachNlri attribute
+                                    route.attributes.iter()
+                                        .find_map(|a| {
+                                            if let PathAttribute::MpReachNlri { afi: 2, safi: 1, next_hop_global, next_hop_link_local, .. } = a {
+                                                Some((*next_hop_global, *next_hop_link_local))
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .unwrap_or((std::net::Ipv6Addr::UNSPECIFIED, None))
+                                }
+                            };
 
                             // Build outbound attributes: filter out MP attributes, then add fresh MpReachNlri
                             let mut out_attrs: Vec<PathAttribute> = route.attributes.iter()
@@ -1239,8 +1267,8 @@ impl RibManager {
                             out_attrs.push(PathAttribute::MpReachNlri {
                                 afi: 2,
                                 safi: 1,
-                                next_hop_global,
-                                next_hop_link_local,
+                                next_hop_global: outbound_nh_global,
+                                next_hop_link_local: outbound_nh_ll,
                                 nlri: vec![route.prefix],
                             });
 
@@ -5024,7 +5052,7 @@ mod ipv6_pipeline_tests {
     use crate::bgp::attributes::{PathAttribute, Origin};
     use crate::bgp::update::ParsedUpdate;
     use crate::rib::types::{PeerInfo, Route, RouteSource};
-    use crate::config::types::{RouterConfig, PeerConfig};
+    use crate::config::types::{RouterConfig, PeerConfig, RouteMap, RouteMapEntry};
     use std::time::Instant;
 
     fn peer_a() -> SocketAddr { SocketAddr::from_str("10.0.0.1:179").unwrap() }
@@ -5367,6 +5395,162 @@ mod ipv6_pipeline_tests {
         assert!(mgr.loc_rib.best_for_prefix(&v4_prefix).is_none(),
             "V6 route must not contaminate IPv4 loc_rib");
         // adj_rib_out depends on connected peers; just check adj_rib_in and loc_rib are empty
+    }
+
+    #[test]
+    fn test_v6_outbound_next_hop_rewritten_to_local_address() {
+        // FIXME-V6-NH: When re-advertising a V6 route, the outbound MpReachNlri next-hop
+        // must be rewritten to OpenRouter's own local_address on the link to the receiving peer.
+        // Sending the original peer's link-local (fe80::) as the 16-byte global next-hop
+        // is invalid per RFC 4760 §5 and is rejected by BIRD and Cisco XRd.
+        use std::net::Ipv6Addr;
+        use tokio::sync::mpsc;
+
+        // Build a config with two IPv6 peers, each with a distinct local_address
+        let peer_frr_ip: std::net::IpAddr = "2001:db8:1::2".parse().unwrap();
+        let peer_bird_ip: std::net::IpAddr = "2001:db8:2::2".parse().unwrap();
+        let local_addr_toward_frr: std::net::IpAddr = "2001:db8:1::1".parse().unwrap();
+        let local_addr_toward_bird: std::net::IpAddr = "2001:db8:2::1".parse().unwrap();
+
+        let config = RouterConfig {
+            router_id: "192.168.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                crate::config::types::PeerConfig {
+                    address: peer_frr_ip,
+                    remote_as: 65006,
+                    hold_time: 90,
+                    inbound_route_map: Some("PERMIT-ALL".to_string()),
+                    outbound_route_map: Some("PERMIT-ALL".to_string()),
+                    local_address: Some(local_addr_toward_frr),
+                    rr_client: false,
+                    connect_retry_interval: 30,
+                    mrai_interval: None,
+                    password: None,
+                    stalepath_time: None,
+                    enable_ipv6: true,
+                    interface_index: None,
+                },
+                crate::config::types::PeerConfig {
+                    address: peer_bird_ip,
+                    remote_as: 65007,
+                    hold_time: 90,
+                    inbound_route_map: Some("PERMIT-ALL".to_string()),
+                    outbound_route_map: Some("PERMIT-ALL".to_string()),
+                    local_address: Some(local_addr_toward_bird),
+                    rr_client: false,
+                    connect_retry_interval: 30,
+                    mrai_interval: None,
+                    password: None,
+                    stalepath_time: None,
+                    enable_ipv6: true,
+                    interface_index: None,
+                },
+            ],
+            prefix_lists: vec![],
+            prefix_lists_v6: vec![],
+            route_maps: vec![
+                RouteMap {
+                    name: "PERMIT-ALL".to_string(),
+                    entries: vec![RouteMapEntry {
+                        seq: 10,
+                        action: crate::config::types::PolicyAction::Permit,
+                        match_clauses: vec![],
+                        set_actions: vec![],
+                    }],
+                },
+            ],
+            connected_prefixes: vec![],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+            restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
+        };
+
+        let (tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, config);
+
+        let peer_frr: SocketAddr = "[2001:db8:1::2]:179".parse().unwrap();
+        let peer_bird: SocketAddr = "[2001:db8:2::2]:179".parse().unwrap();
+
+        // Wire up channels for both peers
+        let (bird_tx, mut bird_rx) = mpsc::channel(16);
+        let (frr_tx, _frr_rx) = mpsc::channel(16);
+        mgr.peer_senders.insert(peer_bird, bird_tx);
+        mgr.peer_senders.insert(peer_frr, frr_tx);
+
+        let frr_info = PeerInfo {
+            peer_addr: peer_frr,
+            bgp_id: "192.168.0.6".parse().unwrap(),
+            remote_as: 65006,
+            peer_is_4byte: true,
+            peer_supports_route_refresh: false,
+            peer_supports_gr: false,
+            peer_supports_enhanced_route_refresh: false,
+            peer_supports_ipv6_unicast: true,
+        };
+        let bird_info = PeerInfo {
+            peer_addr: peer_bird,
+            bgp_id: "192.168.0.7".parse().unwrap(),
+            remote_as: 65007,
+            peer_is_4byte: true,
+            peer_supports_route_refresh: false,
+            peer_supports_gr: false,
+            peer_supports_enhanced_route_refresh: false,
+            peer_supports_ipv6_unicast: true,
+        };
+        mgr.peer_capabilities.insert(peer_bird, bird_info);
+        mgr.peer_capabilities.insert(peer_frr, frr_info.clone());
+        mgr.mrai_last_flush.insert(peer_bird,
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        mgr.mrai_last_flush.insert(peer_frr,
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        mgr.mrai_pending.insert(peer_bird, false);
+        mgr.mrai_pending.insert(peer_frr, false);
+
+        // FRR sends 2001:db8:100::/48 with link-local next-hop (fe80::FRR)
+        let frr_prefix: Ipv6Network = "2001:db8:100::/48".parse().unwrap();
+        let link_local_nh: Ipv6Addr = "fe80::1".parse().unwrap();
+        let frr_update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::MpReachNlri {
+                    afi: 2, safi: 1,
+                    next_hop_global: link_local_nh,
+                    next_hop_link_local: None,
+                    nlri: vec![frr_prefix],
+                },
+            ],
+            nlri: vec![],
+        };
+        mgr.handle_update(peer_frr, frr_update, frr_info, RouteSource::Ebgp { remote_as: 65006 });
+
+        // BIRD's channel should have received an UPDATE for 2001:db8:100::/48
+        let msg = bird_rx.try_recv().expect("BIRD should receive a V6 UPDATE");
+        if let crate::session::PeerCommand::SendUpdate(crate::bgp::messages::BgpMessage::Update(buf)) = msg {
+            // Parse the outbound UPDATE and verify the MpReachNlri next-hop
+            let parsed = crate::bgp::update::parse_update(&buf, false)
+                .expect("outbound V6 UPDATE must be parseable");
+            let found = parsed.attributes.iter().find_map(|a| {
+                if let PathAttribute::MpReachNlri { afi: 2, safi: 1, next_hop_global, .. } = a {
+                    Some(*next_hop_global)
+                } else {
+                    None
+                }
+            });
+            let outbound_nh = found.expect("outbound UPDATE must contain MpReachNlri");
+            // The next-hop must be OpenRouter's local address toward BIRD (2001:db8:2::1),
+            // NOT FRR's link-local (fe80::1). BIRD and XRd reject link-local in global position.
+            let expected_nh: Ipv6Addr = "2001:db8:2::1".parse().unwrap();
+            assert_eq!(outbound_nh, expected_nh,
+                "V6 outbound next-hop must be rewritten to local_address (next-hop-self), got: {}", outbound_nh);
+        } else {
+            panic!("Expected SendUpdate for BIRD but got different message");
+        }
     }
 }
 
