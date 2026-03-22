@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.1
 milestone_name: IPv6 Unicast MP-BGP
 status: unknown
-stopped_at: Completed 17-01-PLAN.md
-last_updated: "2026-03-22T05:14:34.992Z"
+stopped_at: Completed 17-02-PLAN.md
+last_updated: "2026-03-22T05:18:24.416Z"
 progress:
   total_phases: 6
-  completed_phases: 0
+  completed_phases: 1
   total_plans: 2
-  completed_plans: 1
+  completed_plans: 2
 ---
 
 # Project State: OpenRouter
@@ -42,6 +42,7 @@ Plan: 2 of 2
 
 *Updated after each plan completion*
 | Phase 17 P01 | 3m | 1 tasks | 2 files |
+| Phase 17 P02 | 2m | 1 tasks | 1 files |
 
 ## Accumulated Context
 
@@ -54,6 +55,9 @@ Recent decisions affecting v2.1 (full log in PROJECT.md):
 - TCP-MD5 short-circuited for IPv6 peers — TCP-AO is the proper IPv6 auth solution (v2.2)
 - [Phase 17]: Stub encoding arms for MpReachNlri/MpUnreachNlri: inbound-only codec in phase 17, outbound advertisement in future phases
 - [Phase 17]: FRR/BIRD :: / fe80::X normalization: when 32-byte next-hop global is UNSPECIFIED, promote link-local to global with next_hop_link_local=None
+- [Phase 17]: MP attributes use OPTIONAL (0x80) only — not TRANSITIVE per RFC 4760 §5
+- [Phase 17]: 16-byte next-hop for link-local=None, 32-byte for Some — RFC 2545 §2 wire form
+- [Phase 17]: SNPA count byte=0x00 required even when empty — RFC 4760 §3
 
 ### Pending Todos
 
@@ -67,6 +71,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-22T05:14:34.985Z
-Stopped at: Completed 17-01-PLAN.md
+Last session: 2026-03-22T05:18:24.410Z
+Stopped at: Completed 17-02-PLAN.md
 Resume file: None

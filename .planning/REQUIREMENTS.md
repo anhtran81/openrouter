@@ -11,8 +11,8 @@ Requirements for IPv6 Unicast MP-BGP. Each maps to roadmap phases.
 
 - [x] **CODEC-01**: Router can parse MP_REACH_NLRI (type 14) with IPv6 AFI/SAFI and variable-length next-hop
 - [x] **CODEC-02**: Router can parse MP_UNREACH_NLRI (type 15) with IPv6 AFI/SAFI and withdrawn routes
-- [ ] **CODEC-03**: Router can encode MP_REACH_NLRI with 16-byte (global) or 32-byte (global+link-local) next-hop per RFC 2545
-- [ ] **CODEC-04**: Router can encode MP_UNREACH_NLRI for IPv6 route withdrawals
+- [x] **CODEC-03**: Router can encode MP_REACH_NLRI with 16-byte (global) or 32-byte (global+link-local) next-hop per RFC 2545
+- [x] **CODEC-04**: Router can encode MP_UNREACH_NLRI for IPv6 route withdrawals
 - [x] **CODEC-05**: Router rejects type-3 NEXT_HOP attribute in UPDATEs carrying MP_REACH_NLRI per RFC 4760
 
 ### Capability Negotiation
@@ -74,8 +74,8 @@ Requirements for IPv6 Unicast MP-BGP. Each maps to roadmap phases.
 |-------------|-------|--------|
 | CODEC-01 | Phase 17 | Complete |
 | CODEC-02 | Phase 17 | Complete |
-| CODEC-03 | Phase 17 | Pending |
-| CODEC-04 | Phase 17 | Pending |
+| CODEC-03 | Phase 17 | Complete |
+| CODEC-04 | Phase 17 | Complete |
 | CODEC-05 | Phase 17 | Complete |
 | CAP-01 | Phase 18 | Pending |
 | CAP-02 | Phase 18 | Pending |
