@@ -68,7 +68,11 @@ Plans:
   1. OPEN message sent to an IPv6-configured peer includes `MultiprotocolExtensions { afi: 2, safi: 1 }` capability code 1
   2. Router sets `peer_supports_ipv6_unicast` flag only when peer's OPEN includes AFI=2/SAFI=1 and gates all IPv6 UPDATE dispatch on this flag — a peer without the capability receives no IPv6 routes
   3. GR capability (code 64) carried in OPEN includes the `(2, 1, false)` AFI tuple alongside `(1, 1, false)` when GR and IPv6 are both configured
-**Plans**: TBD
+**Plans:** 2 plans
+
+Plans:
+- [ ] 18-01-PLAN.md — Add enable_ipv6 config, conditional IPv6 MP + GR capability in build_open()
+- [ ] 18-02-PLAN.md — Extract peer_supports_ipv6_unicast from OPEN, gate IPv6 dispatch
 
 #### Phase 19: IPv6 RIB Tables
 
@@ -127,7 +131,7 @@ Phases execute in numeric order: 17 → 18 → 19 → 20 → 21 → 22
 | 10-12. v1.1 Phases | v1.1 | 9/9 | Complete | 2026-03-20 |
 | 13-16. v2.0 Phases | v2.0 | 9/9 | Complete | 2026-03-22 |
 | 17. Wire Codec | v2.1 | 2/2 | Complete    | 2026-03-22 |
-| 18. Capability Negotiation | v2.1 | 0/TBD | Not started | - |
+| 18. Capability Negotiation | v2.1 | 0/2 | Not started | - |
 | 19. IPv6 RIB Tables | v2.1 | 0/TBD | Not started | - |
 | 20. Policy Engine IPv6 | v2.1 | 0/TBD | Not started | - |
 | 21. FIB IPv6 Sync | v2.1 | 0/TBD | Not started | - |
