@@ -72,34 +72,34 @@ Requirements for IPv6 Unicast MP-BGP. Each maps to roadmap phases.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| CODEC-01 | — | Pending |
-| CODEC-02 | — | Pending |
-| CODEC-03 | — | Pending |
-| CODEC-04 | — | Pending |
-| CODEC-05 | — | Pending |
-| CAP-01 | — | Pending |
-| CAP-02 | — | Pending |
-| CAP-03 | — | Pending |
-| RIB-01 | — | Pending |
-| RIB-02 | — | Pending |
-| RIB-03 | — | Pending |
-| RIB-04 | — | Pending |
-| POL-01 | — | Pending |
-| POL-02 | — | Pending |
-| POL-03 | — | Pending |
-| FIB-01 | — | Pending |
-| FIB-02 | — | Pending |
-| FIB-03 | — | Pending |
-| XPORT-01 | — | Pending |
-| XPORT-02 | — | Pending |
-| XPORT-03 | — | Pending |
-| XPORT-04 | — | Pending |
+| CODEC-01 | Phase 17 | Pending |
+| CODEC-02 | Phase 17 | Pending |
+| CODEC-03 | Phase 17 | Pending |
+| CODEC-04 | Phase 17 | Pending |
+| CODEC-05 | Phase 17 | Pending |
+| CAP-01 | Phase 18 | Pending |
+| CAP-02 | Phase 18 | Pending |
+| CAP-03 | Phase 18 | Pending |
+| RIB-01 | Phase 19 | Pending |
+| RIB-02 | Phase 19 | Pending |
+| RIB-03 | Phase 19 | Pending |
+| RIB-04 | Phase 19 | Pending |
+| POL-01 | Phase 20 | Pending |
+| POL-02 | Phase 20 | Pending |
+| POL-03 | Phase 20 | Pending |
+| FIB-01 | Phase 21 | Pending |
+| FIB-02 | Phase 21 | Pending |
+| FIB-03 | Phase 21 | Pending |
+| XPORT-01 | Phase 22 | Pending |
+| XPORT-02 | Phase 22 | Pending |
+| XPORT-03 | Phase 22 | Pending |
+| XPORT-04 | Phase 22 | Pending |
 
 **Coverage:**
 - v2.1 requirements: 22 total
-- Mapped to phases: 0
-- Unmapped: 22
+- Mapped to phases: 22
+- Unmapped: 0
 
 ---
 *Requirements defined: 2026-03-22*
-*Last updated: 2026-03-22 after initial definition*
+*Last updated: 2026-03-22 after roadmap creation*
