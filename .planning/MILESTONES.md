@@ -1,5 +1,25 @@
 # Milestones: OpenRouter
 
+## v2.1 IPv6 Unicast MP-BGP (Shipped: 2026-03-22)
+
+**Phases completed:** 6 phases, 12 plans, 18 tasks
+
+**Key accomplishments:**
+
+- One-liner:
+- IPv6 unicast MP capability (AFI=2/SAFI=1) and IPv6 GR AFI tuple conditionally advertised in OPEN via per-peer enable_ipv6 config flag
+- peer_supports_ipv6_unicast flows from peer OPEN through SessionState to PeerInfo to RibManager, with CAP-02 gating guard for Phase 19 IPv6 dispatch
+- One-liner:
+- IPv6 full RIB pipeline wired: MpReachNlri/MpUnreachNlri into V6 RIBs with best-path selection, AFI-aware EoR/GR stale handling, and per-peer IPv6 outbound gating
+- IPv6 prefix list types (PrefixListEntryV6, PrefixListV6), entry_matches_v6/evaluate_prefix_list_v6 with ge/le semantics, and PolicyDb.prefix_lists_v6 with compile-time AF isolation
+- IPv6 route map evaluation with AF guard (POL-02), NextHopV6 set action (POL-03), and apply_inbound_v6/apply_outbound_v6 wired into RIB manager with RFC 8212 enforcement for IPv6 eBGP routes
+- FibSinkV6 trait with mockall, NetlinkFibV6 using RouteMessageBuilder::<Ipv6Addr> with conditional output_interface() for link-local next-hops, and FibSyncTaskV6 diff-reconcile actor with 9 unit tests
+- V6 FIB end-to-end path completed: LocRibV6 changes now trigger kernel IPv6 route installation via NetlinkFibV6 with link-local OIF resolution from PeerConfig.interface_index
+- BGP transport migrated from IPv4-only to dual-stack: PeerConfig.address is IpAddr, dual-stack listeners on port 179 with IPV6_V6ONLY, AF-dispatched outbound connect, TCP-MD5 guarded against IPv6 peers
+- One-liner:
+
+---
+
 ## v2.0 Graceful Restart & Session Hardening (Shipped: 2026-03-22)
 
 **Phases completed:** 4 phases (13–16), 9 plans, 15 tasks

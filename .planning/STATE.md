@@ -4,7 +4,7 @@ milestone: v2.1
 milestone_name: IPv6 Unicast MP-BGP
 status: unknown
 stopped_at: Completed 22-02-PLAN.md (Task 3 deferred to manual lab)
-last_updated: "2026-03-22T08:13:58.426Z"
+last_updated: "2026-03-22T08:52:34.458Z"
 progress:
   total_phases: 6
   completed_phases: 6

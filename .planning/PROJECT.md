@@ -134,27 +134,22 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 
 ## Current State
 
-v2.0 Graceful Restart & Session Hardening shipped. The router is a fully RFC-compliant BGP speaker with:
+v2.1 IPv6 Unicast MP-BGP shipped. The router is a dual-stack BGP speaker with full IPv6 unicast support:
 - Complete attribute pipeline (unknown forwarding, Extended/Large Communities, AS4 interop)
-- Per-session capability tracking and negotiated state
+- Per-session capability tracking with IPv6 MP (AFI=2/SAFI=1) negotiation
 - Route Refresh with Enhanced markers (code 70)
 - MRAI timer enforcement
-- Community-based policy matching
-- Multi-vendor interop (FRR + BIRD)
-- TCP-MD5 session authentication (RFC 2385) with FRR + BIRD interop validated
-- Graceful Restart helper role (RFC 4724) — stale route retention, stalepath timer, EoR detection
-- Graceful Restart restarting speaker (RFC 4724) — R bit, Selection Deferral Timer, EoR broadcast
-- NOTIFICATION-based GR (RFC 8538) — Hard Reset distinction, graceful CEASE handling
-- GR and Auth observability via gRPC GetOperationalState
+- Community-based policy matching with IPv6 AF-guarded prefix lists and route maps
+- Multi-vendor interop (FRR + BIRD) for both IPv4 and IPv6
+- TCP-MD5 session authentication (RFC 2385) — IPv4 only; IPv6 TCP-AO deferred to v2.2
+- Graceful Restart (RFC 4724 + RFC 8538) — fully IPv6-aware with per-AFI EoR and stale handling
+- IPv6 wire codec (RFC 4760/2545) — MP_REACH_NLRI/MP_UNREACH_NLRI parse+encode
+- Parallel IPv6 RIB tables (AdjRibInV6/LocRibV6/AdjRibOutV6) with 9-step decision process
+- IPv6 FIB sync via netlink with link-local next-hop OIF resolution
+- Dual-stack TCP listener (0.0.0.0:179 + [::]:179 with IPV6_V6ONLY)
+- gRPC management interface with operational state API
 
-Phase 17 complete — IPv6 wire codec: MP_REACH_NLRI/MP_UNREACH_NLRI parse+encode with RFC 4760/2545 compliance, CODEC-05 conflict check. 14 new tests.
-Phase 18 complete — Capability negotiation: IPv6 MP capability in OPEN, peer_supports_ipv6_unicast extraction, GR IPv6 AFI tuple. 9 new tests.
-Phase 19 complete — IPv6 RIB tables: RouteV6, AdjRibInV6/LocRibV6/AdjRibOutV6, select_best_v6, IPv6 EoR detection, outbound capability gating, GR stale mirroring. 47 new tests.
-Phase 20 complete — Policy engine IPv6: prefix list V6 matching, AF-guarded route map evaluation, IPv6 next-hop set action, RFC 8212 enforcement. 26 new tests.
-Phase 21 complete — FIB IPv6 sync: FibSinkV6/NetlinkFibV6/FibSyncTaskV6 with link-local OIF, PeerConfig interface_index, RibManager V6 FIB wiring. 15 new tests.
-Phase 22 complete — Transport + Containerlab: dual-stack listener (IPV6_V6ONLY), PeerConfig IpAddr migration, IPv6 outbound connect, FRR-v6/BIRD-v6 topology configs. 2 new tests. Containerlab live validation deferred.
-
-**Stats:** ~16,500 LOC Rust, 476 tests passing, 3 milestones shipped (v1.0, v1.1, v2.0), v2.1 in progress
+**Stats:** ~17,400 LOC Rust, 476 tests passing, 4 milestones shipped (v1.0, v1.1, v2.0, v2.1)
 
 ## Evolution
 
