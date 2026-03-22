@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.1
 milestone_name: IPv6 Unicast MP-BGP
 status: unknown
-stopped_at: Completed 21-02-PLAN.md
-last_updated: "2026-03-22T07:36:31.519Z"
+stopped_at: Completed 22-01-PLAN.md
+last_updated: "2026-03-22T08:03:48.124Z"
 progress:
   total_phases: 6
   completed_phases: 5
-  total_plans: 10
-  completed_plans: 10
+  total_plans: 12
+  completed_plans: 11
 ---
 
 # Project State: OpenRouter
@@ -19,12 +19,12 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-22)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Phase 21 — FIB IPv6 Sync
+**Current focus:** Phase 22 — Transport and Containerlab Validation
 
 ## Current Position
 
-Phase: 22
-Plan: Not started
+Phase: 22 (Transport and Containerlab Validation) — EXECUTING
+Plan: 2 of 2
 
 ## Performance Metrics
 
@@ -51,6 +51,7 @@ Plan: Not started
 | Phase 20-policy-engine-ipv6 P02 | 3 | 2 tasks | 3 files |
 | Phase 21-fib-ipv6-sync P01 | 2 | 1 tasks | 3 files |
 | Phase 21-fib-ipv6-sync P02 | 7 | 2 tasks | 4 files |
+| Phase 22-transport-and-containerlab-validation P01 | 8 | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -84,6 +85,9 @@ Recent decisions affecting v2.1 (full log in PROJECT.md):
 - [Phase 21-fib-ipv6-sync]: Conditional output_interface() via builder chaining for link-local next-hops — symmetric with IPv4 builder pattern
 - [Phase 21-fib-ipv6-sync]: interface_index stored on PeerConfig (TOML-configured) for link-local OIF resolution — explicit, no runtime netlink calls needed
 - [Phase 21-fib-ipv6-sync]: trigger_fib_sync_v6 always called alongside trigger_fib_sync at all 3 sync points — V6 FIB synced in lockstep with IPv4 FIB
+- [Phase 22-transport-and-containerlab-validation]: PeerConfig.address: IpAddr (not generic) — serde handles both address families automatically, minimal change
+- [Phase 22-transport-and-containerlab-validation]: IPv6 listener failure non-fatal warning — router still works in IPv4-only environments
+- [Phase 22-transport-and-containerlab-validation]: TCP-MD5 blocked for IPv6 with Unsupported error at connect time — TCP-AO is the v2.2 solution
 
 ### Pending Todos
 
@@ -97,6 +101,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-22T07:33:25.110Z
-Stopped at: Completed 21-02-PLAN.md
+Last session: 2026-03-22T08:03:48.117Z
+Stopped at: Completed 22-01-PLAN.md
 Resume file: None

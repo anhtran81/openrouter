@@ -42,8 +42,8 @@ Requirements for IPv6 Unicast MP-BGP. Each maps to roadmap phases.
 
 ### Transport & Lab
 
-- [ ] **XPORT-01**: Router can establish BGP session over IPv6 TCP transport
-- [ ] **XPORT-02**: Router listens on both IPv4 (0.0.0.0:179) and IPv6 ([::]:179) for incoming connections
+- [x] **XPORT-01**: Router can establish BGP session over IPv6 TCP transport
+- [x] **XPORT-02**: Router listens on both IPv4 (0.0.0.0:179) and IPv6 ([::]:179) for incoming connections
 - [ ] **XPORT-03**: Containerlab topology validates end-to-end IPv6 route exchange with FRR peer
 - [ ] **XPORT-04**: Containerlab topology validates end-to-end IPv6 route exchange with BIRD peer
 
@@ -90,8 +90,8 @@ Requirements for IPv6 Unicast MP-BGP. Each maps to roadmap phases.
 | FIB-01 | Phase 21 | Complete |
 | FIB-02 | Phase 21 | Complete |
 | FIB-03 | Phase 21 | Complete |
-| XPORT-01 | Phase 22 | Pending |
-| XPORT-02 | Phase 22 | Pending |
+| XPORT-01 | Phase 22 | Complete |
+| XPORT-02 | Phase 22 | Complete |
 | XPORT-03 | Phase 22 | Pending |
 | XPORT-04 | Phase 22 | Pending |
 
