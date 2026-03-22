@@ -3,8 +3,8 @@ gsd_state_version: 1.0
 milestone: v2.1
 milestone_name: IPv6 Unicast MP-BGP
 status: unknown
-stopped_at: Completed 22-01-PLAN.md
-last_updated: "2026-03-22T08:03:48.124Z"
+stopped_at: Checkpoint in 22-02-PLAN.md (Task 3 human-verify)
+last_updated: "2026-03-22T08:06:47Z"
 progress:
   total_phases: 6
   completed_phases: 5
@@ -52,6 +52,7 @@ Plan: 2 of 2
 | Phase 21-fib-ipv6-sync P01 | 2 | 1 tasks | 3 files |
 | Phase 21-fib-ipv6-sync P02 | 7 | 2 tasks | 4 files |
 | Phase 22-transport-and-containerlab-validation P01 | 8 | 2 tasks | 5 files |
+| Phase 22-transport-and-containerlab-validation P02 | 2 | 2 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -101,6 +102,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-22T08:03:48.117Z
-Stopped at: Completed 22-01-PLAN.md
+Last session: 2026-03-22T08:06:47Z
+Stopped at: Checkpoint in 22-02-PLAN.md (Task 3 human-verify — deploy IPv6 topology and run run-tests-ipv6.sh)
 Resume file: None
