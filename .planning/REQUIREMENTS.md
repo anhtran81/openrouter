@@ -18,7 +18,7 @@ Requirements for IPv6 Unicast MP-BGP. Each maps to roadmap phases.
 ### Capability Negotiation
 
 - [x] **CAP-01**: Router advertises Multiprotocol Extensions capability (AFI=2, SAFI=1) in OPEN message
-- [ ] **CAP-02**: Router gates IPv6 UPDATE dispatch on negotiated multiprotocol capability
+- [x] **CAP-02**: Router gates IPv6 UPDATE dispatch on negotiated multiprotocol capability
 - [x] **CAP-03**: Router includes IPv6 AFI/SAFI in GR capability per-AFI list when both GR and MP-BGP are configured
 
 ### RIB Tables
@@ -78,7 +78,7 @@ Requirements for IPv6 Unicast MP-BGP. Each maps to roadmap phases.
 | CODEC-04 | Phase 17 | Complete |
 | CODEC-05 | Phase 17 | Complete |
 | CAP-01 | Phase 18 | Complete |
-| CAP-02 | Phase 18 | Pending |
+| CAP-02 | Phase 18 | Complete |
 | CAP-03 | Phase 18 | Complete |
 | RIB-01 | Phase 19 | Pending |
 | RIB-02 | Phase 19 | Pending |

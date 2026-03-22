@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.1
 milestone_name: IPv6 Unicast MP-BGP
 status: unknown
-stopped_at: Completed 18-01-PLAN.md
-last_updated: "2026-03-22T05:39:55.861Z"
+stopped_at: Completed 18-02-PLAN.md
+last_updated: "2026-03-22T05:46:30.940Z"
 progress:
   total_phases: 6
-  completed_phases: 1
+  completed_phases: 2
   total_plans: 4
-  completed_plans: 3
+  completed_plans: 4
 ---
 
 # Project State: OpenRouter
@@ -44,6 +44,7 @@ Plan: 2 of 2
 | Phase 17 P01 | 3m | 1 tasks | 2 files |
 | Phase 17 P02 | 2m | 1 tasks | 1 files |
 | Phase 18 P01 | 5 | 1 tasks | 6 files |
+| Phase 18 P02 | 8 | 1 tasks | 12 files |
 
 ## Accumulated Context
 
@@ -62,6 +63,8 @@ Recent decisions affecting v2.1 (full log in PROJECT.md):
 - [Phase 18]: enable_ipv6 defaults false via serde(default) — all existing IPv4-only peers unaffected
 - [Phase 18]: build_open() uses mutable caps vec with conditional push for clean per-AFI capability insertion
 - [Phase 18]: GR AFI list extends (not replaces) when IPv6 enabled — both (1,1,false) and (2,1,false) present
+- [Phase 18]: IPv6 gating guard uses _supports_ipv6 with underscore prefix to avoid dead-code warnings until Phase 19 adds IPv6 RIBs
+- [Phase 18]: Capability extraction follows same one-liner pattern as peer_supports_gr using matches! macro for consistency
 
 ### Pending Todos
 
@@ -75,6 +78,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-22T05:39:55.855Z
-Stopped at: Completed 18-01-PLAN.md
+Last session: 2026-03-22T05:46:30.935Z
+Stopped at: Completed 18-02-PLAN.md
 Resume file: None
