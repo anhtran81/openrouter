@@ -1,0 +1,37 @@
+name: openrouter-ipv6
+
+topology:
+  nodes:
+    openrouter:
+      kind: linux
+      image: ubuntu:22.04
+      binds:
+        - ./openrouter-binary:/usr/local/bin/openrouter:ro
+        - ./openrouter-ipv6.toml:/etc/openrouter/openrouter.toml:ro
+        - ./start-openrouter-ipv6.sh:/start.sh:ro
+      cmd: bash /start.sh
+      env:
+        RUST_LOG: openrouter=debug
+
+    frr-v6:
+      kind: linux
+      image: frrouting/frr:latest
+      binds:
+        - ./frr-v6/frr.conf:/etc/frr/frr.conf:ro
+        - ./frr-v6/daemons:/etc/frr/daemons:ro
+      exec:
+        - ip addr add 2001:db8:1::2/64 dev eth1
+        - ip link set eth1 up
+
+    bird-v6:
+      kind: linux
+      image: ghcr.io/srl-labs/bird:2.13
+      binds:
+        - ./bird-v6/bird.conf:/etc/bird.conf:ro
+      exec:
+        - ip addr add 2001:db8:2::2/64 dev eth1
+        - ip link set eth1 up
+
+  links:
+    - endpoints: ["openrouter:eth1", "frr-v6:eth1"]
+    - endpoints: ["openrouter:eth2", "bird-v6:eth1"]

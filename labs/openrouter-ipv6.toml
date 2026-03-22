@@ -1,0 +1,31 @@
+router_id = "192.168.0.1"
+management_addr = "[::]:50051"
+local_as = 65000
+hold_time = 90
+
+connected_prefixes = []
+
+[[peers]]
+address = "2001:db8:1::2"
+remote_as = 65006
+hold_time = 90
+local_address = "2001:db8:1::1"
+enable_ipv6 = true
+inbound_route_map = "PERMIT-ALL"
+outbound_route_map = "PERMIT-ALL"
+
+[[peers]]
+address = "2001:db8:2::2"
+remote_as = 65007
+hold_time = 90
+local_address = "2001:db8:2::1"
+enable_ipv6 = true
+inbound_route_map = "PERMIT-ALL"
+outbound_route_map = "PERMIT-ALL"
+
+[[route_maps]]
+name = "PERMIT-ALL"
+
+[[route_maps.entries]]
+seq = 10
+action = "permit"
