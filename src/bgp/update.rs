@@ -747,6 +747,7 @@ fn encode_attribute(attr: &PathAttribute) -> Vec<u8> {
             value.push(0u8); // SNPA count = 0
             value.extend_from_slice(&nlri_bytes);
 
+            // RFC 4760 §3: MP_REACH_NLRI is Optional Non-Transitive
             encode_attr_tlv(AttrFlags::OPTIONAL.bits(), attr_type::MP_REACH_NLRI, &value)
         }
         PathAttribute::MpUnreachNlri { afi, safi, withdrawn } => {
@@ -763,6 +764,7 @@ fn encode_attribute(attr: &PathAttribute) -> Vec<u8> {
             value.push(*safi);
             value.extend_from_slice(&withdrawn_bytes);
 
+            // RFC 4760 §4: MP_UNREACH_NLRI is Optional Non-Transitive
             encode_attr_tlv(AttrFlags::OPTIONAL.bits(), attr_type::MP_UNREACH_NLRI, &value)
         }
     }
@@ -1711,7 +1713,7 @@ mod tests {
         let encoded = encode_attribute(&attr);
         // flags byte must be OPTIONAL (0x80), type byte must be 14
         assert!(!encoded.is_empty(), "encoded MpReachNlri must not be empty");
-        assert_eq!(encoded[0], 0x80, "flags must be OPTIONAL (0x80)");
+        assert_eq!(encoded[0], 0x80, "flags must be OPTIONAL (0x80) per RFC 4760 §3 — MP_REACH is non-transitive");
         assert_eq!(encoded[1], attr_type::MP_REACH_NLRI, "type must be 14");
         // value layout: AFI(2) + SAFI(1) + nhlen(1) + nh_bytes(nhlen) + SNPA(1) + NLRI
         // header is 3 bytes (flags, type, len); value starts at byte 3
@@ -1738,7 +1740,7 @@ mod tests {
         };
         let encoded = encode_attribute(&attr);
         assert!(!encoded.is_empty(), "encoded MpReachNlri must not be empty");
-        assert_eq!(encoded[0], 0x80, "flags must be OPTIONAL (0x80)");
+        assert_eq!(encoded[0], 0x80, "flags must be OPTIONAL (0x80) per RFC 4760 §3 — MP_REACH is non-transitive");
         assert_eq!(encoded[1], attr_type::MP_REACH_NLRI, "type must be 14");
         let value_start = 3;
         let nh_len_offset = value_start + 3; // after AFI(2) + SAFI(1)
@@ -1783,7 +1785,7 @@ mod tests {
         };
         let encoded = encode_attribute(&attr);
         assert!(!encoded.is_empty(), "encoded MpUnreachNlri must not be empty");
-        assert_eq!(encoded[0], 0x80, "flags must be OPTIONAL (0x80)");
+        assert_eq!(encoded[0], 0x80, "flags must be OPTIONAL (0x80) per RFC 4760 §4 — MP_UNREACH is non-transitive");
         assert_eq!(encoded[1], attr_type::MP_UNREACH_NLRI, "type must be 15");
         // value: AFI(2) + SAFI(1) + withdrawn bytes
         let value_start = 3; // flags(1) + type(1) + len(1) for small values
