@@ -971,6 +971,13 @@ impl RibManager {
                 None => continue,
             };
 
+            // CAP-02: IPv6 route dispatch guard. Phase 19 will add IPv6 RIB tables
+            // and use this flag to skip IPv6 routes for peers that lack AFI=2/SAFI=1.
+            let _supports_ipv6 = self.peer_capabilities
+                .get(&peer_addr)
+                .map(|pi| pi.peer_supports_ipv6_unicast)
+                .unwrap_or(false);
+
             // --- Compute withdrawals (prefixes removed from Adj-RIB-Out) ---
             let new_prefixes: std::collections::HashSet<Ipv4Network> = self.adj_rib_out
                 .get_routes(peer_addr)
@@ -1342,6 +1349,7 @@ mod tests {
             peer_supports_route_refresh: true,
             peer_supports_gr: false,
             peer_supports_enhanced_route_refresh: false,
+            peer_supports_ipv6_unicast: false,
         }
     }
 
@@ -3411,6 +3419,7 @@ mod soft_reconfig_tests {
                 peer_supports_route_refresh: true,
                 peer_supports_gr: false,
                 peer_supports_enhanced_route_refresh: false,
+                peer_supports_ipv6_unicast: false,
             },
             received_at: Instant::now(),
                 is_stale: false,
@@ -3519,6 +3528,7 @@ mod route_refresh_tests {
             peer_supports_route_refresh: supports_rr,
             peer_supports_gr: false,
             peer_supports_enhanced_route_refresh: false,
+            peer_supports_ipv6_unicast: false,
         };
         mgr.peer_senders.insert(rr_peer(), peer_tx);
         mgr.peer_capabilities.insert(rr_peer(), info);
@@ -3541,6 +3551,7 @@ mod route_refresh_tests {
                 peer_supports_route_refresh: true,
                 peer_supports_gr: false,
                 peer_supports_enhanced_route_refresh: false,
+                peer_supports_ipv6_unicast: false,
             },
             received_at: Instant::now(),
                 is_stale: false,
@@ -3685,6 +3696,7 @@ mod mrai_tests {
             peer_supports_route_refresh: true,
             peer_supports_gr: false,
             peer_supports_enhanced_route_refresh: false,
+            peer_supports_ipv6_unicast: false,
         }
     }
 
@@ -4149,6 +4161,7 @@ mod gr_tests {
             peer_supports_route_refresh: true,
             peer_supports_gr: true,
             peer_supports_enhanced_route_refresh: false,
+            peer_supports_ipv6_unicast: false,
         }
     }
 
@@ -4684,6 +4697,7 @@ mod get_gr_state_tests {
             peer_supports_route_refresh: true,
             peer_supports_gr: true,
             peer_supports_enhanced_route_refresh: false,
+            peer_supports_ipv6_unicast: false,
         }
     }
 

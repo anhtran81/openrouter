@@ -321,6 +321,26 @@ mod tests {
         assert_eq!(result, vec![2u8, 2, 70, 0]);
     }
 
+    // ── IPv6 GR multi-AFI round-trip test (CAP-02) ───────────────────────────
+
+    #[test]
+    fn gr_two_afi_tuples_encode_decode() {
+        let caps = vec![Capability::GracefulRestart {
+            restart_time: 120,
+            restart_state: false,
+            notification: true,
+            afis: vec![(1, 1, false), (2, 1, false)],
+        }];
+        let encoded = encode_capabilities(&caps);
+        let decoded = parse_capabilities(&encoded).unwrap();
+        assert!(matches!(
+            &decoded[0],
+            Capability::GracefulRestart { afis, .. } if afis.len() == 2
+                && afis.contains(&(1, 1, false))
+                && afis.contains(&(2, 1, false))
+        ));
+    }
+
     // ── Hard Reset (RFC 8538 N bit) tests ────────────────────────────────────
 
     #[test]

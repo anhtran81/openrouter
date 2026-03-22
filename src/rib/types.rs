@@ -30,6 +30,8 @@ pub struct PeerInfo {
     pub peer_supports_gr: bool,
     /// Whether the peer advertised Enhanced Route Refresh capability (code 70) in its OPEN.
     pub peer_supports_enhanced_route_refresh: bool,
+    /// Whether the peer advertised MultiprotocolExtensions (AFI=2, SAFI=1) in its OPEN.
+    pub peer_supports_ipv6_unicast: bool,
 }
 
 /// A BGP route stored in one of the RIB tables.
@@ -137,6 +139,7 @@ mod tests {
             peer_supports_route_refresh: true,
             peer_supports_gr: false,
             peer_supports_enhanced_route_refresh: false,
+            peer_supports_ipv6_unicast: false,
         }
     }
 

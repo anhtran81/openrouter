@@ -117,6 +117,7 @@ mod tests {
             peer_supports_route_refresh: true,
             peer_supports_gr: false,
             peer_supports_enhanced_route_refresh: false,
+            peer_supports_ipv6_unicast: false,
         }
     }
 

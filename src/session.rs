@@ -178,9 +178,12 @@ async fn execute_actions(
                     .any(|c| matches!(c, Capability::GracefulRestart { .. }));
                 let peer_supports_enhanced_route_refresh = peer_open.capabilities.iter()
                     .any(|c| matches!(c, Capability::EnhancedRouteRefresh));
+                let peer_supports_ipv6_unicast = peer_open.capabilities.iter()
+                    .any(|c| matches!(c, Capability::MultiprotocolExtensions { afi: 2, safi: 1 }));
                 // RFC 8538: record whether the established peer supports GR, for
                 // NOTIFICATION classification on session down.
                 session_state.peer_supports_gr = peer_supports_gr;
+                session_state.peer_supports_ipv6_unicast = peer_supports_ipv6_unicast;
                 session_state.peer_info = Some(PeerInfo {
                     peer_addr: SocketAddr::new((*peer_addr).into(), 179),
                     bgp_id: peer_open.bgp_id,
@@ -189,6 +192,7 @@ async fn execute_actions(
                     peer_supports_route_refresh,
                     peer_supports_gr,
                     peer_supports_enhanced_route_refresh,
+                    peer_supports_ipv6_unicast,
                 });
                 session_state.remote_as = remote_as;
 
@@ -253,6 +257,8 @@ struct SessionState {
     last_notification: Option<NotificationMessage>,
     /// True once we receive ReportSessionEstablished with GR capability in peer OPEN.
     peer_supports_gr: bool,
+    /// True once peer OPEN contains MultiprotocolExtensions { afi: 2, safi: 1 }.
+    peer_supports_ipv6_unicast: bool,
 }
 
 impl SessionState {
@@ -264,6 +270,7 @@ impl SessionState {
             remote_as: 0,
             last_notification: None,
             peer_supports_gr: false,
+            peer_supports_ipv6_unicast: false,
         }
     }
 

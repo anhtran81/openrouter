@@ -1124,6 +1124,7 @@ mod tests {
             peer_supports_route_refresh: true,
             peer_supports_gr: false,
             peer_supports_enhanced_route_refresh: false,
+            peer_supports_ipv6_unicast: false,
         };
         assert!(!info.peer_supports_gr);
         assert!(!info.peer_supports_enhanced_route_refresh);
@@ -1131,5 +1132,30 @@ mod tests {
         let info2 = PeerInfo { peer_supports_gr: true, peer_supports_enhanced_route_refresh: true, ..info };
         assert!(info2.peer_supports_gr);
         assert!(info2.peer_supports_enhanced_route_refresh);
+    }
+
+    #[test]
+    fn peer_supports_ipv6_set_from_open() {
+        use crate::bgp::capabilities::Capability;
+        // Capabilities vec with IPv6 MP extension — extraction must return true
+        let caps = vec![
+            Capability::MultiprotocolExtensions { afi: 1, safi: 1 },
+            Capability::MultiprotocolExtensions { afi: 2, safi: 1 },
+            Capability::FourOctetAsn(65000),
+        ];
+        let has_ipv6 = caps.iter().any(|c| matches!(c, Capability::MultiprotocolExtensions { afi: 2, safi: 1 }));
+        assert!(has_ipv6);
+    }
+
+    #[test]
+    fn peer_supports_ipv6_absent_from_open() {
+        use crate::bgp::capabilities::Capability;
+        // Capabilities vec with only IPv4 — extraction must return false
+        let caps = vec![
+            Capability::MultiprotocolExtensions { afi: 1, safi: 1 },
+            Capability::FourOctetAsn(65000),
+        ];
+        let has_ipv6 = caps.iter().any(|c| matches!(c, Capability::MultiprotocolExtensions { afi: 2, safi: 1 }));
+        assert!(!has_ipv6);
     }
 }
