@@ -458,14 +458,7 @@ impl RibManager {
 
     /// Build PeerPolicyConfig for a given peer SocketAddr by looking up config.
     fn peer_policy_config(&self, peer: SocketAddr) -> PeerPolicyConfig {
-        let peer_ip = match peer.ip() {
-            std::net::IpAddr::V4(ip) => ip,
-            _ => return PeerPolicyConfig {
-                inbound_route_map: None,
-                outbound_route_map: None,
-                is_ebgp: true, // conservative default
-            },
-        };
+        let peer_ip = peer.ip();
         match self.config.peers.iter().find(|p| p.address == peer_ip) {
             Some(peer_cfg) => PeerPolicyConfig {
                 inbound_route_map: peer_cfg.inbound_route_map.clone(),
@@ -1181,40 +1174,39 @@ impl RibManager {
             }
 
             // --- Announcements: subject to MRAI ---
-            let routes = match self.adj_rib_out.get_routes(peer_addr) {
-                Some(r) if !r.is_empty() => r,
-                _ => continue,
-            };
+            if let Some(routes) = self.adj_rib_out.get_routes(peer_addr) {
+                if !routes.is_empty() {
+                    let last_flush = self.mrai_last_flush.get(&peer_addr).cloned()
+                        .unwrap_or_else(|| now - Duration::from_secs(3600)); // treat as long ago if missing
+                    let mrai = self.effective_mrai(&peer_addr);
 
-            let last_flush = self.mrai_last_flush.get(&peer_addr).cloned()
-                .unwrap_or_else(|| now - Duration::from_secs(3600)); // treat as long ago if missing
-            let mrai = self.effective_mrai(&peer_addr);
-
-            if now >= last_flush + mrai {
-                // MRAI elapsed — send immediately
-                let route_pairs: Vec<(Ipv4Network, &Route)> = routes.iter()
-                    .map(|r| (r.prefix, r))
-                    .collect();
-                let update_bufs = pack_updates(&route_pairs);
-                let sender = match self.peer_senders.get(&peer_addr) {
-                    Some(s) => s,
-                    None => continue,
-                };
-                for buf in update_bufs {
-                    let msg = crate::bgp::messages::BgpMessage::Update(buf);
-                    let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(msg));
+                    if now >= last_flush + mrai {
+                        // MRAI elapsed — send immediately
+                        let route_pairs: Vec<(Ipv4Network, &Route)> = routes.iter()
+                            .map(|r| (r.prefix, r))
+                            .collect();
+                        let update_bufs = pack_updates(&route_pairs);
+                        let sender = match self.peer_senders.get(&peer_addr) {
+                            Some(s) => s,
+                            None => continue,
+                        };
+                        for buf in update_bufs {
+                            let msg = crate::bgp::messages::BgpMessage::Update(buf);
+                            let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(msg));
+                        }
+                        self.mrai_last_flush.insert(peer_addr, now);
+                        self.mrai_pending.insert(peer_addr, false);
+                    } else {
+                        // MRAI not yet elapsed — defer announcements
+                        tracing::debug!(
+                            %peer_addr,
+                            elapsed_ms = (now - last_flush).as_millis(),
+                            mrai_ms = mrai.as_millis(),
+                            "MRAI: deferring announcements for peer"
+                        );
+                        self.mrai_pending.insert(peer_addr, true);
+                    }
                 }
-                self.mrai_last_flush.insert(peer_addr, now);
-                self.mrai_pending.insert(peer_addr, false);
-            } else {
-                // MRAI not yet elapsed — defer announcements
-                tracing::debug!(
-                    %peer_addr,
-                    elapsed_ms = (now - last_flush).as_millis(),
-                    mrai_ms = mrai.as_millis(),
-                    "MRAI: deferring announcements for peer"
-                );
-                self.mrai_pending.insert(peer_addr, true);
             }
 
             // --- IPv6 outbound: send V6 routes as MpReachNlri to IPv6-capable peers ---
