@@ -46,9 +46,13 @@ pub enum RibCommand {
         sender: mpsc::Sender<crate::session::PeerCommand>,
         peer_info: PeerInfo,
     },
-    /// RFC 4724 §2: End-of-RIB marker received from peer (empty UPDATE).
+    /// RFC 4724 §2: End-of-RIB marker received from peer.
+    /// afi=1/safi=1: IPv4 unicast EoR (empty UPDATE per RFC 4724 §2).
+    /// afi=2/safi=1: IPv6 unicast EoR (empty MpUnreachNlri per RFC 4760 + RFC 4724).
     EorReceived {
         peer: SocketAddr,
+        afi: u16,
+        safi: u8,
     },
     /// Apply a new RouterConfig without tearing down BGP sessions.
     /// Replays all Adj-RIB-In routes through the new policy to rebuild Loc-RIB.
@@ -357,8 +361,8 @@ impl RibManager {
                                 self.populate_adj_rib_out();
                                 self.send_outbound_updates_deferral_aware(&prev_prefixes);
                             }
-                            RibCommand::EorReceived { peer } => {
-                                self.handle_eor_received(peer);
+                            RibCommand::EorReceived { peer, afi, safi } => {
+                                self.handle_eor_received(peer, afi, safi);
                             }
                             RibCommand::SoftReconfig { new_config } => {
                                 self.handle_soft_reconfig(new_config);
@@ -633,6 +637,9 @@ impl RibManager {
             .collect();
         self.adj_rib_in.remove_peer(peer);
         self.adj_rib_out.remove_peer(peer);
+        // Mirror V6 cleanup: remove V6 routes and outbound state for this peer
+        self.adj_rib_in_v6.remove_peer(peer);
+        self.adj_rib_out_v6.remove_peer(peer);
         self.peer_senders.remove(&peer);
         self.peer_capabilities.remove(&peer);
         // Clean up MRAI state for downed peer
@@ -694,6 +701,7 @@ impl RibManager {
             GrState::Normal => {
                 // GR-capable peer dropped — retain stale routes, start stalepath timer
                 self.adj_rib_in.mark_peer_stale(peer);
+                self.adj_rib_in_v6.mark_peer_stale(peer);
                 let stalepath_secs = self.stalepath_secs_for_peer(peer);
                 let peer_afis = self.gr_afis_for_peer(peer);
                 let deadline = std::time::Instant::now() + Duration::from_secs(stalepath_secs);
@@ -739,22 +747,28 @@ impl RibManager {
         }
     }
 
-    /// RFC 4724 §2: End-of-RIB received from peer (empty UPDATE).
-    pub fn handle_eor_received(&mut self, peer: SocketAddr) {
+    /// RFC 4724 §2: End-of-RIB received from peer.
+    /// afi=1/safi=1: IPv4 unicast EoR. afi=2/safi=1: IPv6 unicast EoR.
+    /// Dispatches stale clearing to the correct address-family table.
+    pub fn handle_eor_received(&mut self, peer: SocketAddr, afi: u16, safi: u8) {
         let gr_state = self.gr_states.get(&peer).cloned();
         match gr_state {
             Some(GrState::StaleRetention { .. }) => {
-                // Clear stale marking on all routes from this peer
-                self.adj_rib_in.clear_peer_stale(peer);
+                // Clear stale marking on the correct address-family table
+                match afi {
+                    1 => self.adj_rib_in.clear_peer_stale(peer),
+                    2 => self.adj_rib_in_v6.clear_peer_stale(peer),
+                    _ => {}
+                }
                 // Cancel stalepath timer
                 self.stalepath_timers.remove(&peer);
                 // Transition to Converged
                 self.gr_states.insert(peer, GrState::Converged);
-                tracing::info!(%peer, "GR: EoR received, stale marking cleared");
+                tracing::info!(%peer, afi, safi, "GR: EoR received, stale marking cleared");
             }
             _ => {
                 // Not in stale retention — ignore silently (RFC 4724 pitfall)
-                tracing::debug!(%peer, "GR: EorReceived while not in StaleRetention — ignoring");
+                tracing::debug!(%peer, afi, safi, "GR: EorReceived while not in StaleRetention — ignoring");
             }
         }
 
@@ -4297,7 +4311,7 @@ mod gr_tests {
         assert_eq!(mgr.adj_rib_in.stale_count_for_peer(peer_a()), 2,
             "pre-condition: 2 stale routes after peer down");
 
-        mgr.handle_eor_received(peer_a());
+        mgr.handle_eor_received(peer_a(), 1, 1);
 
         assert_eq!(mgr.adj_rib_in.stale_count_for_peer(peer_a()), 0,
             "EoR must clear all stale marks");
@@ -4311,7 +4325,7 @@ mod gr_tests {
         mgr.handle_peer_down(peer_a());
         assert!(mgr.stalepath_timers.contains_key(&peer_a()));
 
-        mgr.handle_eor_received(peer_a());
+        mgr.handle_eor_received(peer_a(), 1, 1);
 
         assert!(!mgr.stalepath_timers.contains_key(&peer_a()),
             "stalepath timer must be removed after EoR");
@@ -4324,7 +4338,7 @@ mod gr_tests {
         mgr.gr_states.insert(peer_a(), GrState::Normal);
 
         // Must not panic; stalepath_timers stays empty
-        mgr.handle_eor_received(peer_a());
+        mgr.handle_eor_received(peer_a(), 1, 1);
 
         assert!(!mgr.stalepath_timers.contains_key(&peer_a()),
             "EorReceived in Normal state must be a no-op");
@@ -4588,12 +4602,12 @@ mod gr_tests {
 
         // First EoR: deferral still active
         mgr.gr_states.insert(peer_a(), GrState::StaleRetention { peer_afis: vec![(1, 1)] });
-        mgr.handle_eor_received(peer_a());
+        mgr.handle_eor_received(peer_a(), 1, 1);
         assert!(mgr.deferral_active, "deferral must still be active with one peer pending");
 
         // Second EoR: all pending peers done, deferral should end
         mgr.gr_states.insert(peer_b(), GrState::StaleRetention { peer_afis: vec![(1, 1)] });
-        mgr.handle_eor_received(peer_b());
+        mgr.handle_eor_received(peer_b(), 1, 1);
         assert!(!mgr.deferral_active, "deferral must end when all GR peers sent EoR");
     }
 
@@ -4637,6 +4651,110 @@ mod gr_tests {
         let msg_b = peer_cmd_rx_b.try_recv();
         assert!(msg_a.is_ok(), "EoR must be sent to peer_a");
         assert!(msg_b.is_ok(), "EoR must be sent to peer_b");
+    }
+
+    // ── Task 1: EoR afi/safi ─────────────────────────────────────────────────
+
+    fn make_v6_peer_info_gr(peer: SocketAddr) -> PeerInfo {
+        let ip = match peer.ip() {
+            std::net::IpAddr::V4(ip) => ip,
+            _ => Ipv4Addr::new(10, 0, 0, 1),
+        };
+        PeerInfo {
+            peer_addr: peer,
+            bgp_id: ip,
+            remote_as: 65001,
+            peer_is_4byte: true,
+            peer_supports_route_refresh: true,
+            peer_supports_gr: true,
+            peer_supports_enhanced_route_refresh: false,
+            peer_supports_ipv6_unicast: true,
+        }
+    }
+
+    fn prefix_v6_32() -> ipnetwork::Ipv6Network {
+        use std::net::Ipv6Addr;
+        ipnetwork::Ipv6Network::new(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32).unwrap()
+    }
+
+    #[test]
+    fn test_eor_received_ipv4_clears_ipv4_stale() {
+        // handle_eor_received(peer, 1, 1) clears IPv4 stale routes
+        let (mut mgr, _tx) = setup_mgr_with_gr_peer_and_routes();
+        mgr.handle_peer_down(peer_a());
+        assert_eq!(mgr.adj_rib_in.stale_count_for_peer(peer_a()), 2,
+            "pre-condition: 2 stale IPv4 routes after peer down");
+
+        mgr.handle_eor_received(peer_a(), 1, 1);
+
+        assert_eq!(mgr.adj_rib_in.stale_count_for_peer(peer_a()), 0,
+            "EoR afi=1 must clear IPv4 stale marks");
+        assert!(matches!(mgr.gr_states.get(&peer_a()), Some(GrState::Converged)));
+    }
+
+    #[test]
+    fn test_eor_received_ipv6_clears_v6_stale() {
+        // handle_eor_received(peer, 2, 1) clears IPv6 stale routes
+        let (tx, rx) = mpsc::channel(16);
+        let config = RouterConfig {
+            router_id: "10.0.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![PeerConfig {
+                address: "10.0.0.1".parse().unwrap(),
+                remote_as: 65000,
+                hold_time: 90,
+                inbound_route_map: None,
+                outbound_route_map: None,
+                local_address: None,
+                rr_client: false,
+                connect_retry_interval: 30,
+                mrai_interval: None,
+                password: None,
+                stalepath_time: None,
+                enable_ipv6: true,
+            }],
+            prefix_lists: vec![],
+            route_maps: vec![],
+            connected_prefixes: vec![],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+            restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
+        };
+        let mut mgr = RibManager::new(rx, config);
+        mgr.gr_states.insert(peer_a(), GrState::Normal);
+        mgr.peer_capabilities.insert(peer_a(), make_v6_peer_info_gr(peer_a()));
+
+        // Insert a V6 route directly into adj_rib_in_v6
+        let v6_prefix = prefix_v6_32();
+        let v6_route = crate::rib::types::RouteV6 {
+            prefix: v6_prefix,
+            attributes: vec![],
+            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            peer_info: make_v6_peer_info_gr(peer_a()),
+            received_at: Instant::now(),
+            is_stale: false,
+        };
+        mgr.adj_rib_in_v6.insert(peer_a(), v6_prefix, v6_route);
+
+        // Simulate peer down which should mark V6 routes stale
+        mgr.handle_peer_down(peer_a());
+
+        // Check stale count > 0
+        assert!(mgr.adj_rib_in_v6.stale_count_for_peer(peer_a()) > 0,
+            "pre-condition: V6 routes must be stale after peer down");
+
+        // Call EoR for AFI=2
+        mgr.handle_eor_received(peer_a(), 2, 1);
+
+        assert_eq!(mgr.adj_rib_in_v6.stale_count_for_peer(peer_a()), 0,
+            "EoR afi=2 must clear IPv6 stale marks");
+        assert!(matches!(mgr.gr_states.get(&peer_a()), Some(GrState::Converged)),
+            "GR state must be Converged after V6 EoR");
+        drop(tx);
     }
 }
 

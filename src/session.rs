@@ -393,17 +393,38 @@ pub async fn peer_session_task(
                             match parse_update(&payload, session_state.peer_is_ibgp) {
                                 Ok(parsed) => {
                                     // RFC 4724 §2: detect End-of-RIB marker.
-                                    // Empty UPDATE (no withdrawn, no attributes, no NLRI) = EoR.
-                                    let is_eor = parsed.withdrawn.is_empty()
+                                    // IPv4 EoR: completely empty UPDATE (no withdrawn, no attributes, no NLRI).
+                                    let is_ipv4_eor = parsed.withdrawn.is_empty()
                                         && parsed.attributes.is_empty()
                                         && parsed.nlri.is_empty();
+
+                                    // IPv6 EoR: UPDATE with only MP_UNREACH_NLRI { afi=2, safi=1, withdrawn=[] }
+                                    // and no other NLRI (RFC 4724 §2 + RFC 4760).
+                                    let ipv6_eor_attr = parsed.withdrawn.is_empty()
+                                        && parsed.nlri.is_empty()
+                                        && parsed.attributes.len() == 1
+                                        && parsed.attributes.iter().any(|a| matches!(
+                                            a,
+                                            crate::bgp::attributes::PathAttribute::MpUnreachNlri { afi, safi, withdrawn }
+                                            if *afi == 2 && *safi == 1 && withdrawn.is_empty()
+                                        ));
+
+                                    let is_eor = is_ipv4_eor || ipv6_eor_attr;
 
                                     // Send to RIB manager if channel available
                                     if let Some(ref rib_tx) = rib_tx {
                                         if let Some(ref peer_info) = session_state.peer_info {
-                                            if is_eor {
+                                            if is_ipv4_eor {
                                                 let _ = rib_tx.try_send(RibCommand::EorReceived {
                                                     peer: peer_info.peer_addr,
+                                                    afi: 1,
+                                                    safi: 1,
+                                                });
+                                            } else if ipv6_eor_attr {
+                                                let _ = rib_tx.try_send(RibCommand::EorReceived {
+                                                    peer: peer_info.peer_addr,
+                                                    afi: 2,
+                                                    safi: 1,
                                                 });
                                             } else {
                                                 let _ = rib_tx.try_send(RibCommand::UpdateReceived {
