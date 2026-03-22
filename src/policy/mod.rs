@@ -2,13 +2,14 @@ pub mod prefix_list;
 pub mod route_map;
 
 use std::collections::HashMap;
-use crate::config::types::{RouterConfig, PrefixListEntry, RouteMapEntry};
+use crate::config::types::{RouterConfig, PrefixListEntry, PrefixListEntryV6, RouteMapEntry};
 use crate::rib::types::Route;
 use crate::policy::route_map::evaluate_route_map;
 
 /// Indexed policy structures for O(1) lookup during route processing.
 pub struct PolicyDb {
     pub prefix_lists: HashMap<String, Vec<PrefixListEntry>>,
+    pub prefix_lists_v6: HashMap<String, Vec<PrefixListEntryV6>>,
     pub route_maps: HashMap<String, Vec<RouteMapEntry>>,
 }
 
@@ -17,14 +18,21 @@ impl PolicyDb {
         let prefix_lists = config.prefix_lists.iter()
             .map(|pl| (pl.name.clone(), pl.entries.clone()))
             .collect();
+        let prefix_lists_v6 = config.prefix_lists_v6.iter()
+            .map(|pl| (pl.name.clone(), pl.entries.clone()))
+            .collect();
         let route_maps = config.route_maps.iter()
             .map(|rm| (rm.name.clone(), rm.entries.clone()))
             .collect();
-        Self { prefix_lists, route_maps }
+        Self { prefix_lists, prefix_lists_v6, route_maps }
     }
 
     pub fn empty() -> Self {
-        Self { prefix_lists: HashMap::new(), route_maps: HashMap::new() }
+        Self {
+            prefix_lists: HashMap::new(),
+            prefix_lists_v6: HashMap::new(),
+            route_maps: HashMap::new(),
+        }
     }
 }
 
@@ -267,5 +275,31 @@ mod tests {
         };
         let db = PolicyDb::from_config(&config);
         assert!(db.route_maps.contains_key("MY-MAP"));
+    }
+
+    // Test: PolicyDb::from_config indexes prefix_lists_v6 by name
+    #[test]
+    fn policy_db_from_config_indexes_prefix_lists_v6() {
+        let config = RouterConfig {
+            router_id: "10.0.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![],
+            prefix_lists: vec![],
+            prefix_lists_v6: vec![crate::config::types::PrefixListV6 {
+                name: "V6-LIST".to_string(),
+                entries: vec![],
+            }],
+            route_maps: vec![],
+            connected_prefixes: vec![],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+            restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
+        };
+        let db = PolicyDb::from_config(&config);
+        assert!(db.prefix_lists_v6.contains_key("V6-LIST"));
     }
 }

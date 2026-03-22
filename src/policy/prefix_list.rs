@@ -1,5 +1,6 @@
 use ipnetwork::Ipv4Network;
-use crate::config::types::{PrefixListEntry, PolicyAction};
+use ipnetwork::Ipv6Network;
+use crate::config::types::{PrefixListEntry, PrefixListEntryV6, PolicyAction};
 
 /// Returns true if `candidate` matches the ge/le constraints and base network of `entry`.
 pub fn entry_matches(entry: &PrefixListEntry, candidate: &Ipv4Network) -> bool {
@@ -14,6 +15,37 @@ pub fn entry_matches(entry: &PrefixListEntry, candidate: &Ipv4Network) -> bool {
         (None, Some(le))     => plen <= le,
         (Some(ge), Some(le)) => plen >= ge && plen <= le,
     }
+}
+
+/// Returns true if `candidate` IPv6 network matches the ge/le constraints and base network of `entry`.
+pub fn entry_matches_v6(entry: &PrefixListEntryV6, candidate: &Ipv6Network) -> bool {
+    if !entry.prefix.contains(candidate.network()) {
+        return false;
+    }
+    let plen = candidate.prefix();
+    match (entry.ge, entry.le) {
+        (None, None)         => plen == entry.prefix.prefix(),
+        (Some(ge), None)     => plen >= ge,
+        (None, Some(le))     => plen <= le,
+        (Some(ge), Some(le)) => plen >= ge && plen <= le,
+    }
+}
+
+/// Evaluate an ordered list of IPv6 entries against a candidate IPv6 prefix.
+/// Entries are sorted by seq ascending before evaluation.
+/// Returns Some(PolicyAction) for the first matching entry, or None for implicit deny.
+pub fn evaluate_prefix_list_v6(
+    entries: &[PrefixListEntryV6],
+    prefix: &Ipv6Network,
+) -> Option<PolicyAction> {
+    let mut sorted: Vec<&PrefixListEntryV6> = entries.iter().collect();
+    sorted.sort_by_key(|e| e.seq);
+    for entry in sorted {
+        if entry_matches_v6(entry, prefix) {
+            return Some(entry.action.clone());
+        }
+    }
+    None
 }
 
 /// Evaluate an ordered list of entries against a candidate prefix.
@@ -43,6 +75,80 @@ mod tests {
             ge,
             le,
         }
+    }
+
+    fn make_entry_v6(seq: u32, action: PolicyAction, prefix_str: &str, ge: Option<u8>, le: Option<u8>) -> PrefixListEntryV6 {
+        PrefixListEntryV6 {
+            seq,
+            action,
+            prefix: prefix_str.parse().unwrap(),
+            ge,
+            le,
+        }
+    }
+
+    // ── IPv6 entry_matches_v6 tests ──────────────────────────────────────────
+
+    #[test]
+    fn v6_exact_match_same_prefix_length() {
+        let entry = make_entry_v6(10, PolicyAction::Permit, "2001:db8::/32", None, None);
+        let candidate: Ipv6Network = "2001:db8::/32".parse().unwrap();
+        assert!(entry_matches_v6(&entry, &candidate));
+    }
+
+    #[test]
+    fn v6_ge_le_candidate_within_range_matches() {
+        // 2001:db8::/32 ge 32 le 48 — candidate /48 is within
+        let entry = make_entry_v6(10, PolicyAction::Permit, "2001:db8::/32", Some(32), Some(48));
+        let candidate: Ipv6Network = "2001:db8:1::/48".parse().unwrap();
+        assert!(entry_matches_v6(&entry, &candidate));
+    }
+
+    #[test]
+    fn v6_candidate_outside_network_does_not_match() {
+        // 2001:db8::/32 — candidate is in 2001:db9::/32 (different prefix)
+        let entry = make_entry_v6(10, PolicyAction::Permit, "2001:db8::/32", Some(32), Some(48));
+        let candidate: Ipv6Network = "2001:db9::/32".parse().unwrap();
+        assert!(!entry_matches_v6(&entry, &candidate));
+    }
+
+    #[test]
+    fn v6_candidate_prefix_length_outside_ge_le_does_not_match() {
+        // ge 32 le 48 — candidate /64 is too long
+        let entry = make_entry_v6(10, PolicyAction::Permit, "2001:db8::/32", Some(32), Some(48));
+        let candidate: Ipv6Network = "2001:db8:1:1::/64".parse().unwrap();
+        assert!(!entry_matches_v6(&entry, &candidate));
+    }
+
+    #[test]
+    fn v6_match_any_le128_matches_any_ipv6_prefix() {
+        // ::/0 le 128 matches anything
+        let entry = make_entry_v6(10, PolicyAction::Permit, "::/0", None, Some(128));
+        let candidate: Ipv6Network = "2001:db8:1::/48".parse().unwrap();
+        assert!(entry_matches_v6(&entry, &candidate));
+    }
+
+    // ── evaluate_prefix_list_v6 tests ────────────────────────────────────────
+
+    #[test]
+    fn v6_evaluate_returns_first_matching_entry_by_seq() {
+        let entries = vec![
+            make_entry_v6(20, PolicyAction::Deny, "2001:db8::/32", Some(32), Some(48)),
+            make_entry_v6(10, PolicyAction::Permit, "2001:db8::/32", Some(32), Some(48)),
+        ];
+        let candidate: Ipv6Network = "2001:db8:1::/48".parse().unwrap();
+        // seq=10 permit fires first
+        assert_eq!(evaluate_prefix_list_v6(&entries, &candidate), Some(PolicyAction::Permit));
+    }
+
+    #[test]
+    fn v6_evaluate_no_match_returns_none() {
+        let entries = vec![
+            make_entry_v6(10, PolicyAction::Permit, "2001:db8::/32", Some(32), Some(48)),
+        ];
+        // candidate is not in 2001:db8::/32
+        let candidate: Ipv6Network = "2001:db9::/32".parse().unwrap();
+        assert_eq!(evaluate_prefix_list_v6(&entries, &candidate), None);
     }
 
     // Test: entry with no ge/le, candidate has same prefix-length → matches (permit)
