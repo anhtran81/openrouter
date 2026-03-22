@@ -465,6 +465,36 @@ impl RibManager {
         }
     }
 
+    /// Populate Adj-RIB-Out-V6 from Loc-RIB-V6 for all IPv6-capable peers.
+    /// Called after every Loc-RIB-V6 change (handle_update with MpReachNlri/MpUnreachNlri).
+    pub fn populate_adj_rib_out_v6(&mut self) {
+        let peer_addrs: Vec<SocketAddr> = self.peer_senders.keys().cloned().collect();
+        for peer_addr in peer_addrs {
+            let supports_ipv6 = self.peer_capabilities
+                .get(&peer_addr)
+                .map(|pi| pi.peer_supports_ipv6_unicast)
+                .unwrap_or(false);
+
+            if !supports_ipv6 {
+                // Ensure no V6 routes for non-IPv6 peers
+                self.adj_rib_out_v6.remove_peer(peer_addr);
+                continue;
+            }
+
+            // For Phase 19: pass through all LocRibV6 routes without policy (Phase 20 adds policy).
+            // Skip split-horizon: don't advertise routes back to the originating peer.
+            let mut peer_routes: Vec<crate::rib::types::RouteV6> = Vec::new();
+            for (_prefix, best_route) in self.loc_rib_v6.all_routes() {
+                // Don't advertise route back to the peer that originated it
+                if best_route.peer_info.peer_addr == peer_addr {
+                    continue;
+                }
+                peer_routes.push(best_route.clone());
+            }
+            self.adj_rib_out_v6.set_routes(peer_addr, peer_routes);
+        }
+    }
+
     /// Resolve the local interface address for a peer.
     /// Uses peer's local_address if configured; falls back to router_id with a warning.
     fn local_address_for_peer(&self, peer: SocketAddr) -> std::net::Ipv4Addr {
@@ -563,10 +593,61 @@ impl RibManager {
                 self.loc_rib.insert_best(*prefix, best.clone());
             }
         }
+        // 3. Process IPv6 NLRI from MP_REACH_NLRI attributes (AFI=2, SAFI=1)
+        for attr in &update.attributes {
+            if let PathAttribute::MpReachNlri { afi, safi, nlri, next_hop_global, next_hop_link_local } = attr {
+                if *afi == 2 && *safi == 1 {
+                    for v6_prefix in nlri {
+                        let v6_route = crate::rib::types::RouteV6 {
+                            prefix: *v6_prefix,
+                            attributes: update.attributes.clone(),
+                            source: route_source.clone(),
+                            peer_info: peer_info.clone(),
+                            received_at: Instant::now(),
+                            is_stale: false,
+                        };
+                        // Phase 20: apply_inbound_v6 policy here
+                        self.adj_rib_in_v6.insert(peer, *v6_prefix, v6_route);
+                        // Re-run V6 decision for this prefix
+                        let candidates: Vec<crate::rib::types::RouteV6> = self.adj_rib_in_v6
+                            .routes_for_prefix(v6_prefix)
+                            .into_iter()
+                            .map(|(_, r)| r.clone())
+                            .collect();
+                        if let Some(best) = select_best_v6(&candidates, self.config.always_compare_med) {
+                            self.loc_rib_v6.insert_best(*v6_prefix, best.clone());
+                        }
+                    }
+                    let _ = (next_hop_global, next_hop_link_local); // suppress unused warnings
+                }
+            }
+        }
+
+        // 4. Process IPv6 withdrawals from MP_UNREACH_NLRI attributes (AFI=2, SAFI=1)
+        for attr in &update.attributes {
+            if let PathAttribute::MpUnreachNlri { afi, safi, withdrawn } = attr {
+                if *afi == 2 && *safi == 1 {
+                    for v6_prefix in withdrawn {
+                        self.adj_rib_in_v6.withdraw(peer, v6_prefix);
+                        let candidates: Vec<crate::rib::types::RouteV6> = self.adj_rib_in_v6
+                            .routes_for_prefix(v6_prefix)
+                            .into_iter()
+                            .map(|(_, r)| r.clone())
+                            .collect();
+                        match select_best_v6(&candidates, self.config.always_compare_med) {
+                            Some(best) => self.loc_rib_v6.insert_best(*v6_prefix, best.clone()),
+                            None => self.loc_rib_v6.remove(v6_prefix),
+                        }
+                    }
+                }
+            }
+        }
+
         // Snapshot current Adj-RIB-Out prefix sets before rebuilding (for withdrawal detection)
         let prev_prefixes = self.snapshot_adj_rib_out_prefixes();
-        // Rebuild Adj-RIB-Out from updated Loc-RIB
+        // Rebuild Adj-RIB-Out from updated Loc-RIB (IPv4 + IPv6)
         self.populate_adj_rib_out();
+        self.populate_adj_rib_out_v6();
         // Dispatch outbound UPDATEs to all peer session tasks (withdrawals bypass MRAI)
         self.send_outbound_updates(&prev_prefixes);
         // Sync FIB with updated Loc-RIB
@@ -992,9 +1073,8 @@ impl RibManager {
                 None => continue,
             };
 
-            // CAP-02: IPv6 route dispatch guard. Phase 19 will add IPv6 RIB tables
-            // and use this flag to skip IPv6 routes for peers that lack AFI=2/SAFI=1.
-            let _supports_ipv6 = self.peer_capabilities
+            // CAP-02: IPv6 route dispatch gate — only send V6 routes to IPv6-capable peers.
+            let supports_ipv6 = self.peer_capabilities
                 .get(&peer_addr)
                 .map(|pi| pi.peer_supports_ipv6_unicast)
                 .unwrap_or(false);
@@ -1059,6 +1139,55 @@ impl RibManager {
                     "MRAI: deferring announcements for peer"
                 );
                 self.mrai_pending.insert(peer_addr, true);
+            }
+
+            // --- IPv6 outbound: send V6 routes as MpReachNlri to IPv6-capable peers ---
+            // V6 routes bypass IPv4 MRAI — they are sent immediately when available.
+            if supports_ipv6 {
+                if let Some(v6_routes) = self.adj_rib_out_v6.get_routes(peer_addr) {
+                    if !v6_routes.is_empty() {
+                        let sender = match self.peer_senders.get(&peer_addr) {
+                            Some(s) => s,
+                            None => continue,
+                        };
+                        // Build one UPDATE per route with its MpReachNlri (Phase 19: no batching)
+                        for route in v6_routes.clone() {
+                            // Extract next-hop from stored MpReachNlri attribute
+                            let (next_hop_global, next_hop_link_local) = route.attributes.iter()
+                                .find_map(|a| {
+                                    if let PathAttribute::MpReachNlri { afi: 2, safi: 1, next_hop_global, next_hop_link_local, .. } = a {
+                                        Some((*next_hop_global, *next_hop_link_local))
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .unwrap_or((std::net::Ipv6Addr::UNSPECIFIED, None));
+
+                            // Build outbound attributes: filter out MP attributes, then add fresh MpReachNlri
+                            let mut out_attrs: Vec<PathAttribute> = route.attributes.iter()
+                                .filter(|a| !matches!(a, PathAttribute::MpReachNlri { .. } | PathAttribute::MpUnreachNlri { .. }))
+                                .cloned()
+                                .collect();
+                            out_attrs.push(PathAttribute::MpReachNlri {
+                                afi: 2,
+                                safi: 1,
+                                next_hop_global,
+                                next_hop_link_local,
+                                nlri: vec![route.prefix],
+                            });
+
+                            let v6_update = crate::bgp::update::encode_update(
+                                &crate::bgp::update::ParsedUpdate {
+                                    withdrawn: vec![],
+                                    attributes: out_attrs,
+                                    nlri: vec![],
+                                }
+                            );
+                            let msg = crate::bgp::messages::BgpMessage::Update(v6_update);
+                            let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(msg));
+                        }
+                    }
+                }
             }
         }
     }
@@ -4755,6 +4884,272 @@ mod gr_tests {
         assert!(matches!(mgr.gr_states.get(&peer_a()), Some(GrState::Converged)),
             "GR state must be Converged after V6 EoR");
         drop(tx);
+    }
+}
+
+// ── IPv6 inbound/outbound pipeline tests ─────────────────────────────────────
+
+#[cfg(test)]
+mod ipv6_pipeline_tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+    use std::str::FromStr;
+    use tokio::sync::mpsc;
+    use ipnetwork::{Ipv4Network, Ipv6Network};
+    use crate::bgp::attributes::{PathAttribute, Origin};
+    use crate::bgp::update::ParsedUpdate;
+    use crate::rib::types::{PeerInfo, Route, RouteSource};
+    use crate::config::types::{RouterConfig, PeerConfig};
+    use std::time::Instant;
+
+    fn peer_a() -> SocketAddr { SocketAddr::from_str("10.0.0.1:179").unwrap() }
+    fn peer_b() -> SocketAddr { SocketAddr::from_str("10.0.0.2:179").unwrap() }
+
+    fn prefix_v6() -> Ipv6Network {
+        Ipv6Network::new(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32).unwrap()
+    }
+
+    fn prefix_v6_b() -> Ipv6Network {
+        Ipv6Network::new(Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 0), 48).unwrap()
+    }
+
+    fn nh_v6() -> Ipv6Addr {
+        Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)
+    }
+
+    fn make_peer_info(peer: SocketAddr, ipv6: bool) -> PeerInfo {
+        let ip = match peer.ip() {
+            std::net::IpAddr::V4(ip) => ip,
+            _ => Ipv4Addr::new(10, 0, 0, 1),
+        };
+        PeerInfo {
+            peer_addr: peer,
+            bgp_id: ip,
+            remote_as: 65001,
+            peer_is_4byte: true,
+            peer_supports_route_refresh: false,
+            peer_supports_gr: false,
+            peer_supports_enhanced_route_refresh: false,
+            peer_supports_ipv6_unicast: ipv6,
+        }
+    }
+
+    fn base_config_ipv6() -> RouterConfig {
+        RouterConfig {
+            router_id: "10.0.0.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![],
+            prefix_lists: vec![],
+            route_maps: vec![],
+            connected_prefixes: vec![],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+            restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
+        }
+    }
+
+    fn make_mgr() -> (RibManager, mpsc::Sender<RibCommand>) {
+        let (tx, rx) = mpsc::channel(16);
+        let mgr = RibManager::new(rx, base_config_ipv6());
+        (mgr, tx)
+    }
+
+    fn mp_reach_update(prefix: Ipv6Network, nh: Ipv6Addr) -> ParsedUpdate {
+        ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::MpReachNlri {
+                    afi: 2,
+                    safi: 1,
+                    next_hop_global: nh,
+                    next_hop_link_local: None,
+                    nlri: vec![prefix],
+                },
+            ],
+            nlri: vec![],
+        }
+    }
+
+    fn mp_unreach_update(prefix: Ipv6Network) -> ParsedUpdate {
+        ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::MpUnreachNlri {
+                    afi: 2,
+                    safi: 1,
+                    withdrawn: vec![prefix],
+                },
+            ],
+            nlri: vec![],
+        }
+    }
+
+    #[test]
+    fn test_handle_update_ipv6_nlri_inserts_into_v6_rib() {
+        let (mut mgr, _tx) = make_mgr();
+        let prefix = prefix_v6();
+
+        mgr.handle_update(
+            peer_a(),
+            mp_reach_update(prefix, nh_v6()),
+            make_peer_info(peer_a(), true),
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
+
+        // V6 route must be in adj_rib_in_v6
+        let v6_routes = mgr.adj_rib_in_v6.routes_for_prefix(&prefix);
+        assert_eq!(v6_routes.len(), 1, "V6 route must be in adj_rib_in_v6");
+
+        // Best path must be selected into loc_rib_v6
+        assert!(mgr.loc_rib_v6.best_for_prefix(&prefix).is_some(),
+            "best V6 route must be in loc_rib_v6");
+    }
+
+    #[test]
+    fn test_handle_update_ipv6_withdraw_removes_from_v6_rib() {
+        let (mut mgr, _tx) = make_mgr();
+        let prefix = prefix_v6();
+
+        // Insert a route first
+        mgr.handle_update(
+            peer_a(),
+            mp_reach_update(prefix, nh_v6()),
+            make_peer_info(peer_a(), true),
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
+        assert!(mgr.adj_rib_in_v6.routes_for_prefix(&prefix).len() == 1);
+
+        // Now withdraw it
+        mgr.handle_update(
+            peer_a(),
+            mp_unreach_update(prefix),
+            make_peer_info(peer_a(), true),
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
+
+        assert!(mgr.adj_rib_in_v6.routes_for_prefix(&prefix).is_empty(),
+            "V6 route must be removed from adj_rib_in_v6 after withdraw");
+        assert!(mgr.loc_rib_v6.best_for_prefix(&prefix).is_none(),
+            "V6 route must be removed from loc_rib_v6 after withdraw");
+    }
+
+    #[test]
+    fn test_ipv6_outbound_gating_only_ipv6_peers() {
+        let (mut mgr, _tx) = make_mgr();
+        let prefix = prefix_v6();
+
+        // Register two peers — peer_a is IPv6-capable, peer_b is IPv4-only
+        let (peer_a_tx, _) = mpsc::channel(1);
+        let (peer_b_tx, _) = mpsc::channel(1);
+        mgr.peer_senders.insert(peer_a(), peer_a_tx);
+        mgr.peer_senders.insert(peer_b(), peer_b_tx);
+        mgr.peer_capabilities.insert(peer_a(), make_peer_info(peer_a(), true));
+        mgr.peer_capabilities.insert(peer_b(), make_peer_info(peer_b(), false));
+        mgr.mrai_last_flush.insert(peer_a(),
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        mgr.mrai_last_flush.insert(peer_b(),
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        mgr.mrai_pending.insert(peer_a(), false);
+        mgr.mrai_pending.insert(peer_b(), false);
+
+        // Insert a V6 route from a different peer (not peer_a or peer_b; use fictitious source)
+        // Use direct loc_rib_v6 insert to bypass peer filtering logic
+        let v6_route = crate::rib::types::RouteV6 {
+            prefix,
+            attributes: vec![PathAttribute::MpReachNlri {
+                afi: 2, safi: 1,
+                next_hop_global: nh_v6(),
+                next_hop_link_local: None,
+                nlri: vec![prefix],
+            }],
+            source: RouteSource::Ebgp { remote_as: 65099 },
+            peer_info: PeerInfo {
+                peer_addr: "192.168.1.1:179".parse().unwrap(),
+                bgp_id: Ipv4Addr::new(192, 168, 1, 1),
+                remote_as: 65099,
+                peer_is_4byte: true,
+                peer_supports_route_refresh: false,
+                peer_supports_gr: false,
+                peer_supports_enhanced_route_refresh: false,
+                peer_supports_ipv6_unicast: true,
+            },
+            received_at: Instant::now(),
+            is_stale: false,
+        };
+        mgr.loc_rib_v6.insert_best(prefix, v6_route);
+
+        // Call populate_adj_rib_out_v6
+        mgr.populate_adj_rib_out_v6();
+
+        // peer_a (IPv6-capable) must have V6 routes
+        let routes_a = mgr.adj_rib_out_v6.get_routes(peer_a());
+        assert!(routes_a.is_some() && !routes_a.unwrap().is_empty(),
+            "IPv6-capable peer must have V6 routes in adj_rib_out_v6");
+
+        // peer_b (IPv4-only) must NOT have V6 routes
+        let routes_b = mgr.adj_rib_out_v6.get_routes(peer_b());
+        assert!(routes_b.is_none() || routes_b.unwrap().is_empty(),
+            "IPv4-only peer must NOT have V6 routes in adj_rib_out_v6");
+    }
+
+    #[test]
+    fn test_ipv6_best_path_selection_in_handle_update() {
+        // Two competing V6 routes from different peers — higher LOCAL_PREF wins
+        let (mut mgr, _tx) = make_mgr();
+        let prefix = prefix_v6();
+
+        // Route from peer_a: LOCAL_PREF=200 (iBGP)
+        let mut update_a = mp_reach_update(prefix, nh_v6());
+        update_a.attributes.push(PathAttribute::LocalPref(200));
+        mgr.handle_update(
+            peer_a(),
+            update_a,
+            make_peer_info(peer_a(), true),
+            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+        );
+
+        // Route from peer_b: LOCAL_PREF=100 (iBGP, lower)
+        let mut update_b = mp_reach_update(prefix, nh_v6());
+        update_b.attributes.push(PathAttribute::LocalPref(100));
+        mgr.handle_update(
+            peer_b(),
+            update_b,
+            make_peer_info(peer_b(), true),
+            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+        );
+
+        // Best route must have LOCAL_PREF=200 (from peer_a)
+        let best = mgr.loc_rib_v6.best_for_prefix(&prefix)
+            .expect("loc_rib_v6 must have a best route");
+        assert_eq!(best.local_pref(), 200,
+            "Best V6 route must have LOCAL_PREF=200");
+    }
+
+    #[test]
+    fn test_ipv6_routes_do_not_contaminate_ipv4_rib() {
+        let (mut mgr, _tx) = make_mgr();
+        let v6_prefix = prefix_v6();
+        let v4_prefix = Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap();
+
+        // Insert V6 route
+        mgr.handle_update(
+            peer_a(),
+            mp_reach_update(v6_prefix, nh_v6()),
+            make_peer_info(peer_a(), true),
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
+
+        // IPv4 RIB tables must be untouched
+        assert!(mgr.adj_rib_in.routes_for_prefix(&v4_prefix).is_empty(),
+            "V6 route must not contaminate IPv4 adj_rib_in");
+        assert!(mgr.loc_rib.best_for_prefix(&v4_prefix).is_none(),
+            "V6 route must not contaminate IPv4 loc_rib");
+        // adj_rib_out depends on connected peers; just check adj_rib_in and loc_rib are empty
     }
 }
 
