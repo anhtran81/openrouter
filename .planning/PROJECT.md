@@ -60,12 +60,17 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 
 ### Active
 
-<!-- v2.1+ scope -->
+<!-- v2.1 scope -->
 
-- [ ] TCP-AO authentication for BGP sessions (RFC 5925)
 - [ ] MP_REACH_NLRI / MP_UNREACH_NLRI (RFC 4760) for IPv6/multiprotocol BGP
+- [ ] Multiprotocol capability negotiation (AFI=2/IPv6, SAFI=1/Unicast)
 - [ ] Per-AFI/SAFI RIB tables
 - [ ] IPv6 FIB sync via netlink
+- [ ] IPv6 peer transport and Containerlab lab validation
+
+<!-- v2.2+ scope -->
+
+- [ ] TCP-AO authentication for BGP sessions (RFC 5925)
 
 ### Out of Scope
 
@@ -116,6 +121,17 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 | GrState in RibManager not PeerManager | Stalepath timer fires route flushes which only RibManager can perform | ✓ Good — clean state machine |
 | TCP-AO deferred to v2.1 | FRR interop status unverified; kernel 6.7+ only | — Pending |
 
+## Current Milestone: v2.1 IPv6 Unicast MP-BGP
+
+**Goal:** Extend OpenRouter from IPv4-only to multiprotocol BGP with IPv6 unicast support (RFC 4760).
+
+**Target features:**
+- MP_REACH_NLRI / MP_UNREACH_NLRI attribute encoding/decoding (RFC 4760)
+- Multiprotocol capability negotiation (AFI=2/IPv6, SAFI=1/Unicast)
+- Per-AFI/SAFI RIB tables (separate Adj-RIB-In, Loc-RIB, Adj-RIB-Out per family)
+- IPv6 FIB sync via netlink
+- IPv6 peer transport and Containerlab lab validation
+
 ## Current State
 
 v2.0 Graceful Restart & Session Hardening shipped. The router is a fully RFC-compliant BGP speaker with:
@@ -133,5 +149,22 @@ v2.0 Graceful Restart & Session Hardening shipped. The router is a fully RFC-com
 
 **Stats:** 13,530 LOC Rust, 364 tests passing, 3 milestones shipped (v1.0, v1.1, v2.0)
 
+## Evolution
+
+This document evolves at phase transitions and milestone boundaries.
+
+**After each phase transition** (via `/gsd:transition`):
+1. Requirements invalidated? → Move to Out of Scope with reason
+2. Requirements validated? → Move to Validated with phase reference
+3. New requirements emerged? → Add to Active
+4. Decisions to log? → Add to Key Decisions
+5. "What This Is" still accurate? → Update if drifted
+
+**After each milestone** (via `/gsd:complete-milestone`):
+1. Full review of all sections
+2. Core Value check — still the right priority?
+3. Audit Out of Scope — reasons still valid?
+4. Update Context with current state
+
 ---
-*Last updated: 2026-03-22 after v2.0 milestone complete*
+*Last updated: 2026-03-22 after v2.1 milestone started*
