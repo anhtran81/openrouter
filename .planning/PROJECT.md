@@ -148,8 +148,9 @@ v2.0 Graceful Restart & Session Hardening shipped. The router is a fully RFC-com
 - GR and Auth observability via gRPC GetOperationalState
 
 Phase 17 complete — IPv6 wire codec: MP_REACH_NLRI/MP_UNREACH_NLRI parse+encode with RFC 4760/2545 compliance, CODEC-05 conflict check. 14 new tests.
+Phase 18 complete — Capability negotiation: IPv6 MP capability in OPEN, peer_supports_ipv6_unicast extraction, GR IPv6 AFI tuple. 9 new tests.
 
-**Stats:** ~13,800 LOC Rust, 377 tests passing, 3 milestones shipped (v1.0, v1.1, v2.0), v2.1 in progress
+**Stats:** ~14,000 LOC Rust, 386 tests passing, 3 milestones shipped (v1.0, v1.1, v2.0), v2.1 in progress
 
 ## Evolution
 
