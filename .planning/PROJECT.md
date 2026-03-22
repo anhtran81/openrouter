@@ -151,8 +151,9 @@ Phase 17 complete — IPv6 wire codec: MP_REACH_NLRI/MP_UNREACH_NLRI parse+encod
 Phase 18 complete — Capability negotiation: IPv6 MP capability in OPEN, peer_supports_ipv6_unicast extraction, GR IPv6 AFI tuple. 9 new tests.
 Phase 19 complete — IPv6 RIB tables: RouteV6, AdjRibInV6/LocRibV6/AdjRibOutV6, select_best_v6, IPv6 EoR detection, outbound capability gating, GR stale mirroring. 47 new tests.
 Phase 20 complete — Policy engine IPv6: prefix list V6 matching, AF-guarded route map evaluation, IPv6 next-hop set action, RFC 8212 enforcement. 26 new tests.
+Phase 21 complete — FIB IPv6 sync: FibSinkV6/NetlinkFibV6/FibSyncTaskV6 with link-local OIF, PeerConfig interface_index, RibManager V6 FIB wiring. 15 new tests.
 
-**Stats:** ~15,500 LOC Rust, 459 tests passing, 3 milestones shipped (v1.0, v1.1, v2.0), v2.1 in progress
+**Stats:** ~16,000 LOC Rust, 474 tests passing, 3 milestones shipped (v1.0, v1.1, v2.0), v2.1 in progress
 
 ## Evolution
 
