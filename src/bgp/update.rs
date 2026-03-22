@@ -719,10 +719,51 @@ fn encode_attribute(attr: &PathAttribute) -> Vec<u8> {
         PathAttribute::Unknown { flags, type_code, value } => {
             encode_attr_tlv(*flags, *type_code, value)
         }
-        // MP_REACH_NLRI and MP_UNREACH_NLRI are inbound-only in this implementation;
-        // outbound encoding is handled by the session advertisement path (future phase).
-        PathAttribute::MpReachNlri { .. } | PathAttribute::MpUnreachNlri { .. } => {
-            vec![]
+        PathAttribute::MpReachNlri { afi, safi, next_hop_global, next_hop_link_local, nlri } => {
+            let nh_bytes: Vec<u8> = match next_hop_link_local {
+                Some(ll) => {
+                    let mut v = Vec::with_capacity(32);
+                    v.extend_from_slice(&next_hop_global.octets());
+                    v.extend_from_slice(&ll.octets());
+                    v
+                }
+                None => next_hop_global.octets().to_vec(),
+            };
+            let nh_len = nh_bytes.len() as u8; // 16 or 32
+
+            let nlri_bytes: Vec<u8> = nlri.iter().flat_map(|net| {
+                let plen = net.prefix();
+                let octets = ((plen as usize) + 7) / 8;
+                let mut prefix_bytes = vec![plen];
+                prefix_bytes.extend_from_slice(&net.ip().octets()[..octets]);
+                prefix_bytes
+            }).collect();
+
+            let mut value = Vec::new();
+            value.extend_from_slice(&afi.to_be_bytes());
+            value.push(*safi);
+            value.push(nh_len);
+            value.extend_from_slice(&nh_bytes);
+            value.push(0u8); // SNPA count = 0
+            value.extend_from_slice(&nlri_bytes);
+
+            encode_attr_tlv(AttrFlags::OPTIONAL.bits(), attr_type::MP_REACH_NLRI, &value)
+        }
+        PathAttribute::MpUnreachNlri { afi, safi, withdrawn } => {
+            let withdrawn_bytes: Vec<u8> = withdrawn.iter().flat_map(|net| {
+                let plen = net.prefix();
+                let octets = ((plen as usize) + 7) / 8;
+                let mut prefix_bytes = vec![plen];
+                prefix_bytes.extend_from_slice(&net.ip().octets()[..octets]);
+                prefix_bytes
+            }).collect();
+
+            let mut value = Vec::new();
+            value.extend_from_slice(&afi.to_be_bytes());
+            value.push(*safi);
+            value.extend_from_slice(&withdrawn_bytes);
+
+            encode_attr_tlv(AttrFlags::OPTIONAL.bits(), attr_type::MP_UNREACH_NLRI, &value)
         }
     }
 }
