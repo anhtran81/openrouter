@@ -566,9 +566,17 @@ impl RibManager {
             std::net::IpAddr::V4(ip) => ip,
             _ => return self.config.router_id,
         };
-        match self.config.peers.iter().find(|p| p.address == peer_ip) {
+        match self.config.peers.iter().find(|p| p.address == std::net::IpAddr::V4(peer_ip)) {
             Some(cfg) => match cfg.local_address {
-                Some(addr) => addr,
+                Some(std::net::IpAddr::V4(addr)) => addr,
+                Some(std::net::IpAddr::V6(_)) => {
+                    tracing::warn!(
+                        %peer_ip,
+                        router_id = %self.config.router_id,
+                        "PeerConfig.local_address is IPv6 for IPv4 peer — falling back to router_id"
+                    );
+                    self.config.router_id
+                }
                 None => {
                     tracing::warn!(
                         %peer_ip,
@@ -1088,7 +1096,7 @@ impl RibManager {
         let mut result = HashMap::new();
         for peer_config in &self.config.peers {
             let peer_ip = peer_config.address;
-            let peer_sock = SocketAddr::new(std::net::IpAddr::V4(peer_ip), 179);
+            let peer_sock = SocketAddr::new(peer_ip, 179);
 
             let gr_state_str = match self.gr_states.get(&peer_sock) {
                 Some(GrState::NotCapable) | None => "not_capable",
@@ -5063,7 +5071,7 @@ mod ipv6_pipeline_tests {
 
     fn make_peer_config(peer_ip: Ipv4Addr, remote_as: u32) -> crate::config::types::PeerConfig {
         crate::config::types::PeerConfig {
-            address: peer_ip,
+            address: std::net::IpAddr::V4(peer_ip),
             remote_as,
             hold_time: 90,
             inbound_route_map: None,
@@ -5304,7 +5312,7 @@ mod ipv6_pipeline_tests {
             local_as: 65000,
             hold_time: 90,
             peers: vec![crate::config::types::PeerConfig {
-                address: peer_a_ip,
+                address: std::net::IpAddr::V4(peer_a_ip),
                 remote_as: 65001,  // eBGP peer
                 hold_time: 90,
                 inbound_route_map: Some("DENY-ALL".to_string()),
@@ -5397,7 +5405,7 @@ mod get_gr_state_tests {
             local_as: 65000,
             hold_time: 90,
             peers: vec![PeerConfig {
-                address: peer_ip(),
+                address: std::net::IpAddr::V4(peer_ip()),
                 remote_as: 65000, // iBGP so routes pass RFC 8212
                 hold_time: 90,
                 inbound_route_map: None,
@@ -5592,7 +5600,7 @@ mod v6_fib_tests {
             local_as: 65000,
             hold_time: 90,
             peers: vec![PeerConfig {
-                address: peer_ip,
+                address: std::net::IpAddr::V4(peer_ip),
                 remote_as: 65000,
                 hold_time: 90,
                 inbound_route_map: None,

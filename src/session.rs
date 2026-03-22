@@ -1,4 +1,4 @@
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 use futures::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
@@ -46,7 +46,7 @@ pub enum PeerEvent {
     /// before starting a new session attempt. PeerManager uses this to keep the sessions
     /// map's cmd_tx current so Shutdown commands reach the active session.
     SessionCmdTxUpdated {
-        peer_addr: std::net::Ipv4Addr,
+        peer_addr: std::net::IpAddr,
         cmd_tx: tokio::sync::mpsc::Sender<PeerCommand>,
     },
 }
@@ -82,7 +82,7 @@ async fn execute_actions(
     connect_retry_timer: &mut Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
     peer_tx: &tokio::sync::mpsc::Sender<PeerEvent>,
     cmd_tx: &tokio::sync::mpsc::Sender<PeerCommand>,
-    peer_addr: &Ipv4Addr,
+    peer_addr: &IpAddr,
     negotiated_hold_time: Duration,
     session_state: &mut SessionState,
     connect_retry_interval: Duration,
@@ -185,7 +185,7 @@ async fn execute_actions(
                 session_state.peer_supports_gr = peer_supports_gr;
                 session_state.peer_supports_ipv6_unicast = peer_supports_ipv6_unicast;
                 session_state.peer_info = Some(PeerInfo {
-                    peer_addr: SocketAddr::new((*peer_addr).into(), 179),
+                    peer_addr: SocketAddr::new(*peer_addr, 179),
                     bgp_id: peer_open.bgp_id,
                     remote_as,
                     peer_is_4byte,
@@ -196,7 +196,7 @@ async fn execute_actions(
                 });
                 session_state.remote_as = remote_as;
 
-                let sock_addr = SocketAddr::new((*peer_addr).into(), 179);
+                let sock_addr = SocketAddr::new(*peer_addr, 179);
                 peer_tx
                     .send(PeerEvent::SessionEstablished {
                         peer_addr: sock_addr,
@@ -223,7 +223,7 @@ async fn execute_actions(
                 } else {
                     reason
                 };
-                let sock_addr = SocketAddr::new((*peer_addr).into(), 179);
+                let sock_addr = SocketAddr::new(*peer_addr, 179);
                 peer_tx
                     .send(PeerEvent::SessionDown {
                         peer_addr: sock_addr,
@@ -308,7 +308,7 @@ pub async fn peer_session_task(
     mut cmd_rx: tokio::sync::mpsc::Receiver<PeerCommand>,
     rib_tx: Option<tokio::sync::mpsc::Sender<RibCommand>>,
 ) {
-    let peer_socket = SocketAddr::new(config.address.into(), 179);
+    let peer_socket = SocketAddr::new(config.address, 179);
     let mut framed = Framed::new(stream, BgpCodec);
     let mut fsm = Fsm::new(
         router_config.local_as,
@@ -376,7 +376,7 @@ pub async fn peer_session_task(
                         // Special handling for ROUTE-REFRESH — dispatch to RIB manager without FSM involvement
                         if let BgpMessage::RouteRefresh(_) = msg {
                             if let Some(ref rib_tx) = rib_tx {
-                                let peer_addr_socket = SocketAddr::new(config.address.into(), 179);
+                                let peer_addr_socket = SocketAddr::new(config.address, 179);
                                 if rib_tx.try_send(RibCommand::RouteRefreshReceived {
                                     peer: peer_addr_socket,
                                 }).is_err() {
@@ -438,7 +438,7 @@ pub async fn peer_session_task(
                                     }
                                     // Send UpdateReceived PeerEvent for observers (non-EoR only)
                                     if !is_eor {
-                                        let sock_addr = SocketAddr::new(config.address.into(), 179);
+                                        let sock_addr = SocketAddr::new(config.address, 179);
                                         let _ = peer_tx.try_send(PeerEvent::UpdateReceived {
                                             peer_addr: sock_addr,
                                             update: parsed,

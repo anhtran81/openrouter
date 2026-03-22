@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use crate::bgp::attributes::{AsPath, AsPathSegment, PathAttribute};
 use crate::config::types::RouterConfig;
 use crate::management::commands::{ManagementCommand, NeighborState, OperationalState};
@@ -89,7 +89,7 @@ impl Router {
             session_state: String,
             negotiated_hold_time_secs: u32,
         }
-        let mut peer_states: HashMap<Ipv4Addr, PeerRuntimeState> = current_config.peers.iter()
+        let mut peer_states: HashMap<IpAddr, PeerRuntimeState> = current_config.peers.iter()
             .map(|p| (p.address, PeerRuntimeState { session_state: "Idle".to_string(), negotiated_hold_time_secs: 0 }))
             .collect();
 
@@ -100,21 +100,17 @@ impl Router {
                     match event {
                         PeerEvent::SessionEstablished { peer_addr, negotiated_hold_time, .. } => {
                             tracing::info!(?peer_addr, "session established (Router coordinator)");
-                            if let std::net::IpAddr::V4(ip) = peer_addr.ip() {
-                                peer_states.insert(ip, PeerRuntimeState {
-                                    session_state: "Established".to_string(),
-                                    negotiated_hold_time_secs: negotiated_hold_time.as_secs() as u32,
-                                });
-                            }
+                            peer_states.insert(peer_addr.ip(), PeerRuntimeState {
+                                session_state: "Established".to_string(),
+                                negotiated_hold_time_secs: negotiated_hold_time.as_secs() as u32,
+                            });
                         }
                         PeerEvent::SessionDown { peer_addr, reason } => {
                             tracing::info!(?peer_addr, ?reason, "session down (Router coordinator)");
-                            if let std::net::IpAddr::V4(ip) = peer_addr.ip() {
-                                peer_states.insert(ip, PeerRuntimeState {
-                                    session_state: "Idle".to_string(),
-                                    negotiated_hold_time_secs: 0,
-                                });
-                            }
+                            peer_states.insert(peer_addr.ip(), PeerRuntimeState {
+                                session_state: "Idle".to_string(),
+                                negotiated_hold_time_secs: 0,
+                            });
                             let _ = rib_tx.try_send(RibCommand::PeerDown { peer: peer_addr, reason });
                         }
                         PeerEvent::UpdateReceived { peer_addr, update } => {
@@ -182,10 +178,12 @@ impl Router {
                                     let state = runtime.map(|r| r.session_state.clone())
                                         .unwrap_or_else(|| "Idle".to_string());
                                     let hold_time = runtime.map(|r| r.negotiated_hold_time_secs).unwrap_or(0);
-                                    let prefixes = prefixes_per_peer.get(&p.address).copied().unwrap_or(0);
-                                    let peer_sock = std::net::SocketAddr::new(
-                                        std::net::IpAddr::V4(p.address), 179,
-                                    );
+                                    let prefixes = if let IpAddr::V4(v4) = p.address {
+                                        prefixes_per_peer.get(&v4).copied().unwrap_or(0)
+                                    } else {
+                                        0
+                                    };
+                                    let peer_sock = std::net::SocketAddr::new(p.address, 179);
                                     let (gr_state, stale_count, stalepath_remaining) = gr_states
                                         .get(&peer_sock)
                                         .cloned()

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Deserializer};
 use serde::de::{self, Visitor};
 use std::fmt;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::net::Ipv6Addr;
 use ipnetwork::Ipv4Network;
 use ipnetwork::Ipv6Network;
@@ -51,7 +51,7 @@ fn default_hold_time() -> u64 {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PeerConfig {
-    pub address: Ipv4Addr,
+    pub address: IpAddr,
     pub remote_as: u32,
     #[serde(default = "default_hold_time")]
     pub hold_time: u64,
@@ -60,7 +60,7 @@ pub struct PeerConfig {
     #[serde(default)]
     pub outbound_route_map: Option<String>,
     #[serde(default)]
-    pub local_address: Option<Ipv4Addr>, // own interface IP for this peering link; used as NEXT_HOP for eBGP outbound
+    pub local_address: Option<IpAddr>, // own interface IP for this peering link; used as NEXT_HOP for eBGP outbound
     /// RFC 4456: whether this peer is a route reflector client.
     #[serde(default)]
     pub rr_client: bool,
@@ -365,7 +365,7 @@ local_address = "10.0.0.6"
         let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize");
         assert_eq!(
             config.peers[0].local_address,
-            Some("10.0.0.6".parse::<Ipv4Addr>().unwrap())
+            Some("10.0.0.6".parse::<IpAddr>().unwrap())
         );
     }
 
@@ -663,6 +663,29 @@ addr = "2001:db8::1"
         }
     }
 
+    // ── IpAddr dual-stack PeerConfig tests ──────────────────────────────────
+
+    #[test]
+    fn test_peer_config_ipv4_backward_compat() {
+        let toml_str = r#"
+            address = "10.0.0.1"
+            remote_as = 65001
+        "#;
+        let config: PeerConfig = toml::from_str(toml_str).unwrap();
+        assert!(config.address.is_ipv4());
+    }
+
+    #[test]
+    fn test_peer_config_ipv6_address() {
+        let toml_str = r#"
+            address = "2001:db8:1::2"
+            remote_as = 65006
+            enable_ipv6 = true
+        "#;
+        let config: PeerConfig = toml::from_str(toml_str).unwrap();
+        assert!(config.address.is_ipv6());
+    }
+
     // ── Existing tests ───────────────────────────────────────────────────────
 
     #[test]
@@ -692,7 +715,7 @@ hold_time = 30
         let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize");
         assert_eq!(config.peers.len(), 1);
         let peer = &config.peers[0];
-        assert_eq!(peer.address, "10.0.0.2".parse::<Ipv4Addr>().unwrap());
+        assert_eq!(peer.address, "10.0.0.2".parse::<IpAddr>().unwrap());
         assert_eq!(peer.remote_as, 65001);
         assert_eq!(peer.hold_time, 30);
     }
