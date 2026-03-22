@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.1
 milestone_name: IPv6 Unicast MP-BGP
 status: unknown
-stopped_at: Completed 17-02-PLAN.md
-last_updated: "2026-03-22T05:21:13.077Z"
+stopped_at: Completed 18-01-PLAN.md
+last_updated: "2026-03-22T05:39:55.861Z"
 progress:
   total_phases: 6
   completed_phases: 1
-  total_plans: 2
-  completed_plans: 2
+  total_plans: 4
+  completed_plans: 3
 ---
 
 # Project State: OpenRouter
@@ -19,12 +19,12 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-22)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Phase 17 — Wire Codec
+**Current focus:** Phase 18 — Capability Negotiation
 
 ## Current Position
 
-Phase: 18
-Plan: Not started
+Phase: 18 (Capability Negotiation) — EXECUTING
+Plan: 2 of 2
 
 ## Performance Metrics
 
@@ -43,6 +43,7 @@ Plan: Not started
 *Updated after each plan completion*
 | Phase 17 P01 | 3m | 1 tasks | 2 files |
 | Phase 17 P02 | 2m | 1 tasks | 1 files |
+| Phase 18 P01 | 5 | 1 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -58,6 +59,9 @@ Recent decisions affecting v2.1 (full log in PROJECT.md):
 - [Phase 17]: MP attributes use OPTIONAL (0x80) only — not TRANSITIVE per RFC 4760 §5
 - [Phase 17]: 16-byte next-hop for link-local=None, 32-byte for Some — RFC 2545 §2 wire form
 - [Phase 17]: SNPA count byte=0x00 required even when empty — RFC 4760 §3
+- [Phase 18]: enable_ipv6 defaults false via serde(default) — all existing IPv4-only peers unaffected
+- [Phase 18]: build_open() uses mutable caps vec with conditional push for clean per-AFI capability insertion
+- [Phase 18]: GR AFI list extends (not replaces) when IPv6 enabled — both (1,1,false) and (2,1,false) present
 
 ### Pending Todos
 
@@ -71,6 +75,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-22T05:18:24.410Z
-Stopped at: Completed 17-02-PLAN.md
+Last session: 2026-03-22T05:39:55.855Z
+Stopped at: Completed 18-01-PLAN.md
 Resume file: None
