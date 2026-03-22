@@ -1,7 +1,8 @@
 use std::collections::HashMap;
-use crate::config::types::{MatchClause, SetAction, RouteMapEntry, PrefixListEntry, PolicyAction};
-use crate::policy::prefix_list::evaluate_prefix_list;
-use crate::rib::types::Route;
+use std::net::Ipv6Addr;
+use crate::config::types::{MatchClause, SetAction, RouteMapEntry, PrefixListEntry, PrefixListEntryV6, PolicyAction};
+use crate::policy::prefix_list::{evaluate_prefix_list, evaluate_prefix_list_v6};
+use crate::rib::types::{Route, RouteV6};
 use crate::bgp::attributes::{LargeCommunity, PathAttribute};
 
 /// Evaluate all match clauses for `entry` against `route`.
@@ -177,6 +178,218 @@ fn apply_set_actions(attrs: &mut Vec<PathAttribute>, actions: &[SetAction]) {
             SetAction::NextHopV6 { .. } => {}
         }
     }
+}
+
+/// Evaluate all match clauses for `entry` against a `RouteV6`.
+/// AF guard: MatchClause::PrefixList looks up only in `prefix_lists_v6` — if name not found
+/// (e.g., because it was configured as an IPv4 prefix list), returns false (POL-02).
+/// All other clauses (Community, AsPathContains, ExtCommunity, LargeCommunity) are AF-agnostic.
+fn entry_matches_route_v6(
+    entry: &RouteMapEntry,
+    prefix_lists_v6: &HashMap<String, Vec<PrefixListEntryV6>>,
+    route: &RouteV6,
+) -> bool {
+    for clause in &entry.match_clauses {
+        let matched = match clause {
+            MatchClause::PrefixList { name } => {
+                // AF guard: only look in IPv6 prefix list map — IPv4-only names return false
+                match prefix_lists_v6.get(name) {
+                    Some(entries) => evaluate_prefix_list_v6(entries, &route.prefix) == Some(PolicyAction::Permit),
+                    None => false,
+                }
+            }
+            MatchClause::Community { value } => {
+                route.attributes.iter().any(|attr| {
+                    matches!(attr, PathAttribute::Community(cvs) if cvs.contains(value))
+                })
+            }
+            MatchClause::AsPathContains { substring } => {
+                match route.as_path() {
+                    Some(path) => {
+                        let serialized: String = path.0.iter().filter_map(|seg| {
+                            match seg {
+                                crate::bgp::attributes::AsPathSegment::Sequence(asns) => {
+                                    Some(asns.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(" "))
+                                }
+                                _ => None,
+                            }
+                        }).collect::<Vec<_>>().join(" ");
+                        serialized.contains(substring.as_str())
+                    }
+                    None => false,
+                }
+            }
+            MatchClause::ExtCommunity { type_byte, subtype_byte } => {
+                route.attributes.iter().any(|attr| {
+                    if let PathAttribute::ExtCommunity(communities) = attr {
+                        communities.iter().any(|ec| ec[0] == *type_byte && ec[1] == *subtype_byte)
+                    } else {
+                        false
+                    }
+                })
+            }
+            MatchClause::LargeCommunity { global_admin, local_data_1, local_data_2 } => {
+                route.attributes.iter().any(|attr| {
+                    if let PathAttribute::LargeCommunity(lcs) = attr {
+                        lcs.iter().any(|lc| {
+                            lc.global_admin == *global_admin
+                                && local_data_1.is_none_or(|v| lc.local_data_1 == v)
+                                && local_data_2.is_none_or(|v| lc.local_data_2 == v)
+                        })
+                    } else {
+                        false
+                    }
+                })
+            }
+        };
+        if !matched { return false; }
+    }
+    true
+}
+
+/// Apply set actions to V6 route attributes.
+/// SetAction::NextHopV6 rewrites MpReachNlri.next_hop_global (POL-03).
+/// SetAction::NextHop (IPv4) is intentionally omitted — IPv4 next-hop must not apply to V6 routes.
+/// All other actions (LocalPref, Med, Community*, ExtCommunity*, LargeCommunity*) are AF-agnostic.
+fn apply_set_actions_v6(attrs: &mut Vec<PathAttribute>, actions: &[SetAction]) {
+    for action in actions {
+        match action {
+            SetAction::LocalPref { value } => {
+                attrs.retain(|a| !matches!(a, PathAttribute::LocalPref(_)));
+                attrs.push(PathAttribute::LocalPref(*value));
+            }
+            SetAction::Med { value } => {
+                attrs.retain(|a| !matches!(a, PathAttribute::Med(_)));
+                attrs.push(PathAttribute::Med(*value));
+            }
+            SetAction::NextHop { .. } => {
+                // IPv4 next-hop is a no-op on V6 routes — do not add PathAttribute::NextHop
+            }
+            SetAction::NextHopV6 { addr } => {
+                // Rewrite next_hop_global in MpReachNlri (POL-03)
+                for attr in attrs.iter_mut() {
+                    if let PathAttribute::MpReachNlri { next_hop_global, .. } = attr {
+                        *next_hop_global = *addr;
+                    }
+                }
+            }
+            SetAction::CommunityReplace { values } => {
+                attrs.retain(|a| !matches!(a, PathAttribute::Community(_)));
+                attrs.push(PathAttribute::Community(values.clone()));
+            }
+            SetAction::CommunityAdd { values } => {
+                if let Some(PathAttribute::Community(existing)) = attrs.iter_mut()
+                    .find(|a| matches!(a, PathAttribute::Community(_)))
+                {
+                    for v in values {
+                        if !existing.contains(v) { existing.push(*v); }
+                    }
+                } else {
+                    attrs.push(PathAttribute::Community(values.clone()));
+                }
+            }
+            SetAction::CommunityRemove { values } => {
+                if let Some(PathAttribute::Community(existing)) = attrs.iter_mut()
+                    .find(|a| matches!(a, PathAttribute::Community(_)))
+                {
+                    existing.retain(|v| !values.contains(v));
+                }
+            }
+            SetAction::ExtCommunityReplace { values } => {
+                attrs.retain(|a| !matches!(a, PathAttribute::ExtCommunity(_)));
+                attrs.push(PathAttribute::ExtCommunity(values.iter().map(|v| v.0).collect()));
+            }
+            SetAction::ExtCommunityAdd { values } => {
+                if let Some(PathAttribute::ExtCommunity(existing)) = attrs.iter_mut()
+                    .find(|a| matches!(a, PathAttribute::ExtCommunity(_)))
+                {
+                    for v in values {
+                        if !existing.contains(&v.0) {
+                            existing.push(v.0);
+                        }
+                    }
+                } else {
+                    attrs.push(PathAttribute::ExtCommunity(values.iter().map(|v| v.0).collect()));
+                }
+            }
+            SetAction::LargeCommunityReplace { values } => {
+                attrs.retain(|a| !matches!(a, PathAttribute::LargeCommunity(_)));
+                let lcs = values.iter().map(|v| LargeCommunity {
+                    global_admin: v.global_admin,
+                    local_data_1: v.local_data_1,
+                    local_data_2: v.local_data_2,
+                }).collect();
+                attrs.push(PathAttribute::LargeCommunity(lcs));
+            }
+            SetAction::LargeCommunityAdd { values } => {
+                if let Some(PathAttribute::LargeCommunity(existing)) = attrs.iter_mut()
+                    .find(|a| matches!(a, PathAttribute::LargeCommunity(_)))
+                {
+                    for v in values {
+                        let lc = LargeCommunity {
+                            global_admin: v.global_admin,
+                            local_data_1: v.local_data_1,
+                            local_data_2: v.local_data_2,
+                        };
+                        if !existing.iter().any(|e| {
+                            e.global_admin == lc.global_admin
+                                && e.local_data_1 == lc.local_data_1
+                                && e.local_data_2 == lc.local_data_2
+                        }) {
+                            existing.push(lc);
+                        }
+                    }
+                } else {
+                    let lcs = values.iter().map(|v| LargeCommunity {
+                        global_admin: v.global_admin,
+                        local_data_1: v.local_data_1,
+                        local_data_2: v.local_data_2,
+                    }).collect();
+                    attrs.push(PathAttribute::LargeCommunity(lcs));
+                }
+            }
+            SetAction::LargeCommunityRemove { values } => {
+                if let Some(PathAttribute::LargeCommunity(existing)) = attrs.iter_mut()
+                    .find(|a| matches!(a, PathAttribute::LargeCommunity(_)))
+                {
+                    existing.retain(|lc| {
+                        !values.iter().any(|v| {
+                            v.global_admin == lc.global_admin
+                                && v.local_data_1 == lc.local_data_1
+                                && v.local_data_2 == lc.local_data_2
+                        })
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Evaluate a route map against a RouteV6.
+/// Uses AF-guarded entry_matches_route_v6 (IPv4-only prefix list names return no-match).
+/// Permit → apply set actions on clone, return Some(modified_route).
+/// Deny → return None.
+/// No match → return None (implicit deny).
+pub fn evaluate_route_map_v6(
+    entries: &[RouteMapEntry],
+    prefix_lists_v6: &HashMap<String, Vec<PrefixListEntryV6>>,
+    route: &RouteV6,
+) -> Option<RouteV6> {
+    let mut sorted: Vec<&RouteMapEntry> = entries.iter().collect();
+    sorted.sort_by_key(|e| e.seq);
+    for entry in sorted {
+        if entry_matches_route_v6(entry, prefix_lists_v6, route) {
+            match entry.action {
+                PolicyAction::Deny => return None,
+                PolicyAction::Permit => {
+                    let mut modified = route.clone();
+                    apply_set_actions_v6(&mut modified.attributes, &entry.set_actions);
+                    return Some(modified);
+                }
+            }
+        }
+    }
+    None  // implicit deny
 }
 
 /// Evaluate a route map against a route.
@@ -695,5 +908,154 @@ mod tests {
             } else { false }
         });
         assert!(found);
+    }
+
+    // ── RouteV6 helper functions ─────────────────────────────────────────────
+
+    fn make_route_v6(prefix_str: &str, attrs: Vec<PathAttribute>) -> RouteV6 {
+        use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+        use std::str::FromStr;
+        use std::time::Instant;
+        use crate::rib::types::{PeerInfo, RouteSource};
+        RouteV6 {
+            prefix: prefix_str.parse().unwrap(),
+            attributes: attrs,
+            source: RouteSource::Ebgp { remote_as: 65001 },
+            peer_info: PeerInfo {
+                peer_addr: SocketAddr::from_str("10.0.0.1:179").unwrap(),
+                bgp_id: Ipv4Addr::new(10, 0, 0, 1),
+                remote_as: 65001,
+                peer_is_4byte: true,
+                peer_supports_route_refresh: false,
+                peer_supports_gr: false,
+                peer_supports_enhanced_route_refresh: false,
+                peer_supports_ipv6_unicast: true,
+            },
+            received_at: Instant::now(),
+            is_stale: false,
+        }
+    }
+
+    fn empty_prefix_lists_v6() -> HashMap<String, Vec<crate::config::types::PrefixListEntryV6>> {
+        HashMap::new()
+    }
+
+    fn make_entry_v6(seq: u32, action: PolicyAction, match_clauses: Vec<MatchClause>, set_actions: Vec<SetAction>) -> RouteMapEntry {
+        RouteMapEntry { seq, action, match_clauses, set_actions }
+    }
+
+    // ── evaluate_route_map_v6 tests ──────────────────────────────────────────
+
+    // Test: empty route map → None (implicit deny)
+    #[test]
+    fn v6_empty_route_map_returns_none() {
+        let route = make_route_v6("2001:db8::/32", vec![]);
+        assert!(evaluate_route_map_v6(&[], &empty_prefix_lists_v6(), &route).is_none());
+    }
+
+    // Test: permit entry with no clauses → Some(cloned RouteV6)
+    #[test]
+    fn v6_permit_entry_no_clauses_returns_route_clone() {
+        let entries = vec![make_entry_v6(10, PolicyAction::Permit, vec![], vec![])];
+        let route = make_route_v6("2001:db8::/32", vec![]);
+        assert!(evaluate_route_map_v6(&entries, &empty_prefix_lists_v6(), &route).is_some());
+    }
+
+    // Test: deny entry with no clauses → None
+    #[test]
+    fn v6_deny_entry_no_clauses_returns_none() {
+        let entries = vec![make_entry_v6(10, PolicyAction::Deny, vec![], vec![])];
+        let route = make_route_v6("2001:db8::/32", vec![]);
+        assert!(evaluate_route_map_v6(&entries, &empty_prefix_lists_v6(), &route).is_none());
+    }
+
+    // ── AF guard (POL-02) ────────────────────────────────────────────────────
+
+    // Test: PrefixList name that only exists in IPv4 (not in prefix_lists_v6) → AF guard returns false
+    #[test]
+    fn v6_af_guard_ipv4_only_prefix_list_name_returns_false() {
+        // "IPV4-ONLY" not in prefix_lists_v6 map → entry does not match
+        let entries = vec![make_entry_v6(10, PolicyAction::Permit, vec![
+            MatchClause::PrefixList { name: "IPV4-ONLY".to_string() },
+        ], vec![])];
+        let route = make_route_v6("2001:db8::/32", vec![]);
+        // Empty prefix_lists_v6 — name not found → AF guard fires → None
+        assert!(evaluate_route_map_v6(&entries, &empty_prefix_lists_v6(), &route).is_none());
+    }
+
+    // Test: PrefixList name in prefix_lists_v6 that matches → entry matches
+    #[test]
+    fn v6_prefix_list_in_v6_map_matches() {
+        use crate::config::types::{PrefixListEntryV6, PolicyAction as PA};
+        let pl_entry = PrefixListEntryV6 {
+            seq: 10,
+            action: PA::Permit,
+            prefix: "2001:db8::/32".parse().unwrap(),
+            ge: Some(32),
+            le: Some(48),
+        };
+        let mut pls_v6 = HashMap::new();
+        pls_v6.insert("V6-LIST".to_string(), vec![pl_entry]);
+
+        let entries = vec![make_entry_v6(10, PolicyAction::Permit, vec![
+            MatchClause::PrefixList { name: "V6-LIST".to_string() },
+        ], vec![])];
+        let route = make_route_v6("2001:db8:1::/48", vec![]);
+        assert!(evaluate_route_map_v6(&entries, &pls_v6, &route).is_some());
+    }
+
+    // ── apply_set_actions_v6 tests ───────────────────────────────────────────
+
+    // Test: SetAction::NextHopV6 rewrites MpReachNlri.next_hop_global
+    #[test]
+    fn v6_set_action_next_hop_v6_rewrites_mp_reach_nlri() {
+        let original_nh = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+        let new_nh = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2);
+        let prefix: ipnetwork::Ipv6Network = "2001:db8::/32".parse().unwrap();
+        let attrs = vec![PathAttribute::MpReachNlri {
+            afi: 2, safi: 1,
+            next_hop_global: original_nh,
+            next_hop_link_local: None,
+            nlri: vec![prefix],
+        }];
+        let entries = vec![make_entry_v6(10, PolicyAction::Permit, vec![], vec![
+            SetAction::NextHopV6 { addr: new_nh },
+        ])];
+        let route = make_route_v6("2001:db8::/32", attrs);
+        let result = evaluate_route_map_v6(&entries, &empty_prefix_lists_v6(), &route).unwrap();
+        let found = result.attributes.iter().any(|a| {
+            if let PathAttribute::MpReachNlri { next_hop_global, .. } = a {
+                *next_hop_global == new_nh
+            } else { false }
+        });
+        assert!(found, "NextHopV6 must rewrite next_hop_global in MpReachNlri");
+    }
+
+    // Test: SetAction::NextHop (IPv4) is no-op on V6 route — must NOT add PathAttribute::NextHop
+    #[test]
+    fn v6_set_action_ipv4_next_hop_is_noop() {
+        use std::net::Ipv4Addr;
+        let nh = Ipv4Addr::new(192, 168, 1, 1);
+        let entries = vec![make_entry_v6(10, PolicyAction::Permit, vec![], vec![
+            SetAction::NextHop { addr: nh },
+        ])];
+        let route = make_route_v6("2001:db8::/32", vec![]);
+        let result = evaluate_route_map_v6(&entries, &empty_prefix_lists_v6(), &route).unwrap();
+        // Must NOT have PathAttribute::NextHop (IPv4 next-hop must not be added to V6 route)
+        let has_v4_nh = result.attributes.iter().any(|a| matches!(a, PathAttribute::NextHop(_)));
+        assert!(!has_v4_nh, "IPv4 NextHop must not be added to V6 route attributes");
+    }
+
+    // Test: SetAction::LocalPref / SetAction::Med work on V6 (AF-agnostic)
+    #[test]
+    fn v6_set_action_local_pref_and_med_work() {
+        let entries = vec![make_entry_v6(10, PolicyAction::Permit, vec![], vec![
+            SetAction::LocalPref { value: 200 },
+            SetAction::Med { value: 50 },
+        ])];
+        let route = make_route_v6("2001:db8::/32", vec![]);
+        let result = evaluate_route_map_v6(&entries, &empty_prefix_lists_v6(), &route).unwrap();
+        assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::LocalPref(200))));
+        assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::Med(50))));
     }
 }
