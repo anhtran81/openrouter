@@ -1651,6 +1651,182 @@ mod tests {
             "Expected TreatAsWithdraw for NextHop+MpReachNlri conflict (CODEC-05), got: {:?}", result);
     }
 
+    // ─────────────────────────────────────────────────────────────────────
+    // Tests: MP_REACH_NLRI / MP_UNREACH_NLRI encoding (Plan 02)
+    // ─────────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn encode_mp_reach_nlri_16byte_nexthop() {
+        // MpReachNlri with next_hop_link_local=None → 16-byte next-hop form
+        let global: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let nlri_net: Ipv6Network = "2001:db8::/32".parse().unwrap();
+        let attr = PathAttribute::MpReachNlri {
+            afi: 2,
+            safi: 1,
+            next_hop_global: global,
+            next_hop_link_local: None,
+            nlri: vec![nlri_net],
+        };
+        let encoded = encode_attribute(&attr);
+        // flags byte must be OPTIONAL (0x80), type byte must be 14
+        assert!(!encoded.is_empty(), "encoded MpReachNlri must not be empty");
+        assert_eq!(encoded[0], 0x80, "flags must be OPTIONAL (0x80)");
+        assert_eq!(encoded[1], attr_type::MP_REACH_NLRI, "type must be 14");
+        // value layout: AFI(2) + SAFI(1) + nhlen(1) + nh_bytes(nhlen) + SNPA(1) + NLRI
+        // header is 3 bytes (flags, type, len); value starts at byte 3
+        let value_start = 3;
+        let nh_len_offset = value_start + 3; // after AFI(2) + SAFI(1)
+        assert_eq!(encoded[nh_len_offset], 16u8, "next-hop length must be 16 for link-local=None");
+        // The global address bytes must appear
+        let nh_start = nh_len_offset + 1;
+        assert_eq!(&encoded[nh_start..nh_start + 16], &global.octets());
+    }
+
+    #[test]
+    fn encode_mp_reach_nlri_32byte_nexthop() {
+        // MpReachNlri with next_hop_link_local=Some(fe80::1) → 32-byte next-hop form
+        let global: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let ll: Ipv6Addr = "fe80::1".parse().unwrap();
+        let nlri_net: Ipv6Network = "2001:db8::/32".parse().unwrap();
+        let attr = PathAttribute::MpReachNlri {
+            afi: 2,
+            safi: 1,
+            next_hop_global: global,
+            next_hop_link_local: Some(ll),
+            nlri: vec![nlri_net],
+        };
+        let encoded = encode_attribute(&attr);
+        assert!(!encoded.is_empty(), "encoded MpReachNlri must not be empty");
+        assert_eq!(encoded[0], 0x80, "flags must be OPTIONAL (0x80)");
+        assert_eq!(encoded[1], attr_type::MP_REACH_NLRI, "type must be 14");
+        let value_start = 3;
+        let nh_len_offset = value_start + 3; // after AFI(2) + SAFI(1)
+        assert_eq!(encoded[nh_len_offset], 32u8, "next-hop length must be 32 when link-local present");
+        let nh_start = nh_len_offset + 1;
+        assert_eq!(&encoded[nh_start..nh_start + 16], &global.octets(), "global address must be first 16 bytes");
+        assert_eq!(&encoded[nh_start + 16..nh_start + 32], &ll.octets(), "link-local must be next 16 bytes");
+    }
+
+    #[test]
+    fn mp_reach_nlri_round_trip() {
+        // Build a ParsedUpdate with MpReachNlri, encode, then parse — must be identical
+        let global: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let ll: Ipv6Addr = "fe80::1".parse().unwrap();
+        let nlri_net: Ipv6Network = "2001:db8::/32".parse().unwrap();
+        let original = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::MpReachNlri {
+                afi: 2,
+                safi: 1,
+                next_hop_global: global,
+                next_hop_link_local: Some(ll),
+                nlri: vec![nlri_net],
+            }],
+            nlri: vec![],
+        };
+        let encoded = encode_update(&original);
+        let parsed = parse_update(&encoded, false).expect("round-trip must parse successfully");
+        assert_eq!(parsed.attributes.len(), 1, "must have exactly 1 attribute");
+        assert_eq!(parsed.attributes[0], original.attributes[0], "MpReachNlri must survive round-trip unchanged");
+    }
+
+    #[test]
+    fn encode_mp_unreach_nlri() {
+        // MpUnreachNlri with two prefixes → correct flags, type, AFI, SAFI bytes
+        let p1: Ipv6Network = "2001:db8:1::/48".parse().unwrap();
+        let p2: Ipv6Network = "2001:db8:2::/48".parse().unwrap();
+        let attr = PathAttribute::MpUnreachNlri {
+            afi: 2,
+            safi: 1,
+            withdrawn: vec![p1, p2],
+        };
+        let encoded = encode_attribute(&attr);
+        assert!(!encoded.is_empty(), "encoded MpUnreachNlri must not be empty");
+        assert_eq!(encoded[0], 0x80, "flags must be OPTIONAL (0x80)");
+        assert_eq!(encoded[1], attr_type::MP_UNREACH_NLRI, "type must be 15");
+        // value: AFI(2) + SAFI(1) + withdrawn bytes
+        let value_start = 3; // flags(1) + type(1) + len(1) for small values
+        assert_eq!(encoded[value_start], 0x00, "AFI high byte must be 0x00");
+        assert_eq!(encoded[value_start + 1], 0x02, "AFI low byte must be 0x02 (IPv6)");
+        assert_eq!(encoded[value_start + 2], 0x01, "SAFI must be 0x01 (unicast)");
+    }
+
+    #[test]
+    fn mp_unreach_nlri_round_trip() {
+        // Build a ParsedUpdate with MpUnreachNlri, encode, then parse — must be identical
+        let p1: Ipv6Network = "2001:db8:1::/48".parse().unwrap();
+        let p2: Ipv6Network = "2001:db8:2::/48".parse().unwrap();
+        let original = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::MpUnreachNlri {
+                afi: 2,
+                safi: 1,
+                withdrawn: vec![p1, p2],
+            }],
+            nlri: vec![],
+        };
+        let encoded = encode_update(&original);
+        let parsed = parse_update(&encoded, false).expect("round-trip must parse successfully");
+        assert_eq!(parsed.attributes.len(), 1, "must have exactly 1 attribute");
+        assert_eq!(parsed.attributes[0], original.attributes[0], "MpUnreachNlri must survive round-trip unchanged");
+    }
+
+    #[test]
+    fn no_type3_nexthop_in_ipv6_update() {
+        // IPv6 UPDATE with MpReachNlri must NOT contain type-3 NEXT_HOP attribute
+        let global: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let nlri_net: Ipv6Network = "2001:db8::/32".parse().unwrap();
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
+                PathAttribute::MpReachNlri {
+                    afi: 2,
+                    safi: 1,
+                    next_hop_global: global,
+                    next_hop_link_local: None,
+                    nlri: vec![nlri_net],
+                },
+            ],
+            nlri: vec![],
+        };
+        let encoded = encode_update(&update);
+        // The UPDATE body starts with: withdrawn_len(2) + attr_len(2) + attr_bytes + nlri
+        // We need to scan the attr_bytes section for type-code 3
+        let withdrawn_len = u16::from_be_bytes([encoded[0], encoded[1]]) as usize;
+        let attr_len = u16::from_be_bytes([encoded[2 + withdrawn_len], encoded[3 + withdrawn_len]]) as usize;
+        let attr_start = 2 + withdrawn_len + 2;
+        let attr_bytes = &encoded[attr_start..attr_start + attr_len];
+        // Scan for type byte = 3 (NEXT_HOP) as an attribute type code
+        // Walk TLV structure to find all type codes
+        let mut cursor = 0;
+        let mut found_type3 = false;
+        while cursor < attr_bytes.len() {
+            let flags = AttrFlags::from_bits_truncate(attr_bytes[cursor]);
+            cursor += 1;
+            if cursor >= attr_bytes.len() { break; }
+            let type_code = attr_bytes[cursor];
+            cursor += 1;
+            let attr_len_field: usize = if flags.contains(AttrFlags::EXT_LEN) {
+                if cursor + 2 > attr_bytes.len() { break; }
+                let len = u16::from_be_bytes([attr_bytes[cursor], attr_bytes[cursor + 1]]) as usize;
+                cursor += 2;
+                len
+            } else {
+                if cursor >= attr_bytes.len() { break; }
+                let len = attr_bytes[cursor] as usize;
+                cursor += 1;
+                len
+            };
+            if type_code == attr_type::NEXT_HOP {
+                found_type3 = true;
+            }
+            cursor += attr_len_field;
+        }
+        assert!(!found_type3, "Type-3 NEXT_HOP must not appear in encoded IPv6 UPDATE");
+    }
+
     // Test 13: round-trip encode/parse
     // ─────────────────────────────────────────────────────────────────────
     #[test]
