@@ -102,8 +102,8 @@ Plans:
 **Plans:** 2/2 plans complete
 
 Plans:
-- [x] 20-01-PLAN.md � IPv6 prefix list types, matching functions, PolicyDb V6 field
-- [x] 20-02-PLAN.md � Route map V6 evaluation with AF guard, manager wiring
+- [x] 20-01-PLAN.md — IPv6 prefix list types, matching functions, PolicyDb V6 field
+- [x] 20-02-PLAN.md — Route map V6 evaluation with AF guard, manager wiring
 
 #### Phase 21: FIB IPv6 Sync
 
@@ -117,8 +117,8 @@ Plans:
 **Plans:** 2 plans
 
 Plans:
-- [x] 20-01-PLAN.md � IPv6 prefix list types, matching functions, PolicyDb V6 field
-- [ ] 20-02-PLAN.md � Route map V6 evaluation with AF guard, manager wiring
+- [ ] 21-01-PLAN.md — FibSinkV6 trait, NetlinkFibV6, FibSyncTaskV6 with unit tests
+- [ ] 21-02-PLAN.md — RibManager V6 FIB wiring, PeerConfig interface_index, Router actor spawn
 
 #### Phase 22: Transport and Containerlab Validation
 
@@ -133,8 +133,8 @@ Plans:
 **Plans:** 2 plans
 
 Plans:
-- [ ] 20-01-PLAN.md � IPv6 prefix list types, matching functions, PolicyDb V6 field
-- [ ] 20-02-PLAN.md � Route map V6 evaluation with AF guard, manager wiring
+- [ ] 22-01-PLAN.md — TBD
+- [ ] 22-02-PLAN.md — TBD
 
 ## Progress
 
@@ -150,5 +150,5 @@ Phases execute in numeric order: 17 → 18 → 19 → 20 → 21 → 22
 | 18. Capability Negotiation | v2.1 | 2/2 | Complete    | 2026-03-22 |
 | 19. IPv6 RIB Tables | v2.1 | 2/2 | Complete    | 2026-03-22 |
 | 20. Policy Engine IPv6 | v2.1 | 2/2 | Complete    | 2026-03-22 |
-| 21. FIB IPv6 Sync | v2.1 | 0/TBD | Not started | - |
+| 21. FIB IPv6 Sync | v2.1 | 0/2 | Not started | - |
 | 22. Transport and Containerlab Validation | v2.1 | 0/TBD | Not started | - |
