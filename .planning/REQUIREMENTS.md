@@ -25,8 +25,8 @@ Requirements for IPv6 Unicast MP-BGP. Each maps to roadmap phases.
 
 - [x] **RIB-01**: Router maintains separate Adj-RIB-In, Loc-RIB, Adj-RIB-Out tables for IPv6 unicast
 - [x] **RIB-02**: Router runs best path selection on IPv6 routes using same 9-step decision process
-- [ ] **RIB-03**: Router detects IPv6 End-of-RIB via UPDATE with MP_UNREACH_NLRI {AFI=2, SAFI=1, withdrawn=[]}
-- [ ] **RIB-04**: Router dispatches IPv6 updates to peers that negotiated AFI=2/SAFI=1
+- [x] **RIB-03**: Router detects IPv6 End-of-RIB via UPDATE with MP_UNREACH_NLRI {AFI=2, SAFI=1, withdrawn=[]}
+- [x] **RIB-04**: Router dispatches IPv6 updates to peers that negotiated AFI=2/SAFI=1
 
 ### Policy Engine
 
@@ -82,8 +82,8 @@ Requirements for IPv6 Unicast MP-BGP. Each maps to roadmap phases.
 | CAP-03 | Phase 18 | Complete |
 | RIB-01 | Phase 19 | Complete |
 | RIB-02 | Phase 19 | Complete |
-| RIB-03 | Phase 19 | Pending |
-| RIB-04 | Phase 19 | Pending |
+| RIB-03 | Phase 19 | Complete |
+| RIB-04 | Phase 19 | Complete |
 | POL-01 | Phase 20 | Pending |
 | POL-02 | Phase 20 | Pending |
 | POL-03 | Phase 20 | Pending |

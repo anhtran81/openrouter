@@ -84,11 +84,11 @@ Plans:
   2. `LocRibV6` contains the best IPv6 path selected by the same 9-step decision process used for IPv4, verifiable by inspecting Loc-RIB state after receiving competing advertisements
   3. Router detects IPv6 EoR as an UPDATE containing `MP_UNREACH_NLRI { afi: 2, safi: 1, withdrawn: [] }` — not an empty UPDATE — and dispatches `EorReceived` with the correct AFI/SAFI
   4. IPv6 routes in `AdjRibOutV6` are dispatched only to peers that negotiated AFI=2/SAFI=1 per Phase 18 capability flag
-**Plans:** 1/2 plans executed
+**Plans:** 2/2 plans complete
 
 Plans:
 - [x] 19-01-PLAN.md — RouteV6 type, V6 RIB structs (AdjRibInV6/LocRibV6/AdjRibOutV6), select_best_v6, RibManager V6 fields
-- [ ] 19-02-PLAN.md — IPv6 EoR detection with AFI/SAFI, inbound dispatch from MpReachNlri/MpUnreachNlri, outbound V6 gating, GR stale mirroring
+- [x] 19-02-PLAN.md — IPv6 EoR detection with AFI/SAFI, inbound dispatch from MpReachNlri/MpUnreachNlri, outbound V6 gating, GR stale mirroring
 
 #### Phase 20: Policy Engine IPv6
 
@@ -136,7 +136,7 @@ Phases execute in numeric order: 17 → 18 → 19 → 20 → 21 → 22
 | 13-16. v2.0 Phases | v2.0 | 9/9 | Complete | 2026-03-22 |
 | 17. Wire Codec | v2.1 | 2/2 | Complete    | 2026-03-22 |
 | 18. Capability Negotiation | v2.1 | 2/2 | Complete    | 2026-03-22 |
-| 19. IPv6 RIB Tables | v2.1 | 1/2 | In Progress|  |
+| 19. IPv6 RIB Tables | v2.1 | 2/2 | Complete   | 2026-03-22 |
 | 20. Policy Engine IPv6 | v2.1 | 0/TBD | Not started | - |
 | 21. FIB IPv6 Sync | v2.1 | 0/TBD | Not started | - |
 | 22. Transport and Containerlab Validation | v2.1 | 0/TBD | Not started | - |

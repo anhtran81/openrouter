@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.1
 milestone_name: IPv6 Unicast MP-BGP
 status: unknown
-stopped_at: Completed 19-01-PLAN.md
-last_updated: "2026-03-22T06:09:56.245Z"
+stopped_at: Completed 19-02-PLAN.md
+last_updated: "2026-03-22T06:19:58.262Z"
 progress:
   total_phases: 6
-  completed_phases: 2
+  completed_phases: 3
   total_plans: 6
-  completed_plans: 5
+  completed_plans: 6
 ---
 
 # Project State: OpenRouter
@@ -46,6 +46,7 @@ Plan: 2 of 2
 | Phase 18 P01 | 5 | 1 tasks | 6 files |
 | Phase 18 P02 | 8 | 1 tasks | 12 files |
 | Phase 19 P01 | 4 | 2 tasks | 8 files |
+| Phase 19-ipv6-rib-tables P02 | 20 | 2 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -67,6 +68,9 @@ Recent decisions affecting v2.1 (full log in PROJECT.md):
 - [Phase 18]: IPv6 gating guard uses _supports_ipv6 with underscore prefix to avoid dead-code warnings until Phase 19 adds IPv6 RIBs
 - [Phase 18]: Capability extraction follows same one-liner pattern as peer_supports_gr using matches! macro for consistency
 - [Phase 19]: RouteV6.next_hop_v6() extracts from MpReachNlri.next_hop_global — IPv4 uses PathAttribute::NextHop but IPv6 NLRI carries next-hop in the attribute itself per RFC 4760
+- [Phase 19-ipv6-rib-tables]: V6 outbound bypasses IPv4 MRAI in Phase 19 — V6 MRAI is a Phase 23+ concern
+- [Phase 19-ipv6-rib-tables]: populate_adj_rib_out_v6 called alongside populate_adj_rib_out in handle_update — not a separate timer event
+- [Phase 19-ipv6-rib-tables]: Split-horizon in populate_adj_rib_out_v6: routes not advertised back to originating peer
 
 ### Pending Todos
 
@@ -80,6 +84,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-22T06:09:56.236Z
-Stopped at: Completed 19-01-PLAN.md
+Last session: 2026-03-22T06:19:58.256Z
+Stopped at: Completed 19-02-PLAN.md
 Resume file: None
