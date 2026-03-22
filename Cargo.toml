@@ -34,6 +34,7 @@ socket2 = { version = "0.6", features = ["all"] }
 libc = "0.2"
 tonic = "0.14"
 tonic-prost = "0.14"
+tonic-reflection = "0.14"
 prost = "0.14"
 
 [build-dependencies]

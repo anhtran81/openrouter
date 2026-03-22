@@ -1,5 +1,8 @@
 pub mod openrouter_v1 {
     tonic::include_proto!("openrouter.v1");
+
+    pub const FILE_DESCRIPTOR_SET: &[u8] =
+        tonic::include_file_descriptor_set!("openrouter_descriptor");
 }
 
 use openrouter_v1::management_service_server::ManagementService;

@@ -6,16 +6,16 @@ pub enum Capability {
     FourOctetAsn(u32), // RFC 6793, code 65
     RouteRefresh,      // RFC 2918, code 2
     /// RFC 4724 Graceful Restart capability (code 64).
-    /// restart_state = R bit (peer is restarting); afis = (AFI, SAFI, forwarding_preserved).
+    /// restart_state = R bit (peer is restarting); notification = N bit (RFC 8538 Hard Reset support);
+    /// afis = (AFI, SAFI, forwarding_preserved).
     GracefulRestart {
         restart_time: u16,
         restart_state: bool,
+        notification: bool,
         afis: Vec<(u16, u8, bool)>,
     },
     /// RFC 7313 Enhanced Route Refresh capability (code 70), zero-length value.
     EnhancedRouteRefresh,
-    /// RFC 8538: Hard Reset capability (code 9, zero-length).
-    HardReset,
     // Unknown codes are silently skipped -- not stored
 }
 
@@ -63,6 +63,7 @@ pub fn parse_capabilities(mut data: &[u8]) -> Result<Vec<Capability>, Capability
                         if cap_len >= 2 {
                             let flags_and_time = u16::from_be_bytes([cap_value[0], cap_value[1]]);
                             let restart_state = (flags_and_time & 0x8000) != 0;
+                            let notification = (flags_and_time & 0x4000) != 0; // RFC 8538 N bit
                             let restart_time = flags_and_time & 0x0FFF;
                             let mut afis = Vec::new();
                             let mut i = 2usize;
@@ -76,6 +77,7 @@ pub fn parse_capabilities(mut data: &[u8]) -> Result<Vec<Capability>, Capability
                             caps.push(Capability::GracefulRestart {
                                 restart_time,
                                 restart_state,
+                                notification,
                                 afis,
                             });
                         }
@@ -85,10 +87,6 @@ pub fn parse_capabilities(mut data: &[u8]) -> Result<Vec<Capability>, Capability
                             let asn = u32::from_be_bytes(cap_value.try_into().unwrap());
                             caps.push(Capability::FourOctetAsn(asn));
                         }
-                    }
-                    9 => {
-                        // RFC 8538: Hard Reset, zero-length
-                        caps.push(Capability::HardReset);
                     }
                     70 => {
                         // RFC 7313: Enhanced Route Refresh, zero-length
@@ -129,15 +127,13 @@ pub fn encode_capabilities(caps: &[Capability]) -> Vec<u8> {
                 inner.push(2u8);
                 inner.push(0u8);
             }
-            Capability::GracefulRestart { restart_time, restart_state, afis } => {
+            Capability::GracefulRestart { restart_time, restart_state, notification, afis } => {
                 inner.push(64u8); // code
                 let value_len = 2 + 4 * afis.len();
                 inner.push(value_len as u8); // length
-                let flags_and_time: u16 = if *restart_state {
-                    0x8000 | (restart_time & 0x0FFF)
-                } else {
-                    restart_time & 0x0FFF
-                };
+                let mut flags_and_time: u16 = restart_time & 0x0FFF;
+                if *restart_state { flags_and_time |= 0x8000; } // R bit
+                if *notification { flags_and_time |= 0x4000; }  // N bit (RFC 8538)
                 inner.extend_from_slice(&flags_and_time.to_be_bytes());
                 for (afi, safi, forwarding) in afis {
                     inner.extend_from_slice(&afi.to_be_bytes());
@@ -147,10 +143,6 @@ pub fn encode_capabilities(caps: &[Capability]) -> Vec<u8> {
             }
             Capability::EnhancedRouteRefresh => {
                 inner.push(70u8);
-                inner.push(0u8);
-            }
-            Capability::HardReset => {
-                inner.push(9u8);
                 inner.push(0u8);
             }
         }
@@ -240,6 +232,7 @@ mod tests {
         assert_eq!(result, vec![Capability::GracefulRestart {
             restart_time: 120,
             restart_state: false,
+            notification: false,
             afis: vec![(1, 1, false)],
         }]);
     }
@@ -259,22 +252,53 @@ mod tests {
         assert_eq!(result, vec![Capability::GracefulRestart {
             restart_time: 120,
             restart_state: true,
+            notification: false,
+            afis: vec![(1, 1, false)],
+        }]);
+    }
+
+    #[test]
+    fn test_gr_capability_with_n_bit() {
+        // N bit set: 0x40, 0x78 => notification=true, restart_time=120
+        let data = [
+            2u8, 8u8, 64u8, 6u8,
+            0x40, 0x78, // N bit set, time=120
+            0x00, 0x01, 0x01, 0x00,
+        ];
+        let result = parse_capabilities(&data).expect("should not error");
+        assert_eq!(result, vec![Capability::GracefulRestart {
+            restart_time: 120,
+            restart_state: false,
+            notification: true,
             afis: vec![(1, 1, false)],
         }]);
     }
 
     #[test]
     fn test_gr_capability_encoded() {
-        // encode GracefulRestart { restart_time:120, restart_state:false, afis:[(1,1,false)] }
-        // Expected inner TLV bytes: [64, 6, 0x00, 0x78, 0x00, 0x01, 0x01, 0x00]
-        // Wrapped: [2, 8, 64, 6, 0x00, 0x78, 0x00, 0x01, 0x01, 0x00]
+        // encode GracefulRestart without N bit
         let cap = Capability::GracefulRestart {
             restart_time: 120,
             restart_state: false,
+            notification: false,
             afis: vec![(1, 1, false)],
         };
         let result = encode_capabilities(&[cap]);
         assert_eq!(result, vec![2u8, 8, 64, 6, 0x00, 0x78, 0x00, 0x01, 0x01, 0x00]);
+    }
+
+    #[test]
+    fn test_gr_capability_encoded_with_n_bit() {
+        // encode GracefulRestart with N bit (RFC 8538 Hard Reset)
+        let cap = Capability::GracefulRestart {
+            restart_time: 120,
+            restart_state: false,
+            notification: true,
+            afis: vec![(1, 1, false)],
+        };
+        let result = encode_capabilities(&[cap]);
+        // N bit = 0x4000, time = 0x0078 → flags_and_time = 0x4078
+        assert_eq!(result, vec![2u8, 8, 64, 6, 0x40, 0x78, 0x00, 0x01, 0x01, 0x00]);
     }
 
     #[test]
@@ -297,17 +321,22 @@ mod tests {
         assert_eq!(result, vec![2u8, 2, 70, 0]);
     }
 
-    // ── HardReset (code 9) tests ─────────────────────────────────────────────
+    // ── Hard Reset (RFC 8538 N bit) tests ────────────────────────────────────
 
     #[test]
-    fn test_hard_reset_capability_encode_parse() {
-        // Encode HardReset → should produce [2, 2, 9, 0]
-        let result = encode_capabilities(&[Capability::HardReset]);
-        assert_eq!(result, vec![2u8, 2, 9, 0], "HardReset must encode to code=9, length=0");
-
-        // Parse HardReset back from bytes
-        let data = [2u8, 2, 9, 0]; // param_type=2, param_len=2, cap_code=9, cap_len=0
-        let parsed = parse_capabilities(&data).expect("should not error");
-        assert_eq!(parsed, vec![Capability::HardReset], "HardReset must parse back from code=9 zero-length");
+    fn test_gr_with_r_and_n_bits() {
+        // Both R bit and N bit set: 0xC0, 0x78
+        let data = [
+            2u8, 8u8, 64u8, 6u8,
+            0xC0, 0x78, // R+N bits set, time=120
+            0x00, 0x01, 0x01, 0x80, // forwarding preserved
+        ];
+        let result = parse_capabilities(&data).expect("should not error");
+        assert_eq!(result, vec![Capability::GracefulRestart {
+            restart_time: 120,
+            restart_state: true,
+            notification: true,
+            afis: vec![(1, 1, true)],
+        }]);
     }
 }

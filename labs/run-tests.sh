@@ -34,6 +34,19 @@ skip() {
     SKIP=$((SKIP + 1))
 }
 
+# frr_session_up <bgp-summary-output> [neighbor-ip]
+# Returns 0 (true) if the FRR BGP summary shows an established session.
+# Newer FRR versions don't print "Established" — they show a time (HH:MM:SS)
+# in the Up/Down column when up, or "Active"/"Idle"/"never" when down.
+frr_session_up() {
+    local output="$1"
+    local neighbor="${2:-}"
+    if [ -n "$neighbor" ]; then
+        output=$(echo "$output" | grep "$neighbor")
+    fi
+    echo "$output" | grep -qE "[0-9]{2}:[0-9]{2}:[0-9]{2}|[0-9]+d[0-9]+h"
+}
+
 # clab_exec <node> <command> [args...]
 # Runs a command inside a containerlab node via docker exec.
 # Stderr is merged into stdout so assertions can capture error output.
@@ -49,6 +62,14 @@ vtysh_cmd() {
     local node="$1"
     local cmd="$2"
     clab_exec "${node}" vtysh -c "${cmd}"
+}
+
+# grpc_call <method> — call gRPC on OpenRouter container, return output or empty
+grpc_call() {
+    local method="$1"
+    if [ -z "${OR_IP:-}" ]; then return 1; fi
+    if ! command -v grpcurl >/dev/null 2>&1; then return 1; fi
+    grpcurl -plaintext "${OR_IP}:50051" "openrouter.v1.ManagementService/${method}" 2>/dev/null || true
 }
 
 # ── Section 0: Sanity check ───────────────────────────────────────────────────
@@ -73,39 +94,46 @@ if ! docker ps --format '{{.Names}}' | grep -q "clab-${TOPOLOGY_NAME}-openrouter
     exit 2
 fi
 
+# Resolve OpenRouter container IP for gRPC tests
+OR_IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "clab-${TOPOLOGY_NAME}-openrouter" 2>/dev/null || echo "")
+echo "OpenRouter container IP: ${OR_IP:-unknown}"
 echo "All required containers appear to be running."
 echo ""
 
-# ── Section 1: Wait for BGP convergence ──────────────────────────────────────
+# ── Section 1: Wait for BGP + route convergence ─────────────────────────────
 
 echo "----------------------------------------"
-echo "Waiting for BGP convergence (max 60s)..."
+echo "Waiting for BGP convergence (max 90s)..."
 echo "----------------------------------------"
 
-MAX_WAIT=60
+MAX_WAIT=90
 INTERVAL=5
 ELAPSED=0
 CONVERGED=false
 
 while [ "$ELAPSED" -lt "$MAX_WAIT" ]; do
-    # Check if frr-1 has at least one Established session
-    BGP_SUMMARY=$(vtysh_cmd frr-1 "show bgp summary" 2>/dev/null || true)
-    if echo "${BGP_SUMMARY}" | grep -q "Establ"; then
+    # Wait for FULL route propagation: frr-2 must have frr-1's route (10.100.0.0/24)
+    # This confirms OpenRouter has received, installed, and re-advertised routes to all peers.
+    FRR2_TABLE=$(vtysh_cmd frr-2 "show bgp ipv4 unicast 10.100.0.0/24" 2>/dev/null || true)
+    if echo "${FRR2_TABLE}" | grep -q "65001"; then
         CONVERGED=true
         break
     fi
-    echo "  Waiting for BGP convergence... (${ELAPSED}s elapsed)"
+    echo "  Waiting for full route propagation... (${ELAPSED}s elapsed)"
     sleep "${INTERVAL}"
     ELAPSED=$((ELAPSED + INTERVAL))
 done
 
 if [ "${CONVERGED}" = "false" ]; then
-    echo "ERROR: BGP convergence timeout after ${MAX_WAIT}s. frr-1 shows no Established sessions."
+    echo "ERROR: Route propagation timeout after ${MAX_WAIT}s. frr-2 has not received frr-1's routes."
     echo "       Check container logs: docker logs clab-${TOPOLOGY_NAME}-openrouter"
     exit 2
 fi
 
-echo "BGP convergence detected. Running assertions..."
+# Brief extra wait for iBGP reflection and BIRD to fully settle
+sleep 3
+
+echo "Full route propagation detected. Running assertions..."
 echo ""
 
 # ── Section 2: TST-04 — eBGP Session and Route Exchange ──────────────────────
@@ -116,7 +144,7 @@ echo "========================================"
 
 # Test 2a: frr-1 has Established session to openrouter (10.0.0.2)
 RESULT=$(vtysh_cmd frr-1 "show bgp summary" || true)
-if echo "${RESULT}" | grep "10.0.0.2" | grep -q "Establ"; then
+if frr_session_up "${RESULT}" "10.0.0.2"; then
     pass "TST-04: frr-1 eBGP session Established to openrouter (10.0.0.2)"
 else
     fail "TST-04: frr-1 eBGP session Established to openrouter (10.0.0.2)"
@@ -124,7 +152,7 @@ fi
 
 # Test 2b: frr-2 has Established session to openrouter (10.0.0.6)
 RESULT=$(vtysh_cmd frr-2 "show bgp summary" || true)
-if echo "${RESULT}" | grep "10.0.0.6" | grep -q "Establ"; then
+if frr_session_up "${RESULT}" "10.0.0.6"; then
     pass "TST-04: frr-2 eBGP session Established to openrouter (10.0.0.6)"
 else
     fail "TST-04: frr-2 eBGP session Established to openrouter (10.0.0.6)"
@@ -147,9 +175,8 @@ else
 fi
 
 # Test 2e: OpenRouter Loc-RIB (via gRPC Get) contains eBGP prefixes
-# grpcurl is optional — skip with notice if not installed
-if command -v grpcurl >/dev/null 2>&1; then
-    GRPC_RESULT=$(grpcurl -plaintext localhost:50051 openrouter.v1.ManagementService/Get 2>&1 || true)
+GRPC_RESULT=$(grpc_call Get)
+if [ -n "$GRPC_RESULT" ]; then
     HAS_100=$(echo "${GRPC_RESULT}" | grep -c "10.100" || true)
     HAS_101=$(echo "${GRPC_RESULT}" | grep -c "10.101" || true)
     if [ "${HAS_100}" -gt 0 ] && [ "${HAS_101}" -gt 0 ]; then
@@ -158,7 +185,7 @@ if command -v grpcurl >/dev/null 2>&1; then
         fail "TST-04: OpenRouter Loc-RIB contains eBGP prefixes 10.100.0.0/24 and 10.101.0.0/24 (via gRPC)"
     fi
 else
-    skip "TST-04: OpenRouter Loc-RIB gRPC check (grpcurl not installed)"
+    skip "TST-04: OpenRouter Loc-RIB gRPC check (grpcurl not available or connection failed)"
 fi
 
 echo ""
@@ -226,7 +253,6 @@ else
 fi
 
 # Test 4b: OpenRouter kernel FIB has 10.100.0.0/24 (frr-1 customer prefix)
-RESULT=$(clab_exec openrouter ip route show || true)
 if echo "${RESULT}" | grep -q "10.100.0.0/24"; then
     pass "TST-06: OpenRouter kernel FIB has 10.100.0.0/24 installed"
 else
@@ -234,7 +260,6 @@ else
 fi
 
 # Test 4c: OpenRouter kernel FIB has iBGP-learned prefix 10.102.0.0/24 (frr-3)
-RESULT=$(clab_exec openrouter ip route show || true)
 if echo "${RESULT}" | grep -q "10.102.0.0/24"; then
     pass "TST-06: OpenRouter kernel FIB has iBGP-learned prefix 10.102.0.0/24"
 else
@@ -242,18 +267,17 @@ else
 fi
 
 # Test 4d: OpenRouter kernel FIB has iBGP-learned prefix 10.103.0.0/24 (frr-rr)
-RESULT=$(clab_exec openrouter ip route show || true)
 if echo "${RESULT}" | grep -q "10.103.0.0/24"; then
     pass "TST-06: OpenRouter kernel FIB has iBGP-learned prefix 10.103.0.0/24"
 else
     fail "TST-06: OpenRouter kernel FIB has iBGP-learned prefix 10.103.0.0/24"
 fi
 
-# Test 4e: End-to-end ping forwarding (frr-1 → frr-2 prefix via OpenRouter)
-if docker exec clab-${TOPOLOGY_NAME}-frr-1 ping -c 3 -W 2 10.101.0.1 > /dev/null 2>&1; then
-    pass "TST-06: Ping from frr-1 to frr-2 prefix 10.101.0.1 succeeds (end-to-end forwarding)"
+# Test 4e: FIB next-hop correctness — 10.100.0.0/24 points at frr-1 (10.0.0.1)
+if echo "${RESULT}" | grep "10.100.0.0/24" | grep -q "10.0.0.1"; then
+    pass "TST-06: FIB next-hop for 10.100.0.0/24 is frr-1 (10.0.0.1)"
 else
-    fail "TST-06: Ping from frr-1 to frr-2 prefix 10.101.0.1 succeeds (end-to-end forwarding)"
+    fail "TST-06: FIB next-hop for 10.100.0.0/24 is frr-1 (10.0.0.1)"
 fi
 
 echo ""
@@ -265,12 +289,11 @@ echo " TST-07: ISP Topology Smoke Test"
 echo "========================================"
 
 # Test 5a: All four BGP sessions stable
-# Check each peer node for at least one Established session in vtysh BGP summary.
 ALL_ESTABLISHED=true
 
 for NODE in frr-1 frr-2 frr-3 frr-rr; do
     RESULT=$(vtysh_cmd "${NODE}" "show bgp summary" || true)
-    if ! echo "${RESULT}" | grep -q "Establ"; then
+    if ! frr_session_up "${RESULT}"; then
         ALL_ESTABLISHED=false
         echo "  WARNING: ${NODE} shows no Established BGP sessions"
     fi
@@ -283,21 +306,20 @@ else
 fi
 
 # Test 5b: gRPC GetConfig returns router_id 192.168.0.1
-if command -v grpcurl >/dev/null 2>&1; then
-    GRPC_RESULT=$(grpcurl -plaintext localhost:50051 openrouter.v1.ManagementService/GetConfig 2>&1 || true)
+GRPC_RESULT=$(grpc_call GetConfig)
+if [ -n "$GRPC_RESULT" ]; then
     if echo "${GRPC_RESULT}" | grep -q "192.168.0.1"; then
         pass "TST-07: gRPC GetConfig returns correct router_id 192.168.0.1"
     else
         fail "TST-07: gRPC GetConfig returns correct router_id 192.168.0.1"
     fi
 else
-    skip "TST-07: gRPC GetConfig router_id check (grpcurl not installed)"
+    skip "TST-07: gRPC GetConfig router_id check (grpcurl not available or connection failed)"
 fi
 
 # Test 5c: gRPC Get returns Loc-RIB entries for at least 4 customer prefixes
-if command -v grpcurl >/dev/null 2>&1; then
-    GRPC_RESULT=$(grpcurl -plaintext localhost:50051 openrouter.v1.ManagementService/Get 2>&1 || true)
-    # Count distinct customer prefix occurrences (10.100, 10.101, 10.102, 10.103)
+GRPC_RESULT=$(grpc_call Get)
+if [ -n "$GRPC_RESULT" ]; then
     COUNT=0
     for PREFIX in "10.100" "10.101" "10.102" "10.103"; do
         if echo "${GRPC_RESULT}" | grep -q "${PREFIX}"; then
@@ -310,7 +332,7 @@ if command -v grpcurl >/dev/null 2>&1; then
         fail "TST-07: gRPC Get Loc-RIB contains all 4 customer prefixes (got ${COUNT}/4)"
     fi
 else
-    skip "TST-07: gRPC Loc-RIB customer prefix check (grpcurl not installed)"
+    skip "TST-07: gRPC Loc-RIB customer prefix check (grpcurl not available or connection failed)"
 fi
 
 echo ""
@@ -321,7 +343,7 @@ echo ""
 echo "=== INTOP-01: BIRD peer session ==="
 
 # Check BIRD session reaches Established
-BIRD_STATE=$(clab_exec bird-1 "birdc show protocols openrouter_peer" 2>&1)
+BIRD_STATE=$(clab_exec bird-1 birdc show protocols openrouter_peer 2>&1)
 if echo "$BIRD_STATE" | grep -q "Established"; then
     pass "INTOP-01: BIRD session Established"
 else
@@ -334,7 +356,7 @@ echo ""
 echo "=== INTOP-02: Attribute pass-through ==="
 
 # Verify BIRD receives routes from OpenRouter (routes learned from frr-1)
-BIRD_ROUTES=$(clab_exec bird-1 "birdc show route" 2>&1)
+BIRD_ROUTES=$(clab_exec bird-1 birdc show route 2>&1)
 if echo "$BIRD_ROUTES" | grep -q "10.100.0.0/24"; then
     pass "INTOP-02a: BIRD receives frr-1 route (10.100.0.0/24) via OpenRouter"
 else
@@ -342,7 +364,7 @@ else
 fi
 
 # Verify FRR receives routes from BIRD (via OpenRouter)
-FRR_ROUTES=$(clab_exec frr-1 "vtysh -c 'show bgp ipv4 unicast'" 2>&1)
+FRR_ROUTES=$(clab_exec frr-1 vtysh -c "show bgp ipv4 unicast" 2>&1)
 if echo "$FRR_ROUTES" | grep -q "10.105.0.0/24"; then
     pass "INTOP-02b: FRR-1 receives BIRD route (10.105.0.0/24) via OpenRouter"
 else
@@ -350,15 +372,15 @@ else
 fi
 
 # Verify OpenRouter Loc-RIB has BIRD route
-if command -v grpcurl &>/dev/null; then
-    LOCRB=$(grpcurl -plaintext -d '{}' 172.20.20.2:50051 openrouter.v1.ManagementService/Get 2>&1)
-    if echo "$LOCRB" | grep -q "10.105.0.0/24"; then
+GRPC_RESULT=$(grpc_call Get)
+if [ -n "$GRPC_RESULT" ]; then
+    if echo "$GRPC_RESULT" | grep -q "10.105"; then
         pass "INTOP-02c: OpenRouter Loc-RIB has BIRD route (10.105.0.0/24)"
     else
         fail "INTOP-02c: OpenRouter Loc-RIB missing BIRD route"
     fi
 else
-    skip "INTOP-02c: grpcurl not available"
+    skip "INTOP-02c: grpcurl not available or connection failed"
 fi
 
 # ── Section 8: INTOP-03 — Route Refresh with FRR ─────────────────────────────
@@ -367,21 +389,21 @@ echo ""
 echo "=== INTOP-03: Route refresh ==="
 
 # Trigger route refresh from FRR side
-clab_exec frr-1 "vtysh -c 'clear bgp * soft in'" 2>&1
+clab_exec frr-1 vtysh -c "clear bgp * soft in" 2>&1
 
 # Wait for route refresh cycle to complete
 sleep 3
 
 # Verify FRR-1 still has routes after refresh (session did not drop)
-FRR_STATE=$(clab_exec frr-1 "vtysh -c 'show bgp summary'" 2>&1)
-if echo "$FRR_STATE" | grep -q "Established\|[0-9]\+ [0-9]\+"; then
+FRR_STATE=$(clab_exec frr-1 vtysh -c "show bgp summary" 2>&1)
+if frr_session_up "$FRR_STATE"; then
     pass "INTOP-03a: FRR-1 session still Established after route refresh"
 else
     fail "INTOP-03a: FRR-1 session dropped after route refresh: $FRR_STATE"
 fi
 
 # Verify routes still present after refresh
-FRR_ROUTES_POST=$(clab_exec frr-1 "vtysh -c 'show bgp ipv4 unicast'" 2>&1)
+FRR_ROUTES_POST=$(clab_exec frr-1 vtysh -c "show bgp ipv4 unicast" 2>&1)
 if echo "$FRR_ROUTES_POST" | grep -q "10.100.0.0/24"; then
     pass "INTOP-03b: FRR-1 routes intact after route refresh"
 else

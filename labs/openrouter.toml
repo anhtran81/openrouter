@@ -4,7 +4,7 @@ local_as = 65000
 cluster_id = "10.0.0.1"
 hold_time = 90
 
-connected_prefixes = ["10.0.0.0/30", "10.0.0.4/30", "10.0.0.8/30", "10.0.0.12/30", "10.0.0.16/30", "172.20.20.0/24"]
+connected_prefixes = ["10.0.0.0/30", "10.0.0.4/30", "10.0.0.8/30", "10.0.0.12/30", "10.0.0.16/30"]
 
 [[peers]]
 address = "10.0.0.1"
@@ -43,13 +43,6 @@ address = "10.0.0.17"
 remote_as = 65005
 hold_time = 90
 local_address = "10.0.0.18"
-inbound_route_map = "PERMIT-ALL"
-outbound_route_map = "PERMIT-ALL"
-
-[[peers]]
-address = "172.20.20.1"
-remote_as = 64999
-hold_time = 90
 inbound_route_map = "PERMIT-ALL"
 outbound_route_map = "PERMIT-ALL"
 

@@ -56,7 +56,14 @@ impl Router {
         let rib_tx_for_grpc = rib_tx.clone();
         tokio::spawn(async move {
             tracing::info!(addr = %grpc_addr, "gRPC management server starting");
+            let reflection = tonic_reflection::server::Builder::configure()
+                .register_encoded_file_descriptor_set(
+                    crate::management::server::openrouter_v1::FILE_DESCRIPTOR_SET
+                )
+                .build_v1()
+                .expect("failed to build gRPC reflection service");
             if let Err(e) = Server::builder()
+                .add_service(reflection)
                 .add_service(ManagementServiceServer::new(mgmt_server))
                 .serve(grpc_addr)
                 .await

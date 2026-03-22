@@ -488,16 +488,16 @@ impl Fsm {
                 Capability::FourOctetAsn(self.local_as),
                 Capability::RouteRefresh,
                 // RFC 4724: GR capability. R bit set if this is a graceful restart.
+                // N bit (RFC 8538) advertises Hard Reset support.
                 // Code 64 MUST appear before code 70 to work around FRR bug #16126
                 Capability::GracefulRestart {
                     restart_time: 120,
                     restart_state: self.is_restarting,
+                    notification: true, // RFC 8538 Hard Reset via N bit
                     afis: vec![(1, 1, false)], // IPv4 unicast, forwarding not preserved
                 },
                 // RFC 7313: Enhanced Route Refresh
                 Capability::EnhancedRouteRefresh,
-                // RFC 8538: Hard Reset capability
-                Capability::HardReset,
             ],
         )
     }
@@ -956,12 +956,16 @@ mod tests {
     // ── GR + Enhanced Route Refresh in build_open ─────────────────────────
 
     #[test]
-    fn test_build_open_includes_hard_reset() {
+    fn test_build_open_includes_hard_reset_via_n_bit() {
         use crate::bgp::capabilities::Capability;
         let fsm = make_fsm();
         let open = fsm.build_open();
-        let has_hard_reset = open.capabilities.iter().any(|c| matches!(c, Capability::HardReset));
-        assert!(has_hard_reset, "build_open must include HardReset capability");
+        // RFC 8538: Hard Reset is advertised via N bit in GR capability, not a separate cap
+        let has_n_bit = open.capabilities.iter().any(|c| matches!(
+            c,
+            Capability::GracefulRestart { notification: true, .. }
+        ));
+        assert!(has_n_bit, "build_open must include GracefulRestart with N bit (Hard Reset)");
     }
 
     #[test]
