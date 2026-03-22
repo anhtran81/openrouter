@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use crate::rib::types::Route;
+use crate::rib::types::{Route, RouteV6};
 use crate::bgp::attributes::PathAttribute;
 
 /// RFC 4271 §9.1.2 — full 9-step BGP path selection.
@@ -19,6 +19,25 @@ pub fn compare_routes(a: &Route, b: &Route, always_compare_med: bool) -> Orderin
 
 pub fn select_best(routes: &[Route], always_compare_med: bool) -> Option<&Route> {
     routes.iter().max_by(|a, b| compare_routes(a, b, always_compare_med))
+}
+
+/// RFC 4271 section 9.1.2 -- 9-step BGP path selection for IPv6 routes.
+/// Identical logic to compare_routes but operates on RouteV6.
+pub fn compare_routes_v6(a: &RouteV6, b: &RouteV6, always_compare_med: bool) -> Ordering {
+    step_local_pref_v6(a, b)
+        .or_else(|| step_as_path_length_v6(a, b))
+        .or_else(|| step_origin_v6(a, b))
+        .or_else(|| step_med_v6(a, b, always_compare_med))
+        .or_else(|| step_ebgp_over_ibgp_v6(a, b))
+        // Step 6: IGP metric stub — always None (all metrics equal)
+        .or_else(|| step_oldest_route_v6(a, b))
+        .or_else(|| step_bgp_id_v6(a, b))
+        .or_else(|| step_peer_ip_v6(a, b))
+        .unwrap_or(Ordering::Equal)
+}
+
+pub fn select_best_v6(routes: &[RouteV6], always_compare_med: bool) -> Option<&RouteV6> {
+    routes.iter().max_by(|a, b| compare_routes_v6(a, b, always_compare_med))
 }
 
 fn step_local_pref(a: &Route, b: &Route) -> Option<Ordering> {
@@ -90,6 +109,80 @@ fn effective_bgp_id(route: &Route) -> u32 {
 }
 
 fn step_peer_ip(a: &Route, b: &Route) -> Option<Ordering> {
+    let ip_a = a.peer_info.peer_addr.ip();
+    let ip_b = b.peer_info.peer_addr.ip();
+    if ip_a != ip_b { Some(ip_b.cmp(&ip_a)) } else { None } // lower wins → reverse
+}
+
+// ── IPv6 step functions ───────────────────────────────────────────────────────
+
+fn step_local_pref_v6(a: &RouteV6, b: &RouteV6) -> Option<Ordering> {
+    let la = a.local_pref();
+    let lb = b.local_pref();
+    if la != lb { Some(la.cmp(&lb)) } else { None }
+}
+
+fn step_as_path_length_v6(a: &RouteV6, b: &RouteV6) -> Option<Ordering> {
+    let la = a.as_path().map(|p| p.as_path_length()).unwrap_or(0);
+    let lb = b.as_path().map(|p| p.as_path_length()).unwrap_or(0);
+    if la != lb { Some(lb.cmp(&la)) } else { None } // shorter wins → reverse
+}
+
+fn step_origin_v6(a: &RouteV6, b: &RouteV6) -> Option<Ordering> {
+    match (a.origin(), b.origin()) {
+        (Some(oa), Some(ob)) if oa != ob => Some(ob.cmp(&oa)), // lower value wins → reverse
+        _ => None,
+    }
+}
+
+fn step_med_v6(a: &RouteV6, b: &RouteV6, always_compare_med: bool) -> Option<Ordering> {
+    let should_compare = if always_compare_med {
+        true
+    } else {
+        matches!(
+            (a.neighboring_as(), b.neighboring_as()),
+            (Some(as_a), Some(as_b)) if as_a == as_b
+        )
+    };
+    if !should_compare { return None; }
+    let ma = a.med().unwrap_or(0);
+    let mb = b.med().unwrap_or(0);
+    if ma != mb { Some(mb.cmp(&ma)) } else { None } // lower MED wins → reverse
+}
+
+fn step_ebgp_over_ibgp_v6(a: &RouteV6, b: &RouteV6) -> Option<Ordering> {
+    match (a.source.is_ebgp(), b.source.is_ebgp()) {
+        (true, false) => Some(Ordering::Greater),
+        (false, true) => Some(Ordering::Less),
+        _ => None,
+    }
+}
+
+fn step_oldest_route_v6(a: &RouteV6, b: &RouteV6) -> Option<Ordering> {
+    if a.received_at != b.received_at {
+        Some(b.received_at.cmp(&a.received_at))
+    } else {
+        None
+    }
+}
+
+fn step_bgp_id_v6(a: &RouteV6, b: &RouteV6) -> Option<Ordering> {
+    let id_a = effective_bgp_id_v6(a);
+    let id_b = effective_bgp_id_v6(b);
+    if id_a != id_b { Some(id_b.cmp(&id_a)) } else { None } // lower wins → reverse
+}
+
+/// RFC 4456 §8: use ORIGINATOR_ID when present, else peer BGP ID.
+fn effective_bgp_id_v6(route: &RouteV6) -> u32 {
+    for attr in &route.attributes {
+        if let PathAttribute::OriginatorId(id) = attr {
+            return u32::from_be_bytes(id.octets());
+        }
+    }
+    u32::from_be_bytes(route.peer_info.bgp_id.octets())
+}
+
+fn step_peer_ip_v6(a: &RouteV6, b: &RouteV6) -> Option<Ordering> {
     let ip_a = a.peer_info.peer_addr.ip();
     let ip_b = b.peer_info.peer_addr.ip();
     if ip_a != ip_b { Some(ip_b.cmp(&ip_a)) } else { None } // lower wins → reverse
@@ -472,5 +565,89 @@ mod tests {
         let routes = vec![a, b];
         // Must return Some (not None or panic)
         assert!(select_best(&routes, false).is_some());
+    }
+
+    // ========== select_best_v6 ==========
+
+    use crate::rib::types::RouteV6;
+    use ipnetwork::Ipv6Network;
+    use std::net::Ipv6Addr;
+
+    fn make_v6_prefix() -> Ipv6Network {
+        Ipv6Network::new(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32).unwrap()
+    }
+
+    fn make_ibgp_route_v6(attrs: Vec<PathAttribute>, bgp_id: Ipv4Addr, peer_ip: Ipv4Addr, received_at: Instant) -> RouteV6 {
+        use crate::rib::types::RouteSource;
+        RouteV6 {
+            prefix: make_v6_prefix(),
+            attributes: attrs,
+            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            peer_info: make_peer_info(bgp_id, peer_ip),
+            received_at,
+            is_stale: false,
+        }
+    }
+
+    fn make_ebgp_route_v6(attrs: Vec<PathAttribute>, remote_as: u32, bgp_id: Ipv4Addr, peer_ip: Ipv4Addr, received_at: Instant) -> RouteV6 {
+        use crate::rib::types::RouteSource;
+        RouteV6 {
+            prefix: make_v6_prefix(),
+            attributes: attrs,
+            source: RouteSource::Ebgp { remote_as },
+            peer_info: make_peer_info(bgp_id, peer_ip),
+            received_at,
+            is_stale: false,
+        }
+    }
+
+    #[test]
+    fn select_best_v6_empty_returns_none() {
+        let routes: Vec<RouteV6> = vec![];
+        assert!(select_best_v6(&routes, false).is_none());
+    }
+
+    #[test]
+    fn select_best_v6_higher_local_pref_wins() {
+        let t = now();
+        let a = make_ibgp_route_v6(vec![PathAttribute::LocalPref(200)], default_bgp_id(), default_peer_ip(), t);
+        let b = make_ibgp_route_v6(vec![PathAttribute::LocalPref(100)], default_bgp_id(), default_peer_ip(), t);
+        let routes = vec![a, b];
+        let best = select_best_v6(&routes, false).unwrap();
+        assert_eq!(best.local_pref(), 200);
+    }
+
+    #[test]
+    fn select_best_v6_shorter_as_path_wins() {
+        let t = now();
+        let a = make_ibgp_route_v6(
+            vec![
+                PathAttribute::LocalPref(100),
+                PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
+            ],
+            default_bgp_id(), default_peer_ip(), t,
+        );
+        let b = make_ibgp_route_v6(
+            vec![
+                PathAttribute::LocalPref(100),
+                PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001, 65002])])),
+            ],
+            default_bgp_id(), default_peer_ip(), t,
+        );
+        let routes = vec![b, a.clone()];
+        let best = select_best_v6(&routes, false).unwrap();
+        // Best has the shorter AS_PATH (length 1)
+        let len = best.as_path().map(|p| p.as_path_length()).unwrap_or(0);
+        assert_eq!(len, 1);
+    }
+
+    #[test]
+    fn select_best_v6_ebgp_beats_ibgp() {
+        let t = now();
+        let ebgp = make_ebgp_route_v6(vec![], 65001, default_bgp_id(), default_peer_ip(), t);
+        let ibgp = make_ibgp_route_v6(vec![], default_bgp_id(), default_peer_ip(), t);
+        let routes = vec![ibgp, ebgp];
+        let best = select_best_v6(&routes, false).unwrap();
+        assert!(best.source.is_ebgp());
     }
 }

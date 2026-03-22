@@ -8,7 +8,8 @@ use crate::bgp::attributes::{PathAttribute, AsPath, AsPathSegment};
 use crate::bgp::update::{ParsedUpdate, encode_update, reconstruct_as4_path};
 use crate::rib::types::{Route, RouteSource, PeerInfo};
 use crate::rib::{AdjRibIn, LocRib, AdjRibOut};
-use crate::decision::select_best;
+use crate::rib::{AdjRibInV6, LocRibV6, AdjRibOutV6};
+use crate::decision::{select_best, select_best_v6};
 use crate::config::types::RouterConfig;
 use crate::policy::{self, PolicyDb, PeerPolicyConfig};
 use crate::fib::FibCommand;
@@ -80,6 +81,9 @@ pub struct RibManager {
     adj_rib_in: AdjRibIn,
     loc_rib: LocRib,
     adj_rib_out: AdjRibOut,
+    adj_rib_in_v6: AdjRibInV6,
+    loc_rib_v6: LocRibV6,
+    adj_rib_out_v6: AdjRibOutV6,
     rx: mpsc::Receiver<RibCommand>,
     peer_senders: HashMap<SocketAddr, mpsc::Sender<crate::session::PeerCommand>>,
     /// Per-peer capability info for outbound encoding (peer_is_4byte lookup).
@@ -125,6 +129,9 @@ impl RibManager {
             adj_rib_in: AdjRibIn::new(),
             loc_rib: LocRib::new(),
             adj_rib_out: AdjRibOut::new(),
+            adj_rib_in_v6: AdjRibInV6::new(),
+            loc_rib_v6: LocRibV6::new(),
+            adj_rib_out_v6: AdjRibOutV6::new(),
             rx,
             peer_senders: HashMap::new(),
             peer_capabilities: HashMap::new(),
