@@ -86,7 +86,7 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 - Success means running as a router in a simulated ISP topology handling real traffic flows
 - BGP is the starting protocol — it's the most interesting for ISP operations and holds the internet together
 - Testing strategy: unit tests for protocol logic + virtual lab for end-to-end validation
-- Shipped v1.0 (core BGP), v1.1 (production readiness), v2.0 (GR + auth) — 13,487 LOC Rust, 361 tests passing
+- Shipped v1.0 (core BGP), v1.1 (production readiness), v2.0 (GR + auth) — 13,530 LOC Rust, 364 tests passing
 
 ## Constraints
 
@@ -131,7 +131,7 @@ v2.0 Graceful Restart & Session Hardening shipped. The router is a fully RFC-com
 - NOTIFICATION-based GR (RFC 8538) — Hard Reset distinction, graceful CEASE handling
 - GR and Auth observability via gRPC GetOperationalState
 
-**Stats:** 13,487 LOC Rust, 361 tests passing, 3 milestones shipped (v1.0, v1.1, v2.0)
+**Stats:** 13,530 LOC Rust, 364 tests passing, 3 milestones shipped (v1.0, v1.1, v2.0)
 
 ---
 *Last updated: 2026-03-22 after v2.0 milestone complete*

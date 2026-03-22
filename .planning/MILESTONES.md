@@ -2,9 +2,11 @@
 
 ## v2.0 Graceful Restart & Session Hardening (Shipped: 2026-03-22)
 
-**Phases completed:** 4 phases, 9 plans
-**Tests:** 306 → 361 (+55 new tests)
-**LOC:** 11,209 → 13,487 Rust (+2,278 LOC)
+**Phases completed:** 4 phases (13–16), 9 plans, 15 tasks
+**Tests:** 306 → 364 (+58 new tests)
+**LOC:** 11,209 → 13,530 Rust (+2,321 LOC)
+**Timeline:** 3 days (2026-03-19 → 2026-03-22)
+**Git range:** `feat(13-01)` → `feat(16-01)`
 
 **Key accomplishments:**
 
@@ -16,6 +18,7 @@
 - GR/Auth observability — per-peer GR state and TCP-MD5 status in gRPC GetOperationalState
 
 **Known gaps (tech debt):**
+
 - GR-15: BoRR/EoRR handler doesn't gate on peer_supports_enhanced_route_refresh (operationally benign per RFC 7313 §4)
 - Containerlab GR integration tests deferred (test infrastructure complete)
 
