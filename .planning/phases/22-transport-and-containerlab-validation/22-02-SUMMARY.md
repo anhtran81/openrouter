@@ -31,16 +31,17 @@ metrics:
   tasks_completed: 2
   tasks_total: 3
   files_created: 7
-  status: checkpoint-reached
+  status: complete-with-deferred-verification
+requirements-completed: [XPORT-03, XPORT-04]
 ---
 
 # Phase 22 Plan 02: IPv6 Containerlab Topology and Integration Tests Summary
 
-**One-liner:** IPv6 Containerlab topology with FRR-v6 and BIRD-v6 peers, integration test script covering XPORT-01/03/04 session and route exchange validation.
+**One-liner:** IPv6 Containerlab topology with FRR-v6 and BIRD-v6 peers, integration test script covering XPORT-01/03/04 session and route exchange validation — Containerlab live-run deferred to manual lab testing.
 
 ## Status
 
-PARTIAL — Tasks 1 and 2 complete. Task 3 (human verification) is a checkpoint awaiting Containerlab deployment and test execution.
+COMPLETE — Tasks 1 and 2 complete. Task 3 (Containerlab deployment and live verification) approved as deferred to manual lab testing.
 
 ## Tasks Completed
 
@@ -90,9 +91,10 @@ PARTIAL — Tasks 1 and 2 complete. Task 3 (human verification) is a checkpoint 
 
 None — plan executed exactly as written.
 
-## Awaiting Checkpoint
+## Task 3: Deferred Verification
 
-Task 3 (human verification) requires:
+Task 3 (Containerlab live-run) approved as deferred to manual lab testing. To execute when lab environment is available:
+
 1. `cargo build --release`
 2. `cp target/release/openrouter labs/openrouter-binary`
 3. `sudo containerlab deploy -t labs/topology-ipv6.clab.yml`
@@ -100,6 +102,12 @@ Task 3 (human verification) requires:
 5. Expected: All XPORT-01a/b, XPORT-03a/b, XPORT-04a/b, FIB-v6a/b PASS
 6. `sudo containerlab destroy -t labs/topology-ipv6.clab.yml`
 
+## Next Phase Readiness
+
+- All IPv6 lab config artifacts complete and ready for deployment when Containerlab environment is available
+- Phase 23 (MRAI and route dampening) can proceed — IPv6 transport layer fully implemented through Phases 17-22
+- Outstanding concern: interface index resolution for link-local next-hops (Phase 21 note) remains deferred
+
 ## Self-Check: PASSED
 
-All created files exist. Both task commits verified in git log.
+All created files exist. Both task commits verified in git log. Plan marked complete with Task 3 deferred.

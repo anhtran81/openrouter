@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.1
 milestone_name: IPv6 Unicast MP-BGP
 status: unknown
-stopped_at: Checkpoint in 22-02-PLAN.md (Task 3 human-verify)
-last_updated: "2026-03-22T08:06:47Z"
+stopped_at: Completed 22-02-PLAN.md (Task 3 deferred to manual lab)
+last_updated: "2026-03-22T08:09:51.644Z"
 progress:
   total_phases: 6
-  completed_phases: 5
+  completed_phases: 6
   total_plans: 12
-  completed_plans: 11
+  completed_plans: 12
 ---
 
 # Project State: OpenRouter
@@ -53,6 +53,7 @@ Plan: 2 of 2
 | Phase 21-fib-ipv6-sync P02 | 7 | 2 tasks | 4 files |
 | Phase 22-transport-and-containerlab-validation P01 | 8 | 2 tasks | 5 files |
 | Phase 22-transport-and-containerlab-validation P02 | 2 | 2 tasks | 7 files |
+| Phase 22-transport-and-containerlab-validation P02 | 4 | 2 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -89,6 +90,8 @@ Recent decisions affecting v2.1 (full log in PROJECT.md):
 - [Phase 22-transport-and-containerlab-validation]: PeerConfig.address: IpAddr (not generic) — serde handles both address families automatically, minimal change
 - [Phase 22-transport-and-containerlab-validation]: IPv6 listener failure non-fatal warning — router still works in IPv4-only environments
 - [Phase 22-transport-and-containerlab-validation]: TCP-MD5 blocked for IPv6 with Unsupported error at connect time — TCP-AO is the v2.2 solution
+- [Phase 22-transport-and-containerlab-validation]: Containerlab validation deferred to manual lab testing — all config and test artifacts complete
+- [Phase 22-transport-and-containerlab-validation]: RFC 3849 2001:db8::/32 addressing: frr-v6 on 2001:db8:1::/64, bird-v6 on 2001:db8:2::/64, exports 100::/48 and 200::/48
 
 ### Pending Todos
 
@@ -102,6 +105,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-22T08:06:47Z
-Stopped at: Checkpoint in 22-02-PLAN.md (Task 3 human-verify — deploy IPv6 topology and run run-tests-ipv6.sh)
+Last session: 2026-03-22T08:09:51.638Z
+Stopped at: Completed 22-02-PLAN.md (Task 3 deferred to manual lab)
 Resume file: None

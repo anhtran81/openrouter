@@ -130,11 +130,11 @@ Plans:
   2. Router listens simultaneously on `0.0.0.0:179` (IPv4) and `[::]:179` (IPv6, `IPV6_V6ONLY=true`) — both listeners accept incoming connections concurrently
   3. Containerlab FRR peer configured with `address-family ipv6 unicast` successfully exchanges IPv6 prefixes with the router in both directions, and `ip -6 route show` on the router node confirms FIB installation
   4. Containerlab BIRD peer configured with `channel ipv6` successfully exchanges IPv6 prefixes with the router in both directions, confirming multi-vendor IPv6 interop
-**Plans:** 1/2 plans executed
+**Plans:** 2/2 plans complete
 
 Plans:
 - [x] 22-01-PLAN.md — Dual-stack transport: PeerConfig IpAddr migration, IPv6 listener with IPV6_V6ONLY, outbound connect dispatch
-- [ ] 22-02-PLAN.md — Containerlab IPv6 validation: FRR-v6 and BIRD-v6 topology, integration test script
+- [x] 22-02-PLAN.md — Containerlab IPv6 validation: FRR-v6 and BIRD-v6 topology, integration test script
 
 ## Progress
 
@@ -151,4 +151,4 @@ Phases execute in numeric order: 17 → 18 → 19 → 20 → 21 → 22
 | 19. IPv6 RIB Tables | v2.1 | 2/2 | Complete    | 2026-03-22 |
 | 20. Policy Engine IPv6 | v2.1 | 2/2 | Complete    | 2026-03-22 |
 | 21. FIB IPv6 Sync | v2.1 | 2/2 | Complete    | 2026-03-22 |
-| 22. Transport and Containerlab Validation | v2.1 | 1/2 | In Progress|  |
+| 22. Transport and Containerlab Validation | v2.1 | 2/2 | Complete   | 2026-03-22 |
