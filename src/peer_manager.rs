@@ -53,6 +53,23 @@ pub fn resolve_collision(
 }
 
 // ============================================================================
+// IPv6 listener helper
+// ============================================================================
+
+/// Build an IPv6 TCP listener with IPV6_V6ONLY=true so it coexists with the IPv4 listener on the same port.
+fn build_v6_listener(bind_addr: SocketAddr) -> std::io::Result<TcpListener> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
+    socket.set_reuse_address(true)?;
+    socket.set_only_v6(true)?; // IPV6_V6ONLY=true: allows IPv4 listener to coexist on port 179
+    socket.bind(&bind_addr.into())?;
+    socket.listen(128)?;
+    socket.set_nonblocking(true)?;
+    let std_listener: std::net::TcpListener = socket.into();
+    TcpListener::from_std(std_listener)
+}
+
+// ============================================================================
 // PeerManager
 // ============================================================================
 
@@ -66,7 +83,7 @@ pub struct PeerManager {
     router_config: RouterConfig,
     peer_tx: mpsc::Sender<PeerEvent>,   // Router coordinator's event channel
     pm_event_tx: Option<mpsc::Sender<PeerEvent>>, // PeerManager's own event channel (set in run())
-    sessions: HashMap<Ipv4Addr, SessionHandle>,
+    sessions: HashMap<IpAddr, SessionHandle>,
     rib_tx: Option<mpsc::Sender<RibCommand>>,
 }
 
@@ -103,8 +120,18 @@ impl PeerManager {
         // If any peer has a password configured, use socket2 to set per-peer MD5 keys
         // before binding so the kernel validates TCP-MD5 signatures on incoming SYNs.
         let listener = {
+            // TCP-MD5 only supported for IPv4 peers; IPv6 auth is TCP-AO (v2.2).
             let auth_peers: Vec<(Ipv4Addr, String)> = self.router_config.peers.iter()
-                .filter_map(|p| p.password.as_ref().map(|pw| (p.address, pw.clone())))
+                .filter_map(|p| {
+                    match (p.address, p.password.as_ref()) {
+                        (IpAddr::V4(v4), Some(pw)) => Some((v4, pw.clone())),
+                        (IpAddr::V6(_), Some(_)) => {
+                            tracing::warn!(peer = %p.address, "TCP-MD5 password ignored for IPv6 peer (TCP-AO is v2.2)");
+                            None
+                        }
+                        _ => None,
+                    }
+                })
                 .collect();
             if auth_peers.is_empty() {
                 match TcpListener::bind(("0.0.0.0", 179u16)).await {
@@ -133,18 +160,25 @@ impl PeerManager {
         };
         tracing::info!("PeerManager listening on port 179");
 
+        // Bind IPv6 listener on [::]:179 with IPV6_V6ONLY=true so both listeners coexist.
+        // Failure is non-fatal — IPv4 still works; IPv6 incoming connections are disabled.
+        let v6_listener: Option<TcpListener> = match build_v6_listener("[::]:179".parse().unwrap()) {
+            Ok(l) => {
+                tracing::info!("IPv6 listener bound on [::]:179 with IPV6_V6ONLY=true");
+                Some(l)
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to bind IPv6 listener on [::]:179 -- IPv6 incoming connections disabled");
+                None
+            }
+        };
+
         loop {
             tokio::select! {
                 accept_result = listener.accept() => {
                     match accept_result {
                         Ok((stream, peer_addr)) => {
-                            let peer_ip = match peer_addr.ip() {
-                                IpAddr::V4(ip) => ip,
-                                _ => {
-                                    tracing::warn!(?peer_addr, "rejected IPv6 connection (not supported in v1)");
-                                    continue;
-                                }
-                            };
+                            let peer_ip: IpAddr = peer_addr.ip();
                             // Whitelist check: only accept from configured peer addresses
                             let peer_config = self.router_config.peers.iter()
                                 .find(|p| p.address == peer_ip)
@@ -179,6 +213,39 @@ impl PeerManager {
                         }
                         Err(e) => {
                             tracing::error!(error = %e, "accept error on port 179");
+                        }
+                    }
+                }
+                accept_result = async { v6_listener.as_ref().unwrap().accept().await }, if v6_listener.is_some() => {
+                    match accept_result {
+                        Ok((stream, peer_addr)) => {
+                            let peer_ip: IpAddr = peer_addr.ip();
+                            // Whitelist check: only accept from configured IPv6 peer addresses
+                            let peer_config = self.router_config.peers.iter()
+                                .find(|p| p.address == peer_ip)
+                                .cloned();
+                            match peer_config {
+                                None => {
+                                    tracing::warn!(?peer_ip, "rejected TCP connection from unknown IPv6 peer");
+                                }
+                                Some(config) => {
+                                    let already_has_outgoing = self.sessions
+                                        .get(&peer_ip)
+                                        .map(|h| h.is_outgoing)
+                                        .unwrap_or(false);
+                                    if already_has_outgoing {
+                                        tracing::debug!(
+                                            ?peer_ip,
+                                            "collision: dropping inbound IPv6 connection, outgoing session already active"
+                                        );
+                                    } else {
+                                        self.spawn_peer(config, Some(stream), false).await;
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            tracing::error!(error = %e, "accept error on IPv6 port 179");
                         }
                     }
                 }
@@ -234,22 +301,34 @@ impl PeerManager {
             // pm_event_tx so the sessions map stays current.
             let local_address = config.local_address;
             tokio::spawn(async move {
-                let addr: SocketAddr = SocketAddr::new(peer_addr.into(), 179);
+                let addr: SocketAddr = SocketAddr::new(peer_addr, 179);
                 loop {
                     // Dispatch to the appropriate socket path based on password and local_address:
-                    // - TCP-MD5 path: socket2 sets key before connect() (kernel needs key at SYN time)
+                    // - TCP-MD5 path (IPv4 only): socket2 sets key before connect() (kernel needs key at SYN time)
                     // - Local-bind path: tokio TcpSocket with explicit source IP (peer validates source)
                     // - Plain path: tokio TcpStream::connect (no auth, no source binding)
                     let connect_result = match (config.password.as_deref(), local_address) {
+                        (Some(_pw), _) if peer_addr.is_ipv6() => {
+                            // TCP-MD5 not supported for IPv6 peers — return clear error
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::Unsupported,
+                                "TCP-MD5 not supported for IPv6 peers (use TCP-AO in v2.2)",
+                            ))
+                        }
                         (Some(pw), _) => {
                             // TCP-MD5 path: socket2 handles both optional bind and MD5 setsockopt.
-                            let local = local_address.map(|ip| SocketAddr::new(ip.into(), 0));
+                            let local = local_address.map(|ip| SocketAddr::new(ip, 0));
                             connect_with_md5(addr, local, pw).await
                         }
                         (None, Some(local_ip)) => {
-                            // Existing path: tokio TcpSocket with local bind for correct source IP.
-                            let bind_addr = SocketAddr::new(local_ip.into(), 0);
-                            match tokio::net::TcpSocket::new_v4() {
+                            // Bind to local_address; dispatch socket type based on address family.
+                            let bind_addr = SocketAddr::new(local_ip, 0);
+                            let socket_result = if peer_addr.is_ipv6() {
+                                tokio::net::TcpSocket::new_v6()
+                            } else {
+                                tokio::net::TcpSocket::new_v4()
+                            };
+                            match socket_result {
                                 Ok(socket) => match socket.bind(bind_addr) {
                                     Ok(()) => socket.connect(addr).await,
                                     Err(e) => {
@@ -325,19 +404,7 @@ impl PeerManager {
                 cmd_tx,
             } => {
                 tracing::info!(?peer_addr, ?negotiated_hold_time, "BGP session established");
-                let peer_ip = match peer_addr.ip() {
-                    IpAddr::V4(ip) => ip,
-                    _ => {
-                        // Still forward to Router even if IPv6
-                        let _ = self.peer_tx.send(PeerEvent::SessionEstablished {
-                            peer_addr,
-                            negotiated_hold_time,
-                            peer_open,
-                            cmd_tx,
-                        }).await;
-                        return;
-                    }
-                };
+                let peer_ip: IpAddr = peer_addr.ip();
                 if let Some(handle) = self.sessions.get_mut(&peer_ip) {
                     handle.peer_bgp_id = Some(peer_open.bgp_id);
                 }
