@@ -99,7 +99,11 @@ Plans:
   1. A prefix list entry configured with an IPv6 CIDR (e.g., `2001:db8::/32`) matches an IPv6 route and does not match any IPv4 route
   2. A route map with IPv4 prefix-list entries applied to an IPv6 route evaluates as non-matching (address-family guard prevents cross-family hits) â€” confirmed by unit test
   3. A route map `set` action targeting IPv6 next-hop updates the next-hop field in an IPv6 route without affecting IPv4 routes processed in the same pipeline
-**Plans**: TBD
+**Plans:** 2 plans
+
+Plans:
+- [ ] 20-01-PLAN.md — IPv6 prefix list types, matching functions, PolicyDb V6 field
+- [ ] 20-02-PLAN.md — Route map V6 evaluation with AF guard, manager wiring
 
 #### Phase 21: FIB IPv6 Sync
 
@@ -110,7 +114,11 @@ Plans:
   1. After best-path selection installs an IPv6 prefix into `LocRibV6`, `ip -6 route show` on the host shows the route with the correct next-hop gateway and metric
   2. After the advertising peer withdraws an IPv6 prefix (or the session drops), `ip -6 route show` confirms the route is removed from the kernel FIB
   3. An IPv6 route with a link-local next-hop (e.g., `fe80::1`) is installed with `RTA_OIF` set to the correct interface index â€” the route is resolvable and netlink does not return `ENODEV` or `EINVAL`
-**Plans**: TBD
+**Plans:** 2 plans
+
+Plans:
+- [ ] 20-01-PLAN.md — IPv6 prefix list types, matching functions, PolicyDb V6 field
+- [ ] 20-02-PLAN.md — Route map V6 evaluation with AF guard, manager wiring
 
 #### Phase 22: Transport and Containerlab Validation
 
@@ -122,7 +130,11 @@ Plans:
   2. Router listens simultaneously on `0.0.0.0:179` (IPv4) and `[::]:179` (IPv6, `IPV6_V6ONLY=true`) â€” both listeners accept incoming connections concurrently
   3. Containerlab FRR peer configured with `address-family ipv6 unicast` successfully exchanges IPv6 prefixes with the router in both directions, and `ip -6 route show` on the router node confirms FIB installation
   4. Containerlab BIRD peer configured with `channel ipv6` successfully exchanges IPv6 prefixes with the router in both directions, confirming multi-vendor IPv6 interop
-**Plans**: TBD
+**Plans:** 2 plans
+
+Plans:
+- [ ] 20-01-PLAN.md — IPv6 prefix list types, matching functions, PolicyDb V6 field
+- [ ] 20-02-PLAN.md — Route map V6 evaluation with AF guard, manager wiring
 
 ## Progress
 
