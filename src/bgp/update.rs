@@ -1,5 +1,5 @@
-use std::net::Ipv4Addr;
-use ipnetwork::Ipv4Network;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use ipnetwork::{Ipv4Network, Ipv6Network};
 use crate::bgp::attributes::{
     AttrFlags, AsPath, AsPathSegment, LargeCommunity, Origin, PathAttribute, UpdateParseError,
     attr_type, community,
@@ -620,6 +620,11 @@ fn encode_attribute(attr: &PathAttribute) -> Vec<u8> {
         }
         PathAttribute::Unknown { flags, type_code, value } => {
             encode_attr_tlv(*flags, *type_code, value)
+        }
+        // MP_REACH_NLRI and MP_UNREACH_NLRI are inbound-only in this implementation;
+        // outbound encoding is handled by the session advertisement path (future phase).
+        PathAttribute::MpReachNlri { .. } | PathAttribute::MpUnreachNlri { .. } => {
+            vec![]
         }
     }
 }
@@ -1362,6 +1367,190 @@ mod tests {
             }
             None => panic!("AS_PATH must be present"),
         }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Helper: wrap attr bytes in a minimal UPDATE body (no withdrawn, no NLRI)
+    // ─────────────────────────────────────────────────────────────────────
+    fn build_update_with_attrs(attr_bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&0u16.to_be_bytes()); // withdrawn_len = 0
+        out.extend_from_slice(&(attr_bytes.len() as u16).to_be_bytes());
+        out.extend_from_slice(attr_bytes);
+        out
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Tests: MP_REACH_NLRI (type 14) and MP_UNREACH_NLRI (type 15) — RFC 4760
+    // ─────────────────────────────────────────────────────────────────────
+
+    /// Build MP_REACH_NLRI attribute TLV with 16-byte next-hop.
+    fn mp_reach_attr_16byte(afi: u16, safi: u8, nh: Ipv6Addr, nlri_prefix: Option<(u8, Ipv6Addr)>) -> Vec<u8> {
+        let mut value = Vec::new();
+        value.extend_from_slice(&afi.to_be_bytes());  // AFI
+        value.push(safi);                              // SAFI
+        value.push(16u8);                              // next-hop len = 16
+        value.extend_from_slice(&nh.octets());         // 16-byte next-hop
+        value.push(0u8);                               // SNPA count = 0
+        if let Some((plen, addr)) = nlri_prefix {
+            let octets = ((plen as usize) + 7) / 8;
+            value.push(plen);
+            value.extend_from_slice(&addr.octets()[..octets]);
+        }
+        attr_tlv(0x80, attr_type::MP_REACH_NLRI, &value) // OPTIONAL, type 14
+    }
+
+    /// Build MP_REACH_NLRI attribute TLV with 32-byte next-hop (global + link-local).
+    fn mp_reach_attr_32byte(afi: u16, safi: u8, global: Ipv6Addr, ll: Ipv6Addr, nlri_prefix: Option<(u8, Ipv6Addr)>) -> Vec<u8> {
+        let mut value = Vec::new();
+        value.extend_from_slice(&afi.to_be_bytes());
+        value.push(safi);
+        value.push(32u8);                              // next-hop len = 32
+        value.extend_from_slice(&global.octets());     // first 16 bytes: global
+        value.extend_from_slice(&ll.octets());         // next 16 bytes: link-local
+        value.push(0u8);                               // SNPA count = 0
+        if let Some((plen, addr)) = nlri_prefix {
+            let octets = ((plen as usize) + 7) / 8;
+            value.push(plen);
+            value.extend_from_slice(&addr.octets()[..octets]);
+        }
+        attr_tlv(0x80, attr_type::MP_REACH_NLRI, &value)
+    }
+
+    /// Build MP_UNREACH_NLRI attribute TLV.
+    fn mp_unreach_attr(afi: u16, safi: u8, withdrawn: &[(u8, Ipv6Addr)]) -> Vec<u8> {
+        let mut value = Vec::new();
+        value.extend_from_slice(&afi.to_be_bytes());
+        value.push(safi);
+        for &(plen, addr) in withdrawn {
+            let octets = ((plen as usize) + 7) / 8;
+            value.push(plen);
+            value.extend_from_slice(&addr.octets()[..octets]);
+        }
+        attr_tlv(0x80, attr_type::MP_UNREACH_NLRI, &value) // OPTIONAL, type 15
+    }
+
+    #[test]
+    fn parse_mp_reach_nlri_16byte_nexthop() {
+        let nh: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let nlri_addr: Ipv6Addr = "2001:db8::".parse().unwrap();
+        let attr = mp_reach_attr_16byte(2, 1, nh, Some((32, nlri_addr)));
+        let body = build_update_with_attrs(&attr);
+        let result = parse_update(&body, false).expect("should parse MP_REACH_NLRI with 16-byte next-hop");
+        let found = result.attributes.iter().any(|a| matches!(a,
+            PathAttribute::MpReachNlri { afi: 2, safi: 1, next_hop_global, next_hop_link_local: None, nlri }
+            if *next_hop_global == nh && nlri.len() == 1
+        ));
+        assert!(found, "Expected MpReachNlri with 16-byte nh, got: {:?}", result.attributes);
+    }
+
+    #[test]
+    fn parse_mp_reach_nlri_32byte_nexthop() {
+        let global: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let ll: Ipv6Addr = "fe80::1".parse().unwrap();
+        let nlri_addr: Ipv6Addr = "2001:db8::".parse().unwrap();
+        let attr = mp_reach_attr_32byte(2, 1, global, ll, Some((32, nlri_addr)));
+        let body = build_update_with_attrs(&attr);
+        let result = parse_update(&body, false).expect("should parse MP_REACH_NLRI with 32-byte next-hop");
+        let found = result.attributes.iter().any(|a| matches!(a,
+            PathAttribute::MpReachNlri { afi: 2, safi: 1, next_hop_global, next_hop_link_local: Some(link_local), nlri }
+            if *next_hop_global == global && *link_local == ll && nlri.len() == 1
+        ));
+        assert!(found, "Expected MpReachNlri with 32-byte nh, got: {:?}", result.attributes);
+    }
+
+    #[test]
+    fn parse_mp_reach_nlri_ll_only_pattern() {
+        // FRR/BIRD pattern: 32-byte next-hop with :: (unspecified) global + fe80::42 link-local
+        // Should normalize to: next_hop_global = fe80::42, next_hop_link_local = None
+        let unspecified = Ipv6Addr::UNSPECIFIED;
+        let ll: Ipv6Addr = "fe80::42".parse().unwrap();
+        let nlri_addr: Ipv6Addr = "2001:db8::".parse().unwrap();
+        let attr = mp_reach_attr_32byte(2, 1, unspecified, ll, Some((32, nlri_addr)));
+        let body = build_update_with_attrs(&attr);
+        let result = parse_update(&body, false).expect("should parse FRR/BIRD ll-only pattern");
+        let found = result.attributes.iter().any(|a| matches!(a,
+            PathAttribute::MpReachNlri { afi: 2, safi: 1, next_hop_global, next_hop_link_local: None, .. }
+            if *next_hop_global == ll
+        ));
+        assert!(found, "Expected MpReachNlri normalized to fe80::42 global, got: {:?}", result.attributes);
+    }
+
+    #[test]
+    fn parse_mp_unreach_nlri_with_prefixes() {
+        let p1: Ipv6Addr = "2001:db8:1::".parse().unwrap();
+        let p2: Ipv6Addr = "2001:db8:2::".parse().unwrap();
+        let attr = mp_unreach_attr(2, 1, &[(48, p1), (48, p2)]);
+        let body = build_update_with_attrs(&attr);
+        let result = parse_update(&body, false).expect("should parse MP_UNREACH_NLRI with prefixes");
+        let found = result.attributes.iter().any(|a| matches!(a,
+            PathAttribute::MpUnreachNlri { afi: 2, safi: 1, withdrawn }
+            if withdrawn.len() == 2
+        ));
+        assert!(found, "Expected MpUnreachNlri with 2 prefixes, got: {:?}", result.attributes);
+    }
+
+    #[test]
+    fn parse_ipv6_eor_marker() {
+        // IPv6 EoR: MP_UNREACH_NLRI with AFI=2, SAFI=1, empty withdrawn list
+        let attr = mp_unreach_attr(2, 1, &[]);
+        let body = build_update_with_attrs(&attr);
+        let result = parse_update(&body, false).expect("IPv6 EoR should parse without error");
+        let found = result.attributes.iter().any(|a| matches!(a,
+            PathAttribute::MpUnreachNlri { afi: 2, safi: 1, withdrawn }
+            if withdrawn.is_empty()
+        ));
+        assert!(found, "Expected empty MpUnreachNlri (EoR marker), got: {:?}", result.attributes);
+    }
+
+    #[test]
+    fn parse_mp_reach_nlri_bad_nhlen() {
+        // next-hop length = 8 (invalid, must be 16 or 32 for IPv6)
+        let nh_bytes = [0u8; 8];
+        let mut value = Vec::new();
+        value.extend_from_slice(&2u16.to_be_bytes()); // AFI=2
+        value.push(1u8);                               // SAFI=1
+        value.push(8u8);                               // nhlen=8 (INVALID)
+        value.extend_from_slice(&nh_bytes);
+        value.push(0u8);                               // SNPA=0
+        let attr = attr_tlv(0x80, attr_type::MP_REACH_NLRI, &value);
+        let body = build_update_with_attrs(&attr);
+        let result = parse_update(&body, false);
+        assert!(matches!(result, Err(UpdateParseError::AttributeDiscard)),
+            "Expected AttributeDiscard for bad nhlen=8, got: {:?}", result);
+    }
+
+    #[test]
+    fn parse_mp_reach_nlri_prefix_len_gt_128() {
+        // NLRI with prefix_len = 200 (> 128, invalid for IPv6)
+        let nh: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let mut value = Vec::new();
+        value.extend_from_slice(&2u16.to_be_bytes()); // AFI=2
+        value.push(1u8);                               // SAFI=1
+        value.push(16u8);                              // nhlen=16
+        value.extend_from_slice(&nh.octets());
+        value.push(0u8);                               // SNPA=0
+        value.push(200u8);                             // prefix_len=200 (INVALID)
+        let attr = attr_tlv(0x80, attr_type::MP_REACH_NLRI, &value);
+        let body = build_update_with_attrs(&attr);
+        let result = parse_update(&body, false);
+        assert!(matches!(result, Err(UpdateParseError::TreatAsWithdraw)),
+            "Expected TreatAsWithdraw for prefix_len=200, got: {:?}", result);
+    }
+
+    #[test]
+    fn next_hop_and_mp_reach_nlri_rejected() {
+        // CODEC-05: UPDATE with both NextHop (type 3) and MpReachNlri must return TreatAsWithdraw
+        let nh_v4 = next_hop_attr("10.0.0.1".parse().unwrap());
+        let nh_v6: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let mp_reach = mp_reach_attr_16byte(2, 1, nh_v6, None);
+        let mut attr_bytes = Vec::new();
+        attr_bytes.extend_from_slice(&nh_v4);
+        attr_bytes.extend_from_slice(&mp_reach);
+        let body = build_update_with_attrs(&attr_bytes);
+        let result = parse_update(&body, false);
+        assert!(matches!(result, Err(UpdateParseError::TreatAsWithdraw)),
+            "Expected TreatAsWithdraw for NextHop+MpReachNlri conflict (CODEC-05), got: {:?}", result);
     }
 
     // Test 13: round-trip encode/parse

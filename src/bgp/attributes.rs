@@ -1,5 +1,6 @@
 use bitflags::bitflags;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use ipnetwork::Ipv6Network;
 use crate::bgp::messages::NotificationMessage;
 
 bitflags! {
@@ -27,6 +28,8 @@ pub mod attr_type {
     pub const AS4_PATH: u8        = 17;
     pub const AS4_AGGREGATOR: u8  = 18;
     pub const LARGE_COMMUNITY: u8 = 32;
+    pub const MP_REACH_NLRI: u8   = 14;
+    pub const MP_UNREACH_NLRI: u8 = 15;
 }
 
 pub mod community {
@@ -97,6 +100,23 @@ pub enum PathAttribute {
     As4Path(AsPath),
     /// RFC 6793: AS4_AGGREGATOR — carries 4-byte ASN aggregator for 2-byte-only peers.
     As4Aggregator { asn: u32, addr: Ipv4Addr },
+    /// RFC 4760 section 3: MP_REACH_NLRI -- carries IPv6 next-hop and advertised prefixes.
+    /// Flags: OPTIONAL | NON-TRANSITIVE (0x80).
+    MpReachNlri {
+        afi: u16,
+        safi: u8,
+        next_hop_global: Ipv6Addr,
+        /// RFC 2545 section 2: present only for eBGP on directly connected IPv6 link.
+        next_hop_link_local: Option<Ipv6Addr>,
+        nlri: Vec<Ipv6Network>,
+    },
+    /// RFC 4760 section 4: MP_UNREACH_NLRI -- carries withdrawn IPv6 prefixes.
+    /// Flags: OPTIONAL | NON-TRANSITIVE (0x80).
+    MpUnreachNlri {
+        afi: u16,
+        safi: u8,
+        withdrawn: Vec<Ipv6Network>,
+    },
     /// Unknown attribute — preserved for optional-transitive forwarding.
     Unknown { flags: u8, type_code: u8, value: Vec<u8> },
 }
