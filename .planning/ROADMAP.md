@@ -133,8 +133,8 @@ Plans:
 **Plans:** 2 plans
 
 Plans:
-- [ ] 22-01-PLAN.md — TBD
-- [ ] 22-02-PLAN.md — TBD
+- [ ] 22-01-PLAN.md — Dual-stack transport: PeerConfig IpAddr migration, IPv6 listener with IPV6_V6ONLY, outbound connect dispatch
+- [ ] 22-02-PLAN.md — Containerlab IPv6 validation: FRR-v6 and BIRD-v6 topology, integration test script
 
 ## Progress
 
@@ -151,4 +151,4 @@ Phases execute in numeric order: 17 → 18 → 19 → 20 → 21 → 22
 | 19. IPv6 RIB Tables | v2.1 | 2/2 | Complete    | 2026-03-22 |
 | 20. Policy Engine IPv6 | v2.1 | 2/2 | Complete    | 2026-03-22 |
 | 21. FIB IPv6 Sync | v2.1 | 2/2 | Complete    | 2026-03-22 |
-| 22. Transport and Containerlab Validation | v2.1 | 0/TBD | Not started | - |
+| 22. Transport and Containerlab Validation | v2.1 | 0/2 | Not started | - |
