@@ -147,7 +147,9 @@ v2.0 Graceful Restart & Session Hardening shipped. The router is a fully RFC-com
 - NOTIFICATION-based GR (RFC 8538) — Hard Reset distinction, graceful CEASE handling
 - GR and Auth observability via gRPC GetOperationalState
 
-**Stats:** 13,530 LOC Rust, 364 tests passing, 3 milestones shipped (v1.0, v1.1, v2.0)
+Phase 17 complete — IPv6 wire codec: MP_REACH_NLRI/MP_UNREACH_NLRI parse+encode with RFC 4760/2545 compliance, CODEC-05 conflict check. 14 new tests.
+
+**Stats:** ~13,800 LOC Rust, 377 tests passing, 3 milestones shipped (v1.0, v1.1, v2.0), v2.1 in progress
 
 ## Evolution
 
