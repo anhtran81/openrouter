@@ -23,6 +23,15 @@ enable_ipv6 = true
 inbound_route_map = "PERMIT-ALL"
 outbound_route_map = "PERMIT-ALL"
 
+[[peers]]
+address = "2001:db8:3::2"
+remote_as = 65008
+hold_time = 90
+local_address = "2001:db8:3::1"
+enable_ipv6 = true
+inbound_route_map = "PERMIT-ALL"
+outbound_route_map = "PERMIT-ALL"
+
 [[route_maps]]
 name = "PERMIT-ALL"
 

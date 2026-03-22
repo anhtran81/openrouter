@@ -32,6 +32,12 @@ topology:
         - ip addr add 2001:db8:2::2/64 dev eth1
         - ip link set eth1 up
 
+    xrd-v6:
+      kind: cisco_xrd
+      image: ios-xr/xrd-control-plane:24.4.1
+      startup-config: ./xrd-v6/startup.cfg
+
   links:
     - endpoints: ["openrouter:eth1", "frr-v6:eth1"]
     - endpoints: ["openrouter:eth2", "bird-v6:eth1"]
+    - endpoints: ["openrouter:eth3", "xrd-v6:Gi0-0-0-0"]

@@ -13,8 +13,10 @@ fi
 
 ip addr add 2001:db8:1::1/64 dev eth1 2>/dev/null
 ip addr add 2001:db8:2::1/64 dev eth2 2>/dev/null
+ip addr add 2001:db8:3::1/64 dev eth3 2>/dev/null
 ip link set eth1 up
 ip link set eth2 up
+ip link set eth3 up
 sysctl -w net.ipv6.conf.all.forwarding=1
 
 echo "IPv6 IPs configured, starting OpenRouter..."
