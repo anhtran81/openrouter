@@ -31,8 +31,8 @@ Requirements for IPv6 Unicast MP-BGP. Each maps to roadmap phases.
 ### Policy Engine
 
 - [x] **POL-01**: Prefix lists can match IPv6 prefixes
-- [ ] **POL-02**: Route maps apply address-family guards (IPv4 rules skip IPv6 routes and vice versa)
-- [ ] **POL-03**: Route maps can set/match IPv6 next-hop
+- [x] **POL-02**: Route maps apply address-family guards (IPv4 rules skip IPv6 routes and vice versa)
+- [x] **POL-03**: Route maps can set/match IPv6 next-hop
 
 ### FIB Sync
 
@@ -85,8 +85,8 @@ Requirements for IPv6 Unicast MP-BGP. Each maps to roadmap phases.
 | RIB-03 | Phase 19 | Complete |
 | RIB-04 | Phase 19 | Complete |
 | POL-01 | Phase 20 | Complete |
-| POL-02 | Phase 20 | Pending |
-| POL-03 | Phase 20 | Pending |
+| POL-02 | Phase 20 | Complete |
+| POL-03 | Phase 20 | Complete |
 | FIB-01 | Phase 21 | Pending |
 | FIB-02 | Phase 21 | Pending |
 | FIB-03 | Phase 21 | Pending |

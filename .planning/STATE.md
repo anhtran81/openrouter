@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.1
 milestone_name: IPv6 Unicast MP-BGP
 status: unknown
-stopped_at: Completed 20-01-PLAN.md
-last_updated: "2026-03-22T06:40:50.900Z"
+stopped_at: Completed 20-02-PLAN.md
+last_updated: "2026-03-22T07:05:57.772Z"
 progress:
   total_phases: 6
-  completed_phases: 3
+  completed_phases: 4
   total_plans: 8
-  completed_plans: 7
+  completed_plans: 8
 ---
 
 # Project State: OpenRouter
@@ -48,6 +48,7 @@ Plan: 2 of 2
 | Phase 19 P01 | 4 | 2 tasks | 8 files |
 | Phase 19-ipv6-rib-tables P02 | 20 | 2 tasks | 2 files |
 | Phase 20-policy-engine-ipv6 P01 | 4 | 2 tasks | 6 files |
+| Phase 20-policy-engine-ipv6 P02 | 3 | 2 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -74,6 +75,9 @@ Recent decisions affecting v2.1 (full log in PROJECT.md):
 - [Phase 19-ipv6-rib-tables]: Split-horizon in populate_adj_rib_out_v6: routes not advertised back to originating peer
 - [Phase 20-policy-engine-ipv6]: SetAction::NextHopV6 is no-op in IPv4 apply_set_actions — V6 route map wiring is Plan 20-02
 - [Phase 20-policy-engine-ipv6]: Parallel V6 types (PrefixListEntryV6, PrefixListV6) mirror IPv4 counterparts with Ipv6Network — compile-time AF isolation preserved
+- [Phase 20-policy-engine-ipv6]: AF guard implemented by looking up PrefixList name in prefix_lists_v6 only — IPv4-only names return false; no cross-family fallback
+- [Phase 20-policy-engine-ipv6]: apply_set_actions_v6 omits SetAction::NextHop arm entirely — prevents accidental IPv4 NH injection into V6 routes
+- [Phase 20-policy-engine-ipv6]: ipv6_pipeline_tests use iBGP peers (remote_as==local_as) to bypass RFC 8212 without needing route map setup
 
 ### Pending Todos
 
@@ -87,6 +91,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-22T06:40:50.894Z
-Stopped at: Completed 20-01-PLAN.md
+Last session: 2026-03-22T07:05:57.766Z
+Stopped at: Completed 20-02-PLAN.md
 Resume file: None

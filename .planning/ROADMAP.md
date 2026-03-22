@@ -99,11 +99,11 @@ Plans:
   1. A prefix list entry configured with an IPv6 CIDR (e.g., `2001:db8::/32`) matches an IPv6 route and does not match any IPv4 route
   2. A route map with IPv4 prefix-list entries applied to an IPv6 route evaluates as non-matching (address-family guard prevents cross-family hits) — confirmed by unit test
   3. A route map `set` action targeting IPv6 next-hop updates the next-hop field in an IPv6 route without affecting IPv4 routes processed in the same pipeline
-**Plans:** 1/2 plans executed
+**Plans:** 2/2 plans complete
 
 Plans:
 - [x] 20-01-PLAN.md � IPv6 prefix list types, matching functions, PolicyDb V6 field
-- [ ] 20-02-PLAN.md � Route map V6 evaluation with AF guard, manager wiring
+- [x] 20-02-PLAN.md � Route map V6 evaluation with AF guard, manager wiring
 
 #### Phase 21: FIB IPv6 Sync
 
@@ -117,7 +117,7 @@ Plans:
 **Plans:** 2 plans
 
 Plans:
-- [ ] 20-01-PLAN.md � IPv6 prefix list types, matching functions, PolicyDb V6 field
+- [x] 20-01-PLAN.md � IPv6 prefix list types, matching functions, PolicyDb V6 field
 - [ ] 20-02-PLAN.md � Route map V6 evaluation with AF guard, manager wiring
 
 #### Phase 22: Transport and Containerlab Validation
@@ -149,6 +149,6 @@ Phases execute in numeric order: 17 → 18 → 19 → 20 → 21 → 22
 | 17. Wire Codec | v2.1 | 2/2 | Complete    | 2026-03-22 |
 | 18. Capability Negotiation | v2.1 | 2/2 | Complete    | 2026-03-22 |
 | 19. IPv6 RIB Tables | v2.1 | 2/2 | Complete    | 2026-03-22 |
-| 20. Policy Engine IPv6 | v2.1 | 1/2 | In Progress|  |
+| 20. Policy Engine IPv6 | v2.1 | 2/2 | Complete   | 2026-03-22 |
 | 21. FIB IPv6 Sync | v2.1 | 0/TBD | Not started | - |
 | 22. Transport and Containerlab Validation | v2.1 | 0/TBD | Not started | - |
