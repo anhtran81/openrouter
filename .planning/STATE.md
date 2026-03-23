@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.2
 milestone_name: CLI & Operational Tooling
 status: Ready to plan
-stopped_at: Completed 23-02-PLAN.md
-last_updated: "2026-03-23T02:12:01.800Z"
+stopped_at: Completed 24-03-PLAN.md
+last_updated: "2026-03-23T02:52:40Z"
 progress:
   total_phases: 3
   completed_phases: 0
-  total_plans: 2
-  completed_plans: 1
+  total_plans: 3
+  completed_plans: 3
 ---
 
 # Project State: OpenRouter
@@ -19,12 +19,12 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-23)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Phase 23 — config-persistence
+**Current focus:** Phase 24 — interactive-cli
 
 ## Current Position
 
 Phase: 24
-Plan: Not started
+Plan: 03 (complete)
 
 ## Performance Metrics
 
@@ -47,6 +47,9 @@ Recent decisions affecting v2.2:
 - [Phase 23]: similar crate used for config_diff unified diff output; atomic save uses write-tmp+fsync+rename pattern
 - [Phase 23-02]: EditConfig does NOT update saved_config — only SaveConfig/ReloadConfig do, preserving correct diff semantics between startup and running config
 - [Phase 23-02]: ReloadConfig reuses existing SoftReconfig RibCommand path for applying delta without BGP session teardown
+- [Phase 24-03]: dispatch_command uses &[&str] slice pattern matching on tokenized input — no regex needed
+- [Phase 24-03]: CliMode unified from completer.rs local copy into prompt::CliMode after parallel plan development
+- [Phase 24-03]: exit in exec mode handled by REPL loop break, not dispatch_command — spawn_blocking closure needs direct break
 
 ### Pending Todos
 
@@ -60,6 +63,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-23T02:07:38.569Z
-Stopped at: Completed 23-02-PLAN.md
+Last session: 2026-03-23T02:52:40Z
+Stopped at: Completed 24-03-PLAN.md
 Resume file: None
