@@ -6,6 +6,9 @@ service ManagementService {
   rpc EditConfig (EditConfigRequest) returns (EditConfigResponse);
   rpc Get (GetRequest) returns (GetResponse);
   rpc SoftReconfigIn (SoftReconfigInRequest) returns (SoftReconfigInResponse);
+  rpc SaveConfig (SaveConfigRequest) returns (SaveConfigResponse);
+  rpc ShowDiff (ShowDiffRequest) returns (ShowDiffResponse);
+  rpc ReloadConfig (ReloadConfigRequest) returns (ReloadConfigResponse);
 }
 
 // ── Config messages ──────────────────────────────────────────────────────────
@@ -84,6 +87,29 @@ message SoftReconfigInRequest {
 }
 
 message SoftReconfigInResponse {
+  bool success = 1;
+  string error = 2;
+}
+
+// ── Config persistence messages ──────────────────────────────────────────────
+
+message SaveConfigRequest {}
+
+message SaveConfigResponse {
+  bool success = 1;
+  string error = 2;
+}
+
+message ShowDiffRequest {}
+
+message ShowDiffResponse {
+  string diff = 1;
+  string error = 2;
+}
+
+message ReloadConfigRequest {}
+
+message ReloadConfigResponse {
   bool success = 1;
   string error = 2;
 }
