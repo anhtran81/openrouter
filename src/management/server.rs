@@ -10,6 +10,9 @@ use openrouter_v1::{
     GetConfigRequest, GetConfigResponse, EditConfigRequest, EditConfigResponse,
     GetRequest, GetResponse,
     SoftReconfigInRequest, SoftReconfigInResponse,
+    SaveConfigRequest, SaveConfigResponse,
+    ShowDiffRequest, ShowDiffResponse,
+    ReloadConfigRequest, ReloadConfigResponse,
 };
 use tonic::{Request, Response, Status};
 use tokio::sync::mpsc;
@@ -74,6 +77,51 @@ impl ManagementService for ManagementServer {
         let ops = reply_rx.await
             .map_err(|_| Status::internal("no response from router"))?;
         Ok(Response::new(ops_state_to_proto_response(ops)))
+    }
+
+    async fn save_config(
+        &self,
+        _request: Request<SaveConfigRequest>,
+    ) -> Result<Response<SaveConfigResponse>, Status> {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        self.management_tx
+            .send(ManagementCommand::SaveConfig { reply_tx })
+            .await
+            .map_err(|_| Status::internal("management channel closed"))?;
+        match reply_rx.await.map_err(|_| Status::internal("no response"))? {
+            Ok(()) => Ok(Response::new(SaveConfigResponse { success: true, error: String::new() })),
+            Err(e) => Ok(Response::new(SaveConfigResponse { success: false, error: e })),
+        }
+    }
+
+    async fn show_diff(
+        &self,
+        _request: Request<ShowDiffRequest>,
+    ) -> Result<Response<ShowDiffResponse>, Status> {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        self.management_tx
+            .send(ManagementCommand::ShowDiff { reply_tx })
+            .await
+            .map_err(|_| Status::internal("management channel closed"))?;
+        match reply_rx.await.map_err(|_| Status::internal("no response"))? {
+            Ok(diff) => Ok(Response::new(ShowDiffResponse { diff, error: String::new() })),
+            Err(e) => Ok(Response::new(ShowDiffResponse { diff: String::new(), error: e })),
+        }
+    }
+
+    async fn reload_config(
+        &self,
+        _request: Request<ReloadConfigRequest>,
+    ) -> Result<Response<ReloadConfigResponse>, Status> {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        self.management_tx
+            .send(ManagementCommand::ReloadConfig { reply_tx })
+            .await
+            .map_err(|_| Status::internal("management channel closed"))?;
+        match reply_rx.await.map_err(|_| Status::internal("no response"))? {
+            Ok(()) => Ok(Response::new(ReloadConfigResponse { success: true, error: String::new() })),
+            Err(e) => Ok(Response::new(ReloadConfigResponse { success: false, error: e })),
+        }
     }
 
     async fn soft_reconfig_in(

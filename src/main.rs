@@ -29,12 +29,13 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
-    let config_str = std::fs::read_to_string(&cli.config)
-        .with_context(|| format!("failed to read config file {:?}", cli.config))?;
-    let mut config: config::types::RouterConfig = toml::from_str(&config_str)
-        .context("failed to parse config")?;
+    let config_path = cli.config.clone();
+    let mut config: config::types::RouterConfig = config::persistence::load_config(&config_path)
+        .with_context(|| format!("failed to load config from {:?}", config_path))?;
 
     // Validate TCP-MD5 passwords (RFC 2385 / TCP_MD5SIG_MAXKEYLEN = 80 bytes)
+    // Note: persistence::load_config also validates passwords, but we keep this
+    // for clear error messages at startup for the running config.
     for (i, peer) in config.peers.iter().enumerate() {
         if let Some(ref pw) = peer.password {
             if pw.is_empty() {
@@ -65,7 +66,7 @@ async fn main() -> Result<()> {
         .context("failed to register SIGTERM handler")?;
 
     tokio::select! {
-        _ = router::Router::new(config).run() => {
+        _ = router::Router::new(config, config_path).run() => {
             tracing::info!("router exited normally");
         }
         _ = tokio::signal::ctrl_c() => {
