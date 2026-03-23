@@ -66,20 +66,28 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 - ✓ IPv6 FIB sync via netlink — v2.1
 - ✓ IPv6 peer transport and Containerlab lab validation — v2.1
 
+<!-- Shipped in v2.2 and confirmed working -->
+
+- ✓ Interactive CLI with tab completion and show commands — v2.2
+- ✓ Configuration persistence (save/load/diff running vs startup) — v2.2
+- ✓ BFD session management for fast failure detection (RFC 5880) — v2.2
+
 ### Active
 
-<!-- v2.2 scope -->
+<!-- v2.3 scope -->
 
-- ✓ Interactive CLI with tab completion and show commands — v2.2 Phase 24
-- ✓ Configuration persistence (save/load/diff running vs startup) — v2.2 Phase 23
-- ✓ BFD session management for fast failure detection (RFC 5880) — v2.2 Phase 25
+- [ ] RPKI Route Origin Validation via RTR client (RFC 6811, RFC 8210)
+- [ ] BGP Add-Path for multiple paths per prefix (RFC 7911)
+- [ ] BGP Roles and OTC attribute for route leak prevention (RFC 9234)
+- [ ] GTSM/TTL Security for eBGP session hardening (RFC 5082)
+- [ ] Shutdown Communication with human-readable reason (RFC 8203)
 
 ### Out of Scope
 
 - OSPF/IS-IS — deferred to v3+ (BGP first approach)
 - MPLS/Segment Routing — deferred to v3+
 - Custom hardware/ASIC/FPGA acceleration — software only
-- BMP/RPKI — advanced BGP features for later
+- BMP — advanced BGP monitoring for later
 - Route Dampening (RFC 2439) — RIPE-580 discourages; over-suppresses legitimate routes
 - TCP-AO authentication (RFC 5925) — deferred until FRR interop verified and kernel 6.7+ stabilizes
 - Long-lived Graceful Restart (LLGR, RFC 9494) — beyond v2.0 scope
@@ -92,7 +100,7 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 - Success means running as a router in a simulated ISP topology handling real traffic flows
 - BGP is the starting protocol — it's the most interesting for ISP operations and holds the internet together
 - Testing strategy: unit tests for protocol logic + virtual lab for end-to-end validation
-- Shipped v1.0 (core BGP), v1.1 (production readiness), v2.0 (GR + auth), v2.1 (IPv6 MP-BGP), v2.2 (CLI + BFD) — 21,000 LOC Rust, 561 tests passing
+- Shipped v1.0 (core BGP), v1.1 (production readiness), v2.0 (GR + auth), v2.1 (IPv6 MP-BGP), v2.2 (CLI + BFD) — 21,200 LOC Rust, 561 tests passing
 - 5 milestones shipped, 25 phases, 46 plans executed
 
 ## Constraints
@@ -100,7 +108,7 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 - **Language**: Rust — non-negotiable, part of the learning goal
 - **Hardware**: Commodity x86 servers — no custom hardware
 - **Testing**: Must be testable against real BGP implementations (FRR, BIRD) in virtual labs
-- **Standards**: RFC-compliant — BGP-4 (RFC 4271), Route Reflection (RFC 4456), Route Refresh (RFC 2918), Extended Communities (RFC 4360), Large Communities (RFC 8092), AS4 (RFC 6793), Graceful Restart (RFC 4724), NOTIFICATION GR (RFC 8538), TCP-MD5 (RFC 2385), MP-BGP (RFC 4760), IPv6 next-hop (RFC 2545), BFD (RFC 5880), BFD single-hop (RFC 5881), BFD Cease subcode (RFC 9384)
+- **Standards**: RFC-compliant — BGP-4 (RFC 4271), Route Reflection (RFC 4456), Route Refresh (RFC 2918), Extended Communities (RFC 4360), Large Communities (RFC 8092), AS4 (RFC 6793), Graceful Restart (RFC 4724), NOTIFICATION GR (RFC 8538), TCP-MD5 (RFC 2385), MP-BGP (RFC 4760), IPv6 next-hop (RFC 2545), BFD (RFC 5880/5881), BFD Cease subcode (RFC 9384), RPKI ROV (RFC 6811), RTR (RFC 8210), Add-Path (RFC 7911), BGP Roles (RFC 9234), GTSM (RFC 5082), Shutdown Communication (RFC 8203)
 
 ## Key Decisions
 
@@ -126,31 +134,33 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 | AFI dispatch at RibManager boundary | Session/FSM actors stay fully AFI-agnostic | ✓ Good — clean separation |
 | TCP-MD5 short-circuited for IPv6 peers | TCP-AO is the proper IPv6 auth solution | ✓ Good — deferred to v2.2 |
 
-## Latest Milestone: v2.2 CLI & Operational Tooling (SHIPPED 2026-03-23)
+## Current Milestone: v2.3 BGP Security & Path Diversity
 
-**Delivered:**
-- Interactive CLI (`openrouter-cli`) — Cisco-style REPL with reedline, tab completion, show commands, config mode
-- Configuration persistence — save/load/diff with atomic writes, gRPC RPCs
-- BFD (RFC 5880) — sub-second failure detection with BGP NOTIFICATION Cease (RFC 9384 subcode 10)
+**Goal:** Close the highest-value gaps between OpenRouter and production BGP implementations — RPKI validation, multi-path advertisement, route leak prevention, and session hardening.
+
+**Target features:**
+- RPKI/ROV — RTR client (RFC 8210) connecting to external validator, Route Origin Validation in decision process (RFC 6811)
+- Add-Path — Multiple paths per prefix (RFC 7911), capability negotiation, path ID in UPDATE encoding
+- BGP Roles/OTC — Role capability negotiation, Only-to-Customer attribute validation (RFC 9234)
+- GTSM/TTL Security — TTL=255 enforcement for eBGP single-hop sessions (RFC 5082)
+- Shutdown Communication — Human-readable shutdown reason in NOTIFICATION Cease (RFC 8203)
 
 ## Current State
 
-v2.1 IPv6 Unicast MP-BGP shipped. The router is a dual-stack BGP speaker with full IPv6 unicast support:
+Dual-stack BGP speaker with GR, BFD, CLI, and config persistence:
 - Complete attribute pipeline (unknown forwarding, Extended/Large Communities, AS4 interop)
 - Per-session capability tracking with IPv6 MP (AFI=2/SAFI=1) negotiation
-- Route Refresh with Enhanced markers (code 70)
-- MRAI timer enforcement
-- Community-based policy matching with IPv6 AF-guarded prefix lists and route maps
+- Route Refresh with Enhanced markers (code 70), MRAI timer enforcement
 - Multi-vendor interop (FRR + BIRD) for both IPv4 and IPv6
-- TCP-MD5 session authentication (RFC 2385) — IPv4 only; IPv6 TCP-AO deferred to v2.2
+- TCP-MD5 session authentication (RFC 2385) — IPv4 only
 - Graceful Restart (RFC 4724 + RFC 8538) — fully IPv6-aware with per-AFI EoR and stale handling
-- IPv6 wire codec (RFC 4760/2545) — MP_REACH_NLRI/MP_UNREACH_NLRI parse+encode
-- Parallel IPv6 RIB tables (AdjRibInV6/LocRibV6/AdjRibOutV6) with 9-step decision process
-- IPv6 FIB sync via netlink with link-local next-hop OIF resolution
-- Dual-stack TCP listener (0.0.0.0:179 + [::]:179 with IPV6_V6ONLY)
+- IPv6 MP-BGP (RFC 4760/2545) — parallel RIB tables, FIB sync, dual-stack transport
+- BFD (RFC 5880/5881) — sub-second failure detection with BGP Cease subcode 10
+- Interactive CLI (reedline REPL, tab completion, show commands, config mode)
+- Configuration persistence (save/load/diff with atomic writes)
 - gRPC management interface with operational state API
 
-**Stats:** ~20,200 LOC Rust, 561 tests passing, 4 milestones shipped (v1.0, v1.1, v2.0, v2.1)
+**Stats:** ~21,200 LOC Rust, 561 tests passing, 5 milestones shipped (v1.0, v1.1, v2.0, v2.1, v2.2)
 
 ## Evolution
 
@@ -170,4 +180,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-03-23 after v2.2 milestone shipped*
+*Last updated: 2026-03-23 after v2.3 milestone started*

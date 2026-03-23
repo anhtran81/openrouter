@@ -1,15 +1,15 @@
 ---
 gsd_state_version: 1.0
-milestone: v2.2
-milestone_name: CLI & Operational Tooling
-status: Milestone complete
-stopped_at: "Checkpoint: 25-02 Task 2 Containerlab BFD validation awaiting human verification"
-last_updated: "2026-03-23T06:41:42.905Z"
+milestone: v2.3
+milestone_name: BGP Security & Path Diversity
+status: Defining requirements
+stopped_at: null
+last_updated: "2026-03-23T12:00:00.000Z"
 progress:
-  total_phases: 3
-  completed_phases: 1
-  total_plans: 8
-  completed_plans: 6
+  total_phases: 0
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
 ---
 
 # Project State: OpenRouter
@@ -19,12 +19,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-23)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Phase 25 — bfd-bgp-integration
+**Current focus:** Defining requirements for v2.3
 
 ## Current Position
 
-Phase: 25
-Plan: Not started
+Phase: Not started (defining requirements)
+Plan: —
+Status: Defining requirements
+Last activity: 2026-03-23 — Milestone v2.3 started
 
 ## Performance Metrics
 
