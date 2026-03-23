@@ -83,10 +83,12 @@ Plans:
   3. Operator runs `show ip route` and `show ipv6 route` and sees the current IPv4 and IPv6 routing tables
   4. Operator runs `show running-config` and sees the current router config; runs `write` and it persists to disk
   5. Operator enters `configure terminal`, issues `neighbor X shutdown` / `no shutdown`, and the BGP session goes admin-down or re-establishes
-**Plans**: TBD
+**Plans**: 3 plans
 
 Plans:
-- [ ] 24-01: TBD
+- [ ] 24-01-PLAN.md — Proto admin_down extension, Cargo.toml setup, binary scaffold with REPL loop and modal prompt
+- [ ] 24-02-PLAN.md — Display formatters (show commands) and context-sensitive tab completer
+- [ ] 24-03-PLAN.md — Command dispatch and full REPL wiring (connects all pieces)
 
 ### Phase 25: BFD + BGP Integration
 **Goal**: BFD sessions monitor link liveness per RFC 5880 and drive BGP teardown within one detection interval
@@ -110,5 +112,5 @@ Plans:
 | Phase | Milestone | Plans Complete | Status | Completed |
 |-------|-----------|----------------|--------|-----------|
 | 23. Config Persistence | v2.2 | 1/2 | Complete    | 2026-03-23 |
-| 24. Interactive CLI | v2.2 | 0/? | Not started | - |
+| 24. Interactive CLI | v2.2 | 0/3 | Not started | - |
 | 25. BFD + BGP Integration | v2.2 | 0/? | Not started | - |
