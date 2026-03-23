@@ -32,6 +32,7 @@ toml = "0.8"
 clap = { version = "4", features = ["derive"] }
 socket2 = { version = "0.6", features = ["all"] }
 libc = "0.2"
+similar = "2"
 tonic = "0.14"
 tonic-prost = "0.14"
 tonic-reflection = "0.14"
@@ -43,3 +44,4 @@ tonic-prost-build = "0.14"
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 mockall = "0.12"
+tempfile = "3"

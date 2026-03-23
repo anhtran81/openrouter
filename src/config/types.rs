@@ -49,6 +49,27 @@ fn default_hold_time() -> u64 {
     90
 }
 
+impl Default for RouterConfig {
+    fn default() -> Self {
+        Self {
+            router_id: std::net::Ipv4Addr::new(0, 0, 0, 0),
+            local_as: 0,
+            hold_time: 90,
+            peers: Vec::new(),
+            prefix_lists: Vec::new(),
+            prefix_lists_v6: Vec::new(),
+            route_maps: Vec::new(),
+            connected_prefixes: Vec::new(),
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+            restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerConfig {
     pub address: IpAddr,
