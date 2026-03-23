@@ -1,4 +1,4 @@
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde::de::{self, Visitor};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
@@ -6,7 +6,7 @@ use std::net::Ipv6Addr;
 use ipnetwork::Ipv4Network;
 use ipnetwork::Ipv6Network;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RouterConfig {
     pub router_id: Ipv4Addr,
     pub local_as: u32,
@@ -49,7 +49,7 @@ fn default_hold_time() -> u64 {
     90
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerConfig {
     pub address: IpAddr,
     pub remote_as: u32,
@@ -98,6 +98,16 @@ fn default_connect_retry_interval() -> u64 { 30 }
 #[derive(Debug, Clone)]
 pub struct ExtCommunityHex(pub [u8; 8]);
 
+impl Serialize for ExtCommunityHex {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let hex: String = self.0.iter().map(|b| format!("{:02x}", b)).collect();
+        serializer.serialize_str(&hex)
+    }
+}
+
 struct ExtCommunityHexVisitor;
 
 impl<'de> Visitor<'de> for ExtCommunityHexVisitor {
@@ -139,7 +149,7 @@ impl<'de> Deserialize<'de> for ExtCommunityHex {
 // ── Large Community config struct ─────────────────────────────────────────────
 
 /// TOML deserialization struct for a Large Community value (RFC 8092).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LargeCommunityConfig {
     pub global_admin: u32,
     pub local_data_1: u32,
@@ -148,14 +158,14 @@ pub struct LargeCommunityConfig {
 
 // ── Policy types ──────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PolicyAction {
     Permit,
     Deny,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrefixListEntry {
     pub seq: u32,
     pub action: PolicyAction,
@@ -164,13 +174,13 @@ pub struct PrefixListEntry {
     pub le: Option<u8>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PrefixList {
     pub name: String,
     pub entries: Vec<PrefixListEntry>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrefixListEntryV6 {
     pub seq: u32,
     pub action: PolicyAction,
@@ -179,13 +189,13 @@ pub struct PrefixListEntryV6 {
     pub le: Option<u8>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PrefixListV6 {
     pub name: String,
     pub entries: Vec<PrefixListEntryV6>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MatchClause {
     PrefixList { name: String },
@@ -201,7 +211,7 @@ pub enum MatchClause {
     },
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SetAction {
     LocalPref { value: u32 },
@@ -223,7 +233,7 @@ pub enum SetAction {
     LargeCommunityRemove { values: Vec<LargeCommunityConfig> },
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RouteMapEntry {
     pub seq: u32,
     pub action: PolicyAction,
@@ -233,7 +243,7 @@ pub struct RouteMapEntry {
     pub set_actions: Vec<SetAction>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RouteMap {
     pub name: String,
     pub entries: Vec<RouteMapEntry>,
@@ -684,6 +694,112 @@ addr = "2001:db8::1"
         "#;
         let config: PeerConfig = toml::from_str(toml_str).unwrap();
         assert!(config.address.is_ipv6());
+    }
+
+    // ── Serialize round-trip tests ───────────────────────────────────────────
+
+    #[test]
+    fn router_config_round_trips_through_toml() {
+        let toml_str = r#"
+router_id = "10.0.0.1"
+local_as = 65000
+hold_time = 90
+
+[[peers]]
+address = "10.0.0.2"
+remote_as = 65001
+hold_time = 90
+connect_retry_interval = 30
+rr_client = false
+always_compare_med = false
+enable_ipv6 = false
+"#;
+        let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize");
+        let serialized = toml::to_string_pretty(&config).expect("should serialize");
+        let config2: RouterConfig = toml::from_str(&serialized).expect("should deserialize after round-trip");
+        assert_eq!(config.router_id, config2.router_id);
+        assert_eq!(config.local_as, config2.local_as);
+        assert_eq!(config.hold_time, config2.hold_time);
+        assert_eq!(config.peers.len(), config2.peers.len());
+        assert_eq!(config.peers[0].address, config2.peers[0].address);
+        assert_eq!(config.peers[0].remote_as, config2.peers[0].remote_as);
+    }
+
+    #[test]
+    fn ext_community_hex_serialize_produces_hex_string() {
+        let ec = ExtCommunityHex([0x00, 0x02, 0x00, 0x00, 0xfd, 0xe8, 0x00, 0x64]);
+        #[derive(Serialize, Deserialize)]
+        struct Wrapper { value: ExtCommunityHex }
+        let w = Wrapper { value: ec };
+        let serialized = toml::to_string_pretty(&w).expect("should serialize");
+        assert!(serialized.contains("00020000fde80064"), "got: {}", serialized);
+        let w2: Wrapper = toml::from_str(&serialized).expect("should deserialize after round-trip");
+        assert_eq!(w2.value.0, [0x00, 0x02, 0x00, 0x00, 0xfd, 0xe8, 0x00, 0x64]);
+    }
+
+    #[test]
+    fn peer_config_with_optional_fields_round_trips() {
+        let toml_str = r#"
+router_id = "10.0.0.1"
+local_as = 65000
+
+[[peers]]
+address = "10.0.0.2"
+remote_as = 65001
+password = "secret"
+enable_ipv6 = true
+inbound_route_map = "MY-MAP"
+"#;
+        let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize");
+        let serialized = toml::to_string_pretty(&config).expect("should serialize");
+        let config2: RouterConfig = toml::from_str(&serialized).expect("round-trip deserialize");
+        assert_eq!(config2.peers[0].password, Some("secret".to_string()));
+        assert_eq!(config2.peers[0].enable_ipv6, true);
+        assert_eq!(config2.peers[0].inbound_route_map, Some("MY-MAP".to_string()));
+    }
+
+    #[test]
+    fn route_map_with_ext_community_round_trips() {
+        let toml_str = r#"
+router_id = "10.0.0.1"
+local_as = 65000
+
+[[route_maps]]
+name = "EXT-MAP"
+
+[[route_maps.entries]]
+seq = 10
+action = "permit"
+
+[[route_maps.entries.match_clauses]]
+type = "ext_community"
+type_byte = 0
+subtype_byte = 2
+
+[[route_maps.entries.set_actions]]
+type = "ext_community_replace"
+values = ["00020000fde80064"]
+"#;
+        let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize");
+        let serialized = toml::to_string_pretty(&config).expect("should serialize");
+        let config2: RouterConfig = toml::from_str(&serialized).expect("round-trip deserialize");
+        assert_eq!(config2.route_maps[0].name, "EXT-MAP");
+        assert_eq!(config2.route_maps[0].entries[0].seq, 10);
+        match &config2.route_maps[0].entries[0].set_actions[0] {
+            SetAction::ExtCommunityReplace { values } => {
+                assert_eq!(values[0].0, [0x00, 0x02, 0x00, 0x00, 0xfd, 0xe8, 0x00, 0x64]);
+            }
+            _ => panic!("unexpected SetAction variant"),
+        }
+    }
+
+    #[test]
+    fn is_restarting_not_in_serialized_output() {
+        let toml_str = "router_id = \"10.0.0.1\"\nlocal_as = 65000";
+        let mut config: RouterConfig = toml::from_str(toml_str).expect("should deserialize");
+        config.is_restarting = true;
+        let serialized = toml::to_string_pretty(&config).expect("should serialize");
+        assert!(!serialized.contains("is_restarting"), "is_restarting should not appear in serialized output: {}", serialized);
     }
 
     // ── Existing tests ───────────────────────────────────────────────────────
