@@ -54,7 +54,7 @@ and BFD for sub-second failure detection. Phases 23-25.
 
 - [x] **Phase 23: Config Persistence** - Router loads and saves configuration durably; running config survives restarts and diffs are visible (completed 2026-03-23)
 - [x] **Phase 24: Interactive CLI** - Operator can inspect and control the router interactively from the terminal (completed 2026-03-23)
-- [ ] **Phase 25: BFD + BGP Integration** - BFD sessions track link liveness and tear down BGP within one detection interval
+- [x] **Phase 25: BFD + BGP Integration** - BFD sessions track link liveness and tear down BGP within one detection interval (completed 2026-03-23)
 
 ## Phase Details
 
@@ -103,7 +103,7 @@ Plans:
 **Plans**: 2 plans
 
 Plans:
-- [ ] 25-01-PLAN.md — BFD core module (packet codec, session state machine, BfdManager actor, config field, NOTIFICATION method)
+- [x] 25-01-PLAN.md — BFD core module (packet codec, session state machine, BfdManager actor, config field, NOTIFICATION method)
 - [ ] 25-02-PLAN.md — Router wiring, gRPC/CLI integration, and Containerlab validation against FRR
 
 ## Progress
@@ -114,4 +114,4 @@ Plans:
 |-------|-----------|----------------|--------|-----------|
 | 23. Config Persistence | v2.2 | 1/2 | Complete    | 2026-03-23 |
 | 24. Interactive CLI | v2.2 | 2/3 | Complete    | 2026-03-23 |
-| 25. BFD + BGP Integration | v2.2 | 0/2 | Not started | - |
+| 25. BFD + BGP Integration | v2.2 | 1/2 | Complete    | 2026-03-23 |

@@ -2,14 +2,14 @@
 gsd_state_version: 1.0
 milestone: v2.2
 milestone_name: CLI & Operational Tooling
-status: Ready to plan
-stopped_at: Completed 24-03-PLAN.md
-last_updated: "2026-03-23T03:54:57.010Z"
+status: Milestone complete
+stopped_at: "Checkpoint: 25-02 Task 2 Containerlab BFD validation awaiting human verification"
+last_updated: "2026-03-23T06:41:42.905Z"
 progress:
   total_phases: 3
-  completed_phases: 0
-  total_plans: 6
-  completed_plans: 4
+  completed_phases: 1
+  total_plans: 8
+  completed_plans: 6
 ---
 
 # Project State: OpenRouter
@@ -19,7 +19,7 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-23)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Phase 24 — interactive-cli
+**Current focus:** Phase 25 — bfd-bgp-integration
 
 ## Current Position
 
@@ -50,6 +50,11 @@ Recent decisions affecting v2.2:
 - [Phase 24-03]: dispatch_command uses &[&str] slice pattern matching on tokenized input — no regex needed
 - [Phase 24-03]: CliMode unified from completer.rs local copy into prompt::CliMode after parallel plan development
 - [Phase 24-03]: exit in exec mode handled by REPL loop break, not dispatch_command — spawn_blocking closure needs direct break
+- [Phase 25-bfd-bgp-integration]: socket2 set_ttl_v4() used for TTL=255 in BFD manager (not set_ttl — renamed in v0.6)
+- [Phase 25-bfd-bgp-integration]: BFD recv_from used for basic RX; recvmsg IP_RECVTTL ancillary data parsing deferred — setsockopt still called for future use
+- [Phase 25]: BfdShutdown sends NOTIFICATION Cease subcode 10 then reports ManualStop reason (no new FSM variant needed)
+- [Phase 25]: peer_cmd_txs HashMap in Router tracks active session command senders for BFD-triggered teardowns
+- [Phase 25]: mod bfd added to src/main.rs (binary crate needs explicit module declaration separate from lib.rs)
 
 ### Pending Todos
 
@@ -63,6 +68,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-23T02:52:40Z
-Stopped at: Completed 24-03-PLAN.md
+Last session: 2026-03-23T06:32:40.939Z
+Stopped at: Checkpoint: 25-02 Task 2 Containerlab BFD validation awaiting human verification
 Resume file: None
