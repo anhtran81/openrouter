@@ -72,7 +72,7 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 
 - ✓ Interactive CLI with tab completion and show commands — v2.2 Phase 24
 - ✓ Configuration persistence (save/load/diff running vs startup) — v2.2 Phase 23
-- [ ] BFD session management for fast failure detection (RFC 5880)
+- ✓ BFD session management for fast failure detection (RFC 5880) — v2.2 Phase 25
 
 ### Out of Scope
 
@@ -152,7 +152,7 @@ v2.1 IPv6 Unicast MP-BGP shipped. The router is a dual-stack BGP speaker with fu
 - Dual-stack TCP listener (0.0.0.0:179 + [::]:179 with IPV6_V6ONLY)
 - gRPC management interface with operational state API
 
-**Stats:** ~18,800 LOC Rust, 542 tests passing, 4 milestones shipped (v1.0, v1.1, v2.0, v2.1)
+**Stats:** ~20,200 LOC Rust, 561 tests passing, 4 milestones shipped (v1.0, v1.1, v2.0, v2.1)
 
 ## Evolution
 
@@ -172,4 +172,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-03-23 after Phase 24 (Interactive CLI) complete*
+*Last updated: 2026-03-23 after Phase 25 (BFD + BGP Integration) complete — v2.2 all phases done*
