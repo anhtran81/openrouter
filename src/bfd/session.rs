@@ -139,10 +139,8 @@ impl BfdSession {
 
         self.state = new_state;
         self.packets_received += 1;
-        // Only update last_rx when Final bit is NOT set (per RFC 5880 pitfall)
-        if !pkt.final_ {
-            self.last_rx = Some(Instant::now());
-        }
+        // Reset detection timer on every received packet (RFC 5880 §6.8.4)
+        self.last_rx = Some(Instant::now());
 
         if new_state != old_state {
             Some(new_state)

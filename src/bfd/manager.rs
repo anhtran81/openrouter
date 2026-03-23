@@ -130,13 +130,22 @@ impl BfdManager {
     /// Main event loop. Runs until cmd_rx is dropped.
     pub async fn run(mut self) {
         let mut buf = [0u8; 1500];
+        let mut last_tx = Instant::now();
 
         loop {
-            // Compute next TX deadline (soonest session needing a packet)
-            // and next detection deadline (soonest session whose detection timer fires)
             let now = Instant::now();
-            let (next_wake, _next_action) = self.compute_next_timer(now);
-            let sleep = tokio::time::sleep_until(next_wake);
+
+            // Always check if it's time to send TX packets (don't rely on select! timer winning)
+            let tx_interval = self.min_tx_interval();
+            if now.duration_since(last_tx) >= tx_interval {
+                self.handle_timers(now).await;
+                last_tx = Instant::now();
+            }
+
+            // Short sleep to bound the loop — wake at next TX deadline or 50ms max
+            let next_tx_in = tx_interval.saturating_sub(now.duration_since(last_tx));
+            let poll_interval = next_tx_in.min(Duration::from_millis(50));
+            let sleep = tokio::time::sleep(poll_interval);
             tokio::pin!(sleep);
 
             tokio::select! {
@@ -157,12 +166,25 @@ impl BfdManager {
                     self.handle_command(cmd).await;
                 }
 
-                // Branch 3: Timer fired (TX or detection)
-                _ = &mut sleep => {
-                    self.handle_timers(now).await;
-                }
+                // Branch 3: Poll interval elapsed — loop back to TX check
+                _ = &mut sleep => {}
             }
         }
+    }
+
+    /// Minimum TX interval across all active sessions (for scheduling).
+    fn min_tx_interval(&self) -> Duration {
+        let mut min = Duration::from_secs(1);
+        for sess in self.sessions.values() {
+            if sess.state == BfdState::AdminDown {
+                continue;
+            }
+            let interval = Duration::from_micros(sess.agreed_tx_interval_us() as u64);
+            if interval < min {
+                min = interval;
+            }
+        }
+        min
     }
 
     /// Compute when to next wake up for TX or detection purposes.
@@ -212,12 +234,29 @@ impl BfdManager {
         };
 
         // Demux: RFC 5880 §6.3 — if your_discriminator != 0, use discriminator lookup;
-        // otherwise fall back to source IP (Pitfall 2 from research)
+        // otherwise fall back to source IP (Pitfall 2 from research).
+        // As an extension: if discriminator lookup fails (e.g., remote session reset with
+        // a stale your_discriminator), fall back to source IP to recover gracefully.
         let sess_addr = if pkt.your_discriminator != 0 {
-            // Find session by local_discriminator == your_discriminator
-            self.sessions.iter()
+            // Primary: find session by local_discriminator == your_discriminator
+            let by_disc = self.sessions.iter()
                 .find(|(_, s)| s.local_discriminator == pkt.your_discriminator)
-                .map(|(addr, _)| *addr)
+                .map(|(addr, _)| *addr);
+            if by_disc.is_none() {
+                // Fallback: discriminator mismatch (remote may have reset) — try src IP
+                if self.sessions.contains_key(&src_ip) {
+                    warn!(
+                        "BFD: discriminator mismatch from {src_ip}: \
+                         your_disc={} not found in sessions — falling back to src_ip lookup",
+                        pkt.your_discriminator
+                    );
+                    Some(src_ip)
+                } else {
+                    None
+                }
+            } else {
+                by_disc
+            }
         } else {
             // Fall back to source IP lookup
             if self.sessions.contains_key(&src_ip) {
@@ -230,7 +269,13 @@ impl BfdManager {
         let addr = match sess_addr {
             Some(a) => a,
             None => {
-                warn!("BFD: no session for packet from {src_ip} (your_disc={})", pkt.your_discriminator);
+                warn!(
+                    "BFD: no session for packet from {src_ip} \
+                     (your_disc={} my_disc={} state={})",
+                    pkt.your_discriminator,
+                    pkt.my_discriminator,
+                    pkt.state,
+                );
                 return;
             }
         };
@@ -264,6 +309,15 @@ impl BfdManager {
     async fn handle_command(&mut self, cmd: BfdCommand) {
         match cmd {
             BfdCommand::AddPeer { addr } => {
+                if let Some(existing) = self.sessions.get(&addr) {
+                    warn!(
+                        "BFD: AddPeer for {addr} but session already exists \
+                         (local_disc={} state={:?}) — ignoring duplicate",
+                        existing.local_discriminator,
+                        existing.state,
+                    );
+                    return;
+                }
                 let disc = self.next_discriminator;
                 self.next_discriminator += 1;
                 let sess = BfdSession::new(addr, disc);
@@ -308,7 +362,8 @@ impl BfdManager {
     }
 
     /// Handle timer expiry: TX scheduling and detection timeouts.
-    async fn handle_timers(&mut self, now: Instant) {
+    async fn handle_timers(&mut self, _now: Instant) {
+        let now = Instant::now(); // Always use fresh time for detection checks
         let mut down_addrs: Vec<IpAddr> = Vec::new();
 
         for (addr, sess) in self.sessions.iter_mut() {
@@ -319,10 +374,21 @@ impl BfdManager {
             // Detection timer: check if session has timed out
             if let Some(last_rx) = sess.last_rx {
                 let detect_time = Duration::from_micros(sess.detection_time_us() as u64);
-                if now.duration_since(last_rx) > detect_time {
+                let elapsed = now.duration_since(last_rx);
+                if elapsed > detect_time {
                     if sess.state == BfdState::Up || sess.state == BfdState::Init {
-                        warn!("BFD: detection timer expired for {addr} — session going DOWN");
+                        warn!(
+                            "BFD: detection timer expired for {addr} — session going DOWN \
+                             (elapsed={:.0}ms detect_time={:.0}ms remote_mult={} last_rx_age_ms={:.0})",
+                            elapsed.as_secs_f64() * 1000.0,
+                            detect_time.as_secs_f64() * 1000.0,
+                            sess.remote_detect_mult,
+                            elapsed.as_secs_f64() * 1000.0,
+                        );
                         sess.state = BfdState::Down;
+                        // RFC 5880 §6.8.4: reset last_rx so the detection timer is fully
+                        // cleared on Down — the next session cycle starts fresh.
+                        sess.last_rx = None;
                         down_addrs.push(*addr);
                     }
                 }
