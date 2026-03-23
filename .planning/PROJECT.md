@@ -68,9 +68,11 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 
 ### Active
 
-<!-- v2.2+ scope -->
+<!-- v2.2 scope -->
 
-- [ ] TCP-AO authentication for BGP sessions (RFC 5925)
+- [ ] Interactive CLI with tab completion and show commands
+- [ ] Configuration persistence (save/load/diff running vs startup)
+- [ ] BFD session management for fast failure detection (RFC 5880)
 
 ### Out of Scope
 
@@ -79,8 +81,7 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 - Custom hardware/ASIC/FPGA acceleration — software only
 - BMP/RPKI — advanced BGP features for later
 - Route Dampening (RFC 2439) — RIPE-580 discourages; over-suppresses legitimate routes
-- CLI / config persistence — v2.2
-- BFD (RFC 5880) — v2.2
+- TCP-AO authentication (RFC 5925) — deferred until FRR interop verified and kernel 6.7+ stabilizes
 - Long-lived Graceful Restart (LLGR, RFC 9494) — beyond v2.0 scope
 
 ## Context
@@ -92,6 +93,7 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 - BGP is the starting protocol — it's the most interesting for ISP operations and holds the internet together
 - Testing strategy: unit tests for protocol logic + virtual lab for end-to-end validation
 - Shipped v1.0 (core BGP), v1.1 (production readiness), v2.0 (GR + auth), v2.1 (IPv6 MP-BGP) — 18,062 LOC Rust, 486 tests passing
+- v2.2 focus: operational tooling (CLI, config persistence) + new protocol (BFD)
 
 ## Constraints
 
@@ -119,14 +121,19 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 | GR capability + helper atomically (Phase 14) | Code 64 without retention causes 120s+ stale routes on every session drop | ✓ Good — no half-implemented GR |
 | Enhanced Route Refresh (code 70) with GR (code 64) | FRR bug #16126 breaks code 70 without code 64 in same OPEN | ✓ Good — atomic advertisement |
 | GrState in RibManager not PeerManager | Stalepath timer fires route flushes which only RibManager can perform | ✓ Good — clean state machine |
-| TCP-AO deferred to v2.2 | FRR interop status unverified; kernel 6.7+ only | — Pending |
+| TCP-AO deferred beyond v2.2 | FRR interop status unverified; kernel 6.7+ only | — Pending |
 | Additive parallel V6 structs, not generics | Preserves 364-test IPv4 suite untouched | ✓ Good — zero IPv4 regressions |
 | AFI dispatch at RibManager boundary | Session/FSM actors stay fully AFI-agnostic | ✓ Good — clean separation |
 | TCP-MD5 short-circuited for IPv6 peers | TCP-AO is the proper IPv6 auth solution | ✓ Good — deferred to v2.2 |
 
-## Current Milestone
+## Current Milestone: v2.2 CLI & Operational Tooling
 
-Planning next milestone.
+**Goal:** Make OpenRouter operationally usable with an interactive CLI, config persistence, and BFD for fast failure detection.
+
+**Target features:**
+- Interactive CLI (Cisco/Junos-style with tab completion, show commands, config mode)
+- Configuration persistence (save/load/diff running vs startup config)
+- BFD (RFC 5880) for sub-second failure detection integrated with BGP
 
 ## Current State
 
@@ -165,4 +172,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-03-22 after v2.1 milestone completed*
+*Last updated: 2026-03-23 after v2.2 milestone started*
