@@ -108,6 +108,9 @@ pub struct PeerConfig {
     /// routes are excluded from FIB with a warning log.
     #[serde(default)]
     pub interface_index: Option<u32>,
+    /// Administrative shutdown. When true, the router sends NOTIFICATION Cease and tears down the session.
+    #[serde(default)]
+    pub admin_down: bool,
 }
 
 fn default_connect_retry_interval() -> u64 { 30 }

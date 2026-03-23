@@ -168,6 +168,7 @@ pub fn router_config_to_proto(config: crate::config::types::RouterConfig) -> ope
             outbound_route_map: p.outbound_route_map.unwrap_or_default(),
             local_address: p.local_address.map(|a| a.to_string()).unwrap_or_default(),
             rr_client: p.rr_client,
+            admin_down: p.admin_down,
         }).collect(),
     }
 }
@@ -193,6 +194,7 @@ pub fn router_config_from_proto(proto: openrouter_v1::RouterConfigProto) -> Resu
                 Some(p.local_address.parse().map_err(|e| format!("invalid local_address: {e}"))?)
             },
             rr_client: p.rr_client,
+            admin_down: p.admin_down,
             connect_retry_interval: 30, // not in proto — TOML-only config, use default
             mrai_interval: None,         // not in proto — TOML-only config, use RFC default
             password: None,              // not in proto — TOML-only config
