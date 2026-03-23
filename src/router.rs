@@ -12,11 +12,12 @@ use tonic::transport::Server;
 
 pub struct Router {
     config: RouterConfig,
+    config_path: std::path::PathBuf,
 }
 
 impl Router {
-    pub fn new(config: RouterConfig) -> Self {
-        Self { config }
+    pub fn new(config: RouterConfig, config_path: std::path::PathBuf) -> Self {
+        Self { config, config_path }
     }
 
     pub async fn run(self) {
@@ -83,6 +84,8 @@ impl Router {
         // Shared config store — updated by EditConfig handler.
         // The Router event loop is the sole writer so a plain clone suffices.
         let mut current_config = self.config.clone();
+        let mut saved_config = self.config.clone();  // snapshot of last-saved/loaded config for diff
+        let config_path = self.config_path.clone();
 
         // Track peer session states for operational state queries.
         struct PeerRuntimeState {
@@ -150,6 +153,59 @@ impl Router {
                                 Err(e) => {
                                     tracing::error!("SoftReconfigIn: RibManager channel error: {e}");
                                     // reply_tx was moved into the send; can't reply on error
+                                }
+                            }
+                        }
+                        ManagementCommand::SaveConfig { reply_tx } => {
+                            use crate::config::persistence::save_config;
+                            match save_config(&current_config, &config_path) {
+                                Ok(()) => {
+                                    saved_config = current_config.clone();
+                                    tracing::info!(path = %config_path.display(), "config saved");
+                                    let _ = reply_tx.send(Ok(()));
+                                }
+                                Err(e) => {
+                                    let msg = format!("save failed: {e}");
+                                    tracing::error!(%msg);
+                                    let _ = reply_tx.send(Err(msg));
+                                }
+                            }
+                        }
+                        ManagementCommand::ShowDiff { reply_tx } => {
+                            use crate::config::persistence::config_diff;
+                            match config_diff(&saved_config, &current_config) {
+                                Ok(diff) => {
+                                    let _ = reply_tx.send(Ok(diff));
+                                }
+                                Err(e) => {
+                                    let _ = reply_tx.send(Err(format!("diff failed: {e}")));
+                                }
+                            }
+                        }
+                        ManagementCommand::ReloadConfig { reply_tx } => {
+                            use crate::config::persistence::load_config;
+                            match load_config(&config_path) {
+                                Ok(new_config) => {
+                                    tracing::info!("ReloadConfig: applying config from disk");
+                                    saved_config = new_config.clone();
+                                    current_config = new_config.clone();
+                                    // Apply via SoftReconfig to update RIB/peers without session restart
+                                    match rib_tx_for_grpc.send(RibCommand::SoftReconfig { new_config }).await {
+                                        Ok(()) => {
+                                            tracing::info!("ReloadConfig: SoftReconfig sent to RibManager");
+                                            let _ = reply_tx.send(Ok(()));
+                                        }
+                                        Err(e) => {
+                                            let msg = format!("RibManager channel error: {e}");
+                                            tracing::error!(%msg, "ReloadConfig failed");
+                                            let _ = reply_tx.send(Err(msg));
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    let msg = format!("reload failed: {e}");
+                                    tracing::error!(%msg);
+                                    let _ = reply_tx.send(Err(msg));
                                 }
                             }
                         }

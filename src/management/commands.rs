@@ -40,4 +40,13 @@ pub enum ManagementCommand {
         peer_addr: std::net::SocketAddr,
         reply_tx: oneshot::Sender<Result<(), String>>,
     },
+    SaveConfig {
+        reply_tx: oneshot::Sender<Result<(), String>>,
+    },
+    ShowDiff {
+        reply_tx: oneshot::Sender<Result<String, String>>,
+    },
+    ReloadConfig {
+        reply_tx: oneshot::Sender<Result<(), String>>,
+    },
 }
