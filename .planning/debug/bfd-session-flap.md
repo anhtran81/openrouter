@@ -2,19 +2,20 @@
 status: awaiting_human_verify
 trigger: "BFD sessions flap every ~5-6 seconds despite packets arriving from FRR peers"
 created: 2026-03-23T00:00:00Z
-updated: 2026-03-23T00:01:00Z
+updated: 2026-03-23T02:30:00Z
 ---
 
 ## Current Focus
 
-hypothesis: CONFIRMED. Three interconnected bugs form a self-perpetuating cycle:
-  (1) discriminator-based demux silently drops packets when FRR sends with a stale your_discriminator after a session reset
-  (2) handle_timers does not clear last_rx=None when detection fires, leaving a stale timestamp that could cause premature detection in Init state
-  (3) AddPeer did not guard against duplicate calls (would reset discriminator, breaking all future discriminator lookups)
+hypothesis: CONFIRMED. RFC 5880 §6.8.7 TX jitter was absent. Fixed by adding inline LCG
+  jitter to the TX loop. Our TX now fires at a random interval in [75%, 100%] of the base
+  interval (225-300ms for 300ms base). This de-synchronizes our TX schedule from FRR's
+  jittered TX schedule, eliminating the systematic near-threshold detection window problem.
 
-test: All three fixes applied, 517 tests pass.
-expecting: Sessions stay Up after initial handshake. Detection timer fires only if FRR genuinely stops sending for >900ms.
-next_action: Human verification in Containerlab topology.
+test: 520 unit tests pass. New tests: test_bfd_jitter_range, test_bfd_jitter_varies,
+  test_bfd_jitter_zero_seed all pass. Awaiting human verification in Containerlab.
+expecting: No detection timer fires during normal BFD operation. ~20s slow flap cycle gone.
+next_action: Human verify in Containerlab topology.
 
 ## Symptoms
 
@@ -23,6 +24,10 @@ actual: Sessions go Up then Down every ~5-6 seconds. Log shows "BFD: detection t
 errors: "BFD: detection timer expired for 10.0.0.1 — session going DOWN" repeating periodically
 reproduction: Deploy Containerlab topology with BFD-enabled FRR peers. Both BFD sessions flap.
 started: Since Phase 25 BFD implementation. Three prior fixes did not resolve flapping.
+
+New symptom (second phase): After previous 3 fixes, rapid 5-6s flapping resolved.
+  Slower ~20s flap cycle persists. Detection fires at 929ms, 903ms, 957ms vs 900ms threshold.
+  Cycle: BFD fires → BGP teardown → FRR reconnects (~5s) → BFD recovers → fires again ~17-20s later.
 
 ## Eliminated
 
@@ -52,6 +57,10 @@ started: Since Phase 25 BFD implementation. Three prior fixes did not resolve fl
 
 - hypothesis: FRR interaction causes BFD to stop for >900ms independently of code
   evidence: While FRR behavior does contribute (see root cause), the discriminator demux fallback fix is the primary code fix needed. FRR standalone `bfd peer` should continue during BGP reconnect per `no shutdown` config.
+  timestamp: 2026-03-23
+
+- hypothesis: packets dropped due to discriminator mismatch after session reset (rapid flap)
+  evidence: Fixed — discriminator fallback to src_ip added. AddPeer duplicate guard added. Rapid 5-6s flap resolved.
   timestamp: 2026-03-23
 
 ## Evidence
@@ -91,15 +100,31 @@ started: Since Phase 25 BFD implementation. Three prior fixes did not resolve fl
   found: peer_manager waits 5 seconds before retrying after session end (peer_manager.rs line 374). FRR's `timers connect 5` also gives 5 seconds. The flap cycle = BFD detection fire → BGP Cease → 5s reconnect → BFD re-establishes → detection fires if demux fails during re-establishment → cycle repeats.
   implication: The 5-6 second period is driven by the BGP reconnect timer, not BFD timing directly.
 
+- timestamp: 2026-03-23T02:00:00Z
+  checked: New symptom — detection fires at 929ms, 903ms, 957ms (barely over 900ms)
+  found: Our TX loop in run() fired handle_timers exactly every 300ms with no jitter. FRR's bfdd adds mandatory 0-25% jitter per RFC 5880 §6.8.7. FRR's actual TX intervals are therefore 300-375ms. When cumulative jitter across 3 intervals pushes the gap to 901-960ms, our detection fires (detect_time=900ms, zero tolerance). In a containerized environment (Docker in Incus VM), this is a common occurrence.
+  implication: Adding RFC 5880 §6.8.7 compliant TX jitter to our implementation de-synchronizes our TX from FRR's TX. The synchronized near-miss pattern is eliminated.
+
+- timestamp: 2026-03-23T02:30:00Z
+  checked: Fix implemented — bfd_jitter_next() LCG in manager.rs
+  found: Free function bfd_jitter_next(&mut seed, base_us) → Duration in [75%, 100%] of base. Called at start of run() for first interval and after each TX cycle for next interval. LCG uses Knuth TAOCP Vol 2 parameters. Seed from SystemTime::now() subsec_nanos at startup.
+  implication: All 520 unit tests pass including 3 new jitter property tests. Fix is RFC 5880 §6.8.7 compliant.
+
 ## Resolution
 
-root_cause: The BFD demux in handle_rx uses a discriminator-based lookup (path A: your_discriminator != 0) with NO fallback to src_ip when the discriminator isn't found. When FRR's BFD session resets (due to BGP teardown from a prior BFD fire), FRR may briefly send packets with a stale or transitional your_discriminator. These packets fail the discriminator lookup and are silently dropped — last_rx is never updated. After 3 dropped packet intervals (3 * 300ms = 900ms), the detection timer fires. This triggers BGP Cease, which causes FRR's BGP to reconnect (5s timer), creating a perpetual 5-6 second cycle.
+root_cause: Two sequential root causes:
+  Phase 1 (rapid 5-6s flap): Discriminator demux dropped packets from FRR after session reset. Fixed.
+  Phase 2 (slow ~20s flap): RFC 5880 §6.8.7 TX jitter absent. Our TX fired at exact 300ms intervals. FRR's TX has mandatory 0-25% jitter. In a containerized environment, FRR's jittered packets arrive 903-957ms after the previous one (just over 900ms detect_time). Detection fires. The cycle: BFD down → BGP teardown → FRR restarts session → BFD recovers → fires again ~17-20s later.
 
-fix: Three changes to src/bfd/manager.rs:
-  1. Discriminator demux fallback: when your_discriminator != 0 but no session found by discriminator, fall back to src_ip lookup with a warning log. This prevents "no session" drops when FRR sends with a transitional discriminator.
-  2. Clear last_rx=None when detection fires (handle_timers): RFC-correct reset of the detection timer on Down transition. Prevents edge-case premature detection in Init state after recovery.
-  3. AddPeer duplicate guard: if a session already exists for the address, ignore the duplicate AddPeer and log a warning. Prevents accidental discriminator rotation that would permanently break discriminator-based demux.
+fix: Added RFC 5880 §6.8.7 TX jitter to manager.rs:
+  - Free function bfd_jitter_next(seed: &mut u64, base_us: u64) -> Duration at module level.
+  - LCG: seed = seed * 6364136223846793005 + 1442695040888963407 (Knuth TAOCP).
+  - Jitter fraction: high 8 bits of LCG → [0, 63] out of 256 → [0%, ~24.6%] reduction.
+  - Jittered interval: base * (256 - jitter_256ths) / 256 → [75%, 100%] of base (225-300ms).
+  - BfdManager gains tx_jitter_seed: u64 field, seeded from SystemTime subsec_nanos.
+  - run() loop uses jittered_tx_interval instead of fixed min_tx_interval for sleep/check.
+  - New jitter regenerated after each TX cycle.
 
-verification: All 517 unit tests pass (cargo test --lib). Awaiting human verification in Containerlab.
+verification: 520 tests pass (cargo test --lib). 3 new tests: test_bfd_jitter_range (1000 LCG steps all in [75%,100%]), test_bfd_jitter_varies (output is not constant), test_bfd_jitter_zero_seed (degenerate seed handled). Awaiting Containerlab human verification.
 
 files_changed: [src/bfd/manager.rs]

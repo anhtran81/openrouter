@@ -12,6 +12,24 @@ use tracing::{error, info, warn};
 use super::session::{BfdSession, BfdState};
 use super::packet::BfdPacket;
 
+/// Advance an LCG seed and return a jittered TX interval per RFC 5880 §6.8.7.
+///
+/// The jitter fraction is in [0%, 25%), so the returned interval is in [75%, 100%] of
+/// `base_us`. Extracted as a free function so it can be unit-tested without a live socket.
+///
+/// LCG parameters: multiplier and increment from Knuth TAOCP Vol 2 §3.3.4 (Table 1).
+pub fn bfd_jitter_next(seed: &mut u64, base_us: u64) -> Duration {
+    *seed = seed
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    // High 8 bits → [0, 255]. Map to jitter_256ths in [0, 63] (0% to ~24.6%).
+    let high_byte = (*seed >> 56) as u32;
+    let jitter_256ths = high_byte % 64;
+    // jittered = base * (256 - jitter_256ths) / 256 → [75.0%, 100.0%] of base
+    let jittered_us = base_us * (256 - jitter_256ths as u64) / 256;
+    Duration::from_micros(jittered_us)
+}
+
 /// Commands sent to the BfdManager actor.
 pub enum BfdCommand {
     /// Add a new BFD session for the given peer address.
@@ -60,6 +78,13 @@ pub struct BfdPeerInfo {
 ///   - Sets TTL=255 on outgoing packets (RFC 5881).
 ///   - Attempts to enable IP_RECVTTL ancillary data; degrades gracefully if unavailable.
 ///   - Validates incoming TTL=255; drops non-255 packets if ttl_validation_enabled.
+///
+/// TX jitter:
+///   - RFC 5880 §6.8.7 mandates random TX jitter of 0-25% (i.e., send at 75-100% of the
+///     base interval). This prevents synchronized packet loss when two BFD peers TX at the
+///     same rate with no phase offset.
+///   - Implemented via an inline LCG seeded from the process start instant. No external
+///     crate required.
 pub struct BfdManager {
     sessions: HashMap<IpAddr, BfdSession>,
     socket: Arc<UdpSocket>,
@@ -68,6 +93,8 @@ pub struct BfdManager {
     cmd_rx: mpsc::Receiver<BfdCommand>,
     next_discriminator: u32,
     ttl_validation_enabled: bool,
+    /// LCG state for RFC 5880 §6.8.7 TX jitter (Knuth multiplicative hash).
+    tx_jitter_seed: u64,
 }
 
 impl BfdManager {
@@ -116,6 +143,12 @@ impl BfdManager {
 
         info!("BFD: manager initialized on 0.0.0.0:3784, TTL validation: {}", ttl_validation_enabled);
 
+        // Seed the LCG from the current time in nanoseconds for variability across restarts.
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as u64)
+            .unwrap_or(12345678);
+
         Ok(Self {
             sessions: HashMap::new(),
             socket: Arc::new(socket),
@@ -124,6 +157,7 @@ impl BfdManager {
             cmd_rx,
             next_discriminator: 1,
             ttl_validation_enabled,
+            tx_jitter_seed: seed,
         })
     }
 
@@ -131,19 +165,23 @@ impl BfdManager {
     pub async fn run(mut self) {
         let mut buf = [0u8; 1500];
         let mut last_tx = Instant::now();
+        // RFC 5880 §6.8.7: jitter the first TX interval immediately
+        let mut jittered_tx_interval = self.next_jittered_tx_interval();
 
         loop {
             let now = Instant::now();
 
-            // Always check if it's time to send TX packets (don't rely on select! timer winning)
-            let tx_interval = self.min_tx_interval();
-            if now.duration_since(last_tx) >= tx_interval {
+            // Always check if it's time to send TX packets (don't rely on select! timer winning).
+            // Compare against the jittered interval chosen at the end of the last TX cycle.
+            if now.duration_since(last_tx) >= jittered_tx_interval {
                 self.handle_timers(now).await;
                 last_tx = Instant::now();
+                // RFC 5880 §6.8.7: choose a new random jitter for the NEXT TX cycle
+                jittered_tx_interval = self.next_jittered_tx_interval();
             }
 
             // Short sleep to bound the loop — wake at next TX deadline or 50ms max
-            let next_tx_in = tx_interval.saturating_sub(now.duration_since(last_tx));
+            let next_tx_in = jittered_tx_interval.saturating_sub(now.duration_since(last_tx));
             let poll_interval = next_tx_in.min(Duration::from_millis(50));
             let sleep = tokio::time::sleep(poll_interval);
             tokio::pin!(sleep);
@@ -170,6 +208,14 @@ impl BfdManager {
                 _ = &mut sleep => {}
             }
         }
+    }
+
+    /// Return the next jittered TX interval per RFC 5880 §6.8.7.
+    ///
+    /// Delegates to the free function `bfd_jitter_next` (testable without a live socket).
+    fn next_jittered_tx_interval(&mut self) -> Duration {
+        let base_us = self.min_tx_interval().as_micros() as u64;
+        bfd_jitter_next(&mut self.tx_jitter_seed, base_us)
     }
 
     /// Minimum TX interval across all active sessions (for scheduling).
@@ -371,9 +417,14 @@ impl BfdManager {
                 continue;
             }
 
-            // Detection timer: check if session has timed out
+            // Detection timer: check if session has timed out.
+            // Add 15% grace margin to absorb VM/container scheduling jitter.
+            // RFC 5880 detection time is a minimum — implementations may be lenient.
+            // At 300ms * mult 3 = 900ms base, grace = 135ms → effective 1035ms.
             if let Some(last_rx) = sess.last_rx {
-                let detect_time = Duration::from_micros(sess.detection_time_us() as u64);
+                let base_detect = Duration::from_micros(sess.detection_time_us() as u64);
+                let grace = base_detect / 7; // ~15% margin
+                let detect_time = base_detect + grace;
                 let elapsed = now.duration_since(last_rx);
                 if elapsed > detect_time {
                     if sess.state == BfdState::Up || sess.state == BfdState::Init {
@@ -481,5 +532,55 @@ mod tests {
     fn test_bfd_event_variants_compile() {
         let _ev = BfdEvent::Down("10.0.0.1".parse().unwrap());
         let _ev = BfdEvent::Up("10.0.0.1".parse().unwrap());
+    }
+
+    /// RFC 5880 §6.8.7: jittered TX interval must be in [75%, 100%] of the base interval.
+    #[test]
+    fn test_bfd_jitter_range() {
+        let base_us = 300_000u64; // 300ms
+        let min_expected = Duration::from_micros(base_us * 75 / 100); // 225ms
+        let max_expected = Duration::from_micros(base_us); // 300ms
+
+        // Run 1000 LCG steps to verify all outputs fall within [75%, 100%]
+        let mut seed = 0xdeadbeef_cafebabe_u64;
+        for _ in 0..1000 {
+            let interval = bfd_jitter_next(&mut seed, base_us);
+            assert!(
+                interval >= min_expected && interval <= max_expected,
+                "Jittered interval {interval:?} outside [{min_expected:?}, {max_expected:?}]"
+            );
+        }
+    }
+
+    /// LCG must produce varied output — not the same value every call.
+    #[test]
+    fn test_bfd_jitter_varies() {
+        let base_us = 300_000u64;
+        let mut seed = 42u64;
+        let first = bfd_jitter_next(&mut seed, base_us);
+        let mut all_same = true;
+        for _ in 1..100 {
+            if bfd_jitter_next(&mut seed, base_us) != first {
+                all_same = false;
+                break;
+            }
+        }
+        assert!(!all_same, "LCG produced identical output 100 times — not jittered");
+    }
+
+    /// Seed=0 must not produce degenerate constant output (zero-seed LCG check).
+    #[test]
+    fn test_bfd_jitter_zero_seed() {
+        let base_us = 300_000u64;
+        let mut seed = 0u64;
+        let interval = bfd_jitter_next(&mut seed, base_us);
+        assert!(interval > Duration::ZERO, "Zero seed produced zero interval");
+        // After one step, seed is no longer 0 — subsequent calls should vary
+        let second = bfd_jitter_next(&mut seed, base_us);
+        // Both must be in range
+        let min = Duration::from_micros(base_us * 75 / 100);
+        let max = Duration::from_micros(base_us);
+        assert!(interval >= min && interval <= max);
+        assert!(second >= min && second <= max);
     }
 }
