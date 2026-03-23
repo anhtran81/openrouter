@@ -92,15 +92,15 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 - Success means running as a router in a simulated ISP topology handling real traffic flows
 - BGP is the starting protocol — it's the most interesting for ISP operations and holds the internet together
 - Testing strategy: unit tests for protocol logic + virtual lab for end-to-end validation
-- Shipped v1.0 (core BGP), v1.1 (production readiness), v2.0 (GR + auth), v2.1 (IPv6 MP-BGP) — 18,062 LOC Rust, 486 tests passing
-- v2.2 focus: operational tooling (CLI, config persistence) + new protocol (BFD)
+- Shipped v1.0 (core BGP), v1.1 (production readiness), v2.0 (GR + auth), v2.1 (IPv6 MP-BGP), v2.2 (CLI + BFD) — 21,000 LOC Rust, 561 tests passing
+- 5 milestones shipped, 25 phases, 46 plans executed
 
 ## Constraints
 
 - **Language**: Rust — non-negotiable, part of the learning goal
 - **Hardware**: Commodity x86 servers — no custom hardware
 - **Testing**: Must be testable against real BGP implementations (FRR, BIRD) in virtual labs
-- **Standards**: RFC-compliant — BGP-4 (RFC 4271), Route Reflection (RFC 4456), Route Refresh (RFC 2918), Extended Communities (RFC 4360), Large Communities (RFC 8092), AS4 (RFC 6793), Graceful Restart (RFC 4724), NOTIFICATION GR (RFC 8538), TCP-MD5 (RFC 2385), MP-BGP (RFC 4760), IPv6 next-hop (RFC 2545)
+- **Standards**: RFC-compliant — BGP-4 (RFC 4271), Route Reflection (RFC 4456), Route Refresh (RFC 2918), Extended Communities (RFC 4360), Large Communities (RFC 8092), AS4 (RFC 6793), Graceful Restart (RFC 4724), NOTIFICATION GR (RFC 8538), TCP-MD5 (RFC 2385), MP-BGP (RFC 4760), IPv6 next-hop (RFC 2545), BFD (RFC 5880), BFD single-hop (RFC 5881), BFD Cease subcode (RFC 9384)
 
 ## Key Decisions
 
@@ -126,14 +126,12 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 | AFI dispatch at RibManager boundary | Session/FSM actors stay fully AFI-agnostic | ✓ Good — clean separation |
 | TCP-MD5 short-circuited for IPv6 peers | TCP-AO is the proper IPv6 auth solution | ✓ Good — deferred to v2.2 |
 
-## Current Milestone: v2.2 CLI & Operational Tooling
+## Latest Milestone: v2.2 CLI & Operational Tooling (SHIPPED 2026-03-23)
 
-**Goal:** Make OpenRouter operationally usable with an interactive CLI, config persistence, and BFD for fast failure detection.
-
-**Target features:**
-- Interactive CLI (Cisco/Junos-style with tab completion, show commands, config mode)
-- Configuration persistence (save/load/diff running vs startup config)
-- BFD (RFC 5880) for sub-second failure detection integrated with BGP
+**Delivered:**
+- Interactive CLI (`openrouter-cli`) — Cisco-style REPL with reedline, tab completion, show commands, config mode
+- Configuration persistence — save/load/diff with atomic writes, gRPC RPCs
+- BFD (RFC 5880) — sub-second failure detection with BGP NOTIFICATION Cease (RFC 9384 subcode 10)
 
 ## Current State
 
@@ -172,4 +170,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-03-23 after Phase 25 (BFD + BGP Integration) complete — v2.2 all phases done*
+*Last updated: 2026-03-23 after v2.2 milestone shipped*
