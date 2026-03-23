@@ -2,13 +2,13 @@
 gsd_state_version: 1.0
 milestone: v2.3
 milestone_name: BGP Security & Path Diversity
-status: Defining requirements
+status: Ready to plan
 stopped_at: null
 last_updated: "2026-03-23T12:00:00.000Z"
 progress:
-  total_phases: 0
+  total_phases: 4
   completed_phases: 0
-  total_plans: 0
+  total_plans: 11
   completed_plans: 0
 ---
 
@@ -19,44 +19,45 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-23)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Defining requirements for v2.3
+**Current focus:** Phase 26 — Session Hardening (GTSM + Shutdown Communication)
 
 ## Current Position
 
-Phase: Not started (defining requirements)
-Plan: —
-Status: Defining requirements
-Last activity: 2026-03-23 — Milestone v2.3 started
+Phase: 26 of 29 (Session Hardening)
+Plan: 0 of 2 in current phase
+Status: Ready to plan
+Last activity: 2026-03-23 — v2.3 roadmap created; 27 requirements mapped across 4 phases
+
+Progress: [░░░░░░░░░░] 0% (v2.3 not started; phases 1-25 complete across prior milestones)
 
 ## Performance Metrics
 
-**Velocity (v2.1 reference):**
+**Velocity (v2.2 reference):**
+- Total plans completed: 61 (across v1.0–v2.2)
+- Average duration: ~45 min/plan
+- v2.2: 7 plans, ~1 day total
 
-- Total plans completed: 12
-- Total execution time: ~1 day
+**By Phase (v2.3 — not started):**
+
+| Phase | Plans | Total | Avg/Plan |
+|-------|-------|-------|----------|
+| 26 | 2 | - | - |
+| 27 | 3 | - | - |
+| 28 | 3 | - | - |
+| 29 | 3 | - | - |
 
 ## Accumulated Context
 
 ### Decisions
 
 Key decisions logged in PROJECT.md.
-Recent decisions affecting v2.2:
+Recent decisions affecting v2.3:
 
-- Config Persistence first: `Serialize` derives in Phase 23 are required by both CLI (Phase 24) and BFD config fields (Phase 25) — strict dependency chain
-- BFD as independent actor: `BfdManager` in `src/bfd/`, not owned by PeerManager — prevents tight coupling
-- Phases skip research (standard patterns): Phase 23 (serde+toml+atomic-write) and Phase 24 (reedline+spawn_blocking) have no unknown unknowns; Phase 25 uses PITFALLS.md checklist as acceptance gate
-- [Phase 23]: RouterConfig::Default returns unconfigured 0.0.0.0/AS0 state; validate_config only runs when file is found
-- [Phase 23]: similar crate used for config_diff unified diff output; atomic save uses write-tmp+fsync+rename pattern
-- [Phase 23-02]: EditConfig does NOT update saved_config — only SaveConfig/ReloadConfig do, preserving correct diff semantics between startup and running config
-- [Phase 23-02]: ReloadConfig reuses existing SoftReconfig RibCommand path for applying delta without BGP session teardown
-- [Phase 24-03]: dispatch_command uses &[&str] slice pattern matching on tokenized input — no regex needed
-- [Phase 24-03]: CliMode unified from completer.rs local copy into prompt::CliMode after parallel plan development
-- [Phase 24-03]: exit in exec mode handled by REPL loop break, not dispatch_command — spawn_blocking closure needs direct break
-- [Phase 25-bfd-bgp-integration]: socket2 set_ttl_v4() used for TTL=255 in BFD manager (not set_ttl — renamed in v0.6)
-- [Phase 25-bfd-bgp-integration]: BFD recv_from used for basic RX; recvmsg IP_RECVTTL ancillary data parsing deferred — setsockopt still called for future use
-- [Phase 25]: BfdShutdown sends NOTIFICATION Cease subcode 10 then reports ManualStop reason (no new FSM variant needed)
-- [Phase 25]: peer_cmd_txs HashMap in Router tracks active session command senders for BFD-triggered teardowns
-- [Phase 25]: mod bfd added to src/main.rs (binary crate needs explicit module declaration separate from lib.rs)
+- [v2.3 roadmap]: Build order lowest blast-radius first: GTSM/Shutdown → Roles/OTC → RPKI → Add-Path
+- [v2.3 roadmap]: Add-Path path IDs are per-session not global; Loc-RIB key must include peer_addr
+- [v2.3 roadmap]: Define ValidationState + Route::rpki_validity + decision-process tiebreaker BEFORE implementing RTR client
+- [v2.3 roadmap]: RPKI VRP table lifetime independent of RTR connection state (stale retention per RFC 8210)
+- [v2.3 roadmap]: OTC attribute (type 35) must NOT flow through unknown-transitive passthrough path
 
 ### Pending Todos
 
@@ -64,12 +65,11 @@ None.
 
 ### Blockers/Concerns
 
-- Phase 25: BFD TTL receive validation may require `socket2` for `IP_RECVTTL` ancillary data — spike at Phase 25 start
-- Phase 24: `reedline` ExternalPrinter wiring for async BGP/BFD events needs prototype (low risk; fallback is no inline events in v2.2)
-- Phase 23: Confirm no `HashMap` fields in `RouterConfig` that would cause non-deterministic TOML diff output
+- [Phase 28 start]: RPKI re-validation trigger on VRP delta — batch vs. delta-driven design decision needed before RpkiManager implementation
+- [Phase 29 start]: GR stale-route tracking (gr_state.rs) must extend stale key to include path_id; not in architecture research — confirm scope
 
 ## Session Continuity
 
-Last session: 2026-03-23T06:32:40.939Z
-Stopped at: Checkpoint: 25-02 Task 2 Containerlab BFD validation awaiting human verification
+Last session: 2026-03-23
+Stopped at: Roadmap created for v2.3; 4 phases defined, 27/27 requirements mapped
 Resume file: None

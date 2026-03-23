@@ -74,39 +74,39 @@ Requirements for milestone v2.3: BGP Security & Path Diversity. Each maps to roa
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| GTSM-01 | — | Pending |
-| GTSM-02 | — | Pending |
-| GTSM-03 | — | Pending |
-| GTSM-04 | — | Pending |
-| SHUT-01 | — | Pending |
-| SHUT-02 | — | Pending |
-| SHUT-03 | — | Pending |
-| ROLE-01 | — | Pending |
-| ROLE-02 | — | Pending |
-| ROLE-03 | — | Pending |
-| ROLE-04 | — | Pending |
-| ROLE-05 | — | Pending |
-| ROLE-06 | — | Pending |
-| APATH-01 | — | Pending |
-| APATH-02 | — | Pending |
-| APATH-03 | — | Pending |
-| APATH-04 | — | Pending |
-| APATH-05 | — | Pending |
-| APATH-06 | — | Pending |
-| RPKI-01 | — | Pending |
-| RPKI-02 | — | Pending |
-| RPKI-03 | — | Pending |
-| RPKI-04 | — | Pending |
-| RPKI-05 | — | Pending |
-| RPKI-06 | — | Pending |
-| RPKI-07 | — | Pending |
-| RPKI-08 | — | Pending |
+| GTSM-01 | Phase 26 | Pending |
+| GTSM-02 | Phase 26 | Pending |
+| GTSM-03 | Phase 26 | Pending |
+| GTSM-04 | Phase 26 | Pending |
+| SHUT-01 | Phase 26 | Pending |
+| SHUT-02 | Phase 26 | Pending |
+| SHUT-03 | Phase 26 | Pending |
+| ROLE-01 | Phase 27 | Pending |
+| ROLE-02 | Phase 27 | Pending |
+| ROLE-03 | Phase 27 | Pending |
+| ROLE-04 | Phase 27 | Pending |
+| ROLE-05 | Phase 27 | Pending |
+| ROLE-06 | Phase 27 | Pending |
+| APATH-01 | Phase 29 | Pending |
+| APATH-02 | Phase 29 | Pending |
+| APATH-03 | Phase 29 | Pending |
+| APATH-04 | Phase 29 | Pending |
+| APATH-05 | Phase 29 | Pending |
+| APATH-06 | Phase 29 | Pending |
+| RPKI-01 | Phase 28 | Pending |
+| RPKI-02 | Phase 28 | Pending |
+| RPKI-03 | Phase 28 | Pending |
+| RPKI-04 | Phase 28 | Pending |
+| RPKI-05 | Phase 28 | Pending |
+| RPKI-06 | Phase 28 | Pending |
+| RPKI-07 | Phase 28 | Pending |
+| RPKI-08 | Phase 28 | Pending |
 
 **Coverage:**
 - v2.3 requirements: 27 total
-- Mapped to phases: 0
-- Unmapped: 27 ⚠️
+- Mapped to phases: 27
+- Unmapped: 0 ✓
 
 ---
 *Requirements defined: 2026-03-23*
-*Last updated: 2026-03-23 after initial definition*
+*Last updated: 2026-03-23 after roadmap creation (traceability complete)*
