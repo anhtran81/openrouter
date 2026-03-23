@@ -21,9 +21,9 @@ Requirements for CLI & Operational Tooling milestone. Each maps to roadmap phase
 
 ### Config Persistence
 
-- [ ] **CFG-01**: Router loads configuration from `startup.toml` at process start
-- [ ] **CFG-02**: User can persist running config to disk (`write` / `save`)
-- [ ] **CFG-03**: User can view diff between running and startup config (`show diff`)
+- [x] **CFG-01**: Router loads configuration from `startup.toml` at process start
+- [x] **CFG-02**: User can persist running config to disk (`write` / `save`)
+- [x] **CFG-03**: User can view diff between running and startup config (`show diff`)
 - [ ] **CFG-04**: User can reload config from disk and apply delta to running state
 
 ### BFD
@@ -77,9 +77,9 @@ Which phases cover which requirements. Updated during roadmap creation.
 | CLI-07 | Phase 24 | Pending |
 | CLI-08 | Phase 24 | Pending |
 | CLI-09 | Phase 24 | Pending |
-| CFG-01 | Phase 23 | Pending |
-| CFG-02 | Phase 23 | Pending |
-| CFG-03 | Phase 23 | Pending |
+| CFG-01 | Phase 23 | Complete |
+| CFG-02 | Phase 23 | Complete |
+| CFG-03 | Phase 23 | Complete |
 | CFG-04 | Phase 23 | Pending |
 | BFD-01 | Phase 25 | Pending |
 | BFD-02 | Phase 25 | Pending |

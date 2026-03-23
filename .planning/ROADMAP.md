@@ -70,7 +70,7 @@ and BFD for sub-second failure detection. Phases 23-25.
 **Plans**: 2 plans
 
 Plans:
-- [ ] 23-01-PLAN.md — Serialize derives + persistence module (load/save/diff)
+- [x] 23-01-PLAN.md — Serialize derives + persistence module (load/save/diff)
 - [ ] 23-02-PLAN.md — gRPC RPCs, router wiring, startup loading
 
 ### Phase 24: Interactive CLI
@@ -109,6 +109,6 @@ Plans:
 
 | Phase | Milestone | Plans Complete | Status | Completed |
 |-------|-----------|----------------|--------|-----------|
-| 23. Config Persistence | v2.2 | 0/2 | Planned | - |
+| 23. Config Persistence | v2.2 | 1/2 | In Progress|  |
 | 24. Interactive CLI | v2.2 | 0/? | Not started | - |
 | 25. BFD + BGP Integration | v2.2 | 0/? | Not started | - |
