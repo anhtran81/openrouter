@@ -121,11 +121,13 @@ impl Completer for RouterCompleter {
             .into_iter()
             .map(|value| Suggestion {
                 value,
+                display_override: None,
                 description: None,
                 style: None,
                 extra: None,
                 span,
                 append_whitespace: true,
+                match_indices: None,
             })
             .collect()
     }
