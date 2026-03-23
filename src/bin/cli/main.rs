@@ -1,3 +1,5 @@
+mod completer;
+mod display;
 mod prompt;
 
 use anyhow::Result;
