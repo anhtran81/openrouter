@@ -68,30 +68,30 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| CLI-01 | — | Pending |
-| CLI-02 | — | Pending |
-| CLI-03 | — | Pending |
-| CLI-04 | — | Pending |
-| CLI-05 | — | Pending |
-| CLI-06 | — | Pending |
-| CLI-07 | — | Pending |
-| CLI-08 | — | Pending |
-| CLI-09 | — | Pending |
-| CFG-01 | — | Pending |
-| CFG-02 | — | Pending |
-| CFG-03 | — | Pending |
-| CFG-04 | — | Pending |
-| BFD-01 | — | Pending |
-| BFD-02 | — | Pending |
-| BFD-03 | — | Pending |
-| BFD-04 | — | Pending |
-| BFD-05 | — | Pending |
+| CLI-01 | Phase 24 | Pending |
+| CLI-02 | Phase 24 | Pending |
+| CLI-03 | Phase 24 | Pending |
+| CLI-04 | Phase 24 | Pending |
+| CLI-05 | Phase 24 | Pending |
+| CLI-06 | Phase 24 | Pending |
+| CLI-07 | Phase 24 | Pending |
+| CLI-08 | Phase 24 | Pending |
+| CLI-09 | Phase 24 | Pending |
+| CFG-01 | Phase 23 | Pending |
+| CFG-02 | Phase 23 | Pending |
+| CFG-03 | Phase 23 | Pending |
+| CFG-04 | Phase 23 | Pending |
+| BFD-01 | Phase 25 | Pending |
+| BFD-02 | Phase 25 | Pending |
+| BFD-03 | Phase 25 | Pending |
+| BFD-04 | Phase 25 | Pending |
+| BFD-05 | Phase 25 | Pending |
 
 **Coverage:**
 - v2.2 requirements: 18 total
-- Mapped to phases: 0
-- Unmapped: 18 ⚠️
+- Mapped to phases: 18
+- Unmapped: 0 ✓
 
 ---
 *Requirements defined: 2026-03-23*
-*Last updated: 2026-03-23 after initial definition*
+*Last updated: 2026-03-23 after roadmap creation*
