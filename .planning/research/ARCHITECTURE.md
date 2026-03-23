@@ -1,514 +1,379 @@
-# Architecture Research: IPv6 Unicast MP-BGP (v2.1)
+# Architecture Research
 
-**Domain:** Extending an existing Rust BGP router with IPv6 Unicast MP-BGP (RFC 4760)
-**Researched:** 2026-03-22
-**Confidence:** HIGH — based on RFC text (RFC 4760, RFC 2545, RFC 4724), direct codebase reading, and rtnetlink 0.20 API verification
-
----
-
-## Existing Architecture (v2.0 Baseline)
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        Session Layer                            │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐          │
-│  │ peer_session │  │ peer_session │  │ peer_session │  ...     │
-│  │  (FSM actor) │  │  (FSM actor) │  │  (FSM actor) │          │
-│  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘          │
-│         │ PeerEvent        │                  │                  │
-├─────────┴──────────────────┴──────────────────┴─────────────────┤
-│                       PeerManager                               │
-│  collision resolution, TCP-MD5 listener, session lifecycle      │
-│                         │ RibCommand                            │
-├─────────────────────────┴───────────────────────────────────────┤
-│                        RibManager                               │
-│  AdjRibIn   LocRib   AdjRibOut   GrState   MraiTimer           │
-│  keyed: HashMap<(Ipv4Addr,u8), Route>  per peer                 │
-│                         │ FibCommand::Sync                      │
-├─────────────────────────┴───────────────────────────────────────┤
-│                       FibSyncTask                               │
-│  diff-based reconciliation → FibSink (NetlinkFib)              │
-│  NetlinkFib: RouteMessageBuilder<Ipv4Addr> only                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### What Is IPv4-Only Today
-
-| Component | IPv4 Coupling |
-|-----------|---------------|
-| `rib/types.rs::Route` | `prefix: Ipv4Network` |
-| `rib/adj_rib_in.rs::AdjRibIn` | `HashMap<(Ipv4Addr, u8), Route>` inner key |
-| `rib/loc_rib.rs::LocRib` | `HashMap<Ipv4Network, Route>` |
-| `rib/adj_rib_out.rs::AdjRibOut` | `HashMap<Ipv4Network, Route>` |
-| `rib/manager.rs::RibManager` | `GetLocRib` reply is `Vec<(Ipv4Network, Route)>` |
-| `bgp/update.rs::ParsedUpdate` | `withdrawn: Vec<Ipv4Network>`, `nlri: Vec<Ipv4Network>` |
-| `bgp/update.rs::encode_update` | IPv4 NLRI/withdrawn only |
-| `bgp/attributes.rs::PathAttribute` | `NextHop(Ipv4Addr)` — no IPv6 next-hop variant |
-| `fib/mod.rs::FibSink` | `add_route(Ipv4Network, Ipv4Addr)` |
-| `fib/task.rs::FibSyncTask` | `HashMap<Ipv4Network, Ipv4Addr>` |
-| `fib/netlink.rs::NetlinkFib` | `RouteMessageBuilder<Ipv4Addr>` |
-| `bgp/fsm.rs` OPEN generation | advertises `MultiprotocolExtensions { afi: 1, safi: 1 }` only |
-| `bgp/fsm.rs` GR capability | `afis: vec![(1, 1, false)]` hardcoded IPv4 |
-| `policy/prefix_list.rs` | `Ipv4Network` only |
+**Domain:** Interactive CLI, config persistence, and BFD integration for an existing Rust BGP router
+**Researched:** 2026-03-23
+**Confidence:** HIGH — based on direct source code analysis of the existing codebase plus RFC 5880/5881 specifications
 
 ---
 
-## Target Architecture (v2.1)
+## Existing System Overview (v2.1 Baseline)
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                        Session Layer (unchanged)                │
-│  peer_session FSM actors — no AFI awareness needed              │
-│  MP-BGP attributes arrive as opaque PathAttribute variants      │
-├─────────────────────────────────────────────────────────────────┤
-│                 Wire Codec / Update Parser                      │
-│  parse_update: recognizes attr type 14 (MP_REACH_NLRI)          │
-│               and attr type 15 (MP_UNREACH_NLRI)                │
-│  ParsedUpdate grows: mp_reach / mp_unreach optional fields      │
-│  encode_update: emits MP_REACH_NLRI / MP_UNREACH_NLRI           │
-├─────────────────────────────────────────────────────────────────┤
-│                       RibManager                               │
-│  Dispatches on AFI/SAFI:                                        │
-│  ┌─────────────────────┐  ┌─────────────────────┐             │
-│  │  IPv4 Unicast RIB   │  │  IPv6 Unicast RIB   │             │
-│  │  (AdjRibIn/Loc/Out) │  │  (AdjRibIn/Loc/Out) │             │
-│  └─────────────────────┘  └─────────────────────┘             │
-│  GrState per-peer already stores Vec<(u16, u8)> AFI/SAFI       │
-│  EoR detection extended: IPv6 EoR = MP_UNREACH_NLRI empty      │
-├─────────────────────────────────────────────────────────────────┤
-│                       FibSyncTask                              │
-│  Two commands:                                                  │
-│  FibCommand::Sync(HashMap<Ipv4Network, Ipv4Addr>)              │
-│  FibCommand::SyncV6(HashMap<Ipv6Network, Ipv6Addr>)            │
-│  NetlinkFib: RouteMessageBuilder<Ipv6Addr> for IPv6            │
-└─────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────┐
+│                        Management Layer                              │
+│  ┌──────────────────┐        ┌────────────────────────────────────┐  │
+│  │  gRPC Server     │        │  ManagementCommand channel         │  │
+│  │  (tonic 0.14)    │───────►│  GetConfig / EditConfig /          │  │
+│  │  [::]:50051      │        │  GetOperationalState / SoftReconfig│  │
+│  └──────────────────┘        └──────────────────┬─────────────────┘  │
+├──────────────────────────────────────────────────┼──────────────────-─┤
+│                     Router Event Loop            │                    │
+│  ┌───────────────────────────────────────────────▼─────────────────┐  │
+│  │  Router::run() — single select! loop                             │  │
+│  │  Owns: current_config (RouterConfig), peer_states HashMap        │  │
+│  │  Relays: ManagementCommand → RibCommand | PeerCommand            │  │
+│  └────────────────────┬────────────────────┬────────────────────────┘  │
+├───────────────────────┼────────────────────┼───────────────────────────┤
+│                  Actor Layer                │                           │
+│  ┌────────────────────▼──────┐  ┌──────────▼──────────────────────┐    │
+│  │  PeerManager              │  │  RibManager                     │    │
+│  │  - TCP listeners (v4+v6)  │  │  - AdjRibIn/LocRib/AdjRibOut   │    │
+│  │  - Per-peer FSM actors    │  │  - IPv4 + IPv6 parallel tables  │    │
+│  │  - Collision resolution   │  │  - Policy evaluation            │    │
+│  │  - TCP-MD5 auth           │  │  - GR state machine             │    │
+│  │  PeerCommand channel      │  │  RibCommand channel (cap 64)    │    │
+│  └────────────────────┬──────┘  └──────────┬─────────────────────-┘    │
+│                       │                    │                            │
+│               PeerEvent channel      FibCommand channels                │
+├───────────────────────┼────────────────────┼───────────────────────────┤
+│                  Infrastructure Layer       │                           │
+│  ┌─────────────────────────────────────────▼───────────────────────┐    │
+│  │  FibSyncTask (v4)  |  FibSyncTaskV6 — netlink kernel sync       │    │
+│  └────────────────────────────────────────────────────────────────-┘    │
+└──────────────────────────────────────────────────────────────────────-──┘
 ```
+
+### Existing Component Responsibilities
+
+| Component | Responsibility | Channel Interface |
+|-----------|----------------|-------------------|
+| `Router::run()` | Event coordinator; owns running config | `ManagementCommand` rx, `PeerEvent` rx |
+| `PeerManager` | TCP accept/connect loop; spawns per-peer FSM tasks | `RibCommand` tx, `PeerEvent` tx |
+| `session::peer_session_task` | Per-peer BGP FSM; sends updates to RIB directly | `PeerCommand` rx, `RibCommand` tx |
+| `RibManager` | All three RIB tables; policy eval; GR state; FIB dispatch | `RibCommand` rx, `FibCommand` tx |
+| `FibSyncTask` / `FibSyncTaskV6` | Netlink route programming | `FibCommand` rx |
+| `ManagementServer` (gRPC) | Translates gRPC RPCs to `ManagementCommand` | `ManagementCommand` tx |
+| `config::types::RouterConfig` | TOML-deserialized config struct; live copy in Router event loop | Passed by clone |
 
 ---
 
-## Component-by-Component Integration Analysis
+## v2.2 Integration Architecture
 
-### 1. Wire Codec — PathAttribute and ParsedUpdate
+Three new features integrate with the existing system at different depths.
 
-**Status: MODIFIED**
+### 1. Interactive CLI
 
-Add two new `PathAttribute` variants (RFC 4760 attribute type codes 14 and 15):
+**What it is:** A Cisco/Junos-style REPL with tab completion, `show` commands, and config mode. Runs as an alternative control interface alongside the gRPC server.
 
+**Integration approach:** The CLI is a new management client that sends commands through the existing `ManagementCommand` channel. It does NOT bypass the Router event loop — it reuses the exact same path as gRPC.
+
+**Threading constraint:** `reedline` (v0.46+) uses a blocking `read_line()` call. Blocking Tokio's async executor threads is prohibited. The CLI must run on Tokio's dedicated blocking thread pool via `tokio::task::spawn_blocking`, communicating back to the async world through channel pairs.
+
+**New component:** `src/cli/` module with:
+- `CliRepl` struct wrapping `reedline::Reedline`
+- Custom `Completer` impl for tree-structured command completion (e.g., `show bgp neighbors`, `show ip route`)
+- `tokio::task::spawn_blocking` closure that owns `CliRepl` and runs the REPL loop
+- Bridge: `mpsc::Sender<ManagementCommand>` (cloned from the existing channel) + per-request `oneshot` channels for replies
+- `reedline::ExternalPrinter` handle passed to async tasks so BFD/BGP events print inline without garbling the prompt
+
+**Data flow:**
+```
+spawn_blocking closure
+    │
+    reedline::read_line()  (blocks OS thread, not async executor)
+    │
+    parse command string
+    │
+    (oneshot_tx, oneshot_rx) = oneshot::channel()
+    mgmt_tx.blocking_send(ManagementCommand::GetOperationalState { reply_tx: oneshot_tx })
+    │
+    (crosses mpsc channel to async world)
+    │
+    Router event loop handles command, sends reply via oneshot_tx
+    │
+    oneshot_rx.blocking_recv() in spawn_blocking closure
+    │
+    CLI formats and prints output
+    │
+    reedline redraws prompt
+```
+
+**Configuration mode:** CLI supports operational mode (`show` commands, read-only) and configuration mode (`configure terminal`). Config mode commands translate to `ManagementCommand::EditConfig`. `write memory` translates to `ManagementCommand::SaveConfig`.
+
+### 2. Configuration Persistence
+
+**What it is:** Save running config to disk (`startup-config`), load at startup, diff running vs startup.
+
+**Integration approach:** Purely additive to the existing config layer. No actor changes required. The persistence logic lives in `src/config/persist.rs` and is called from two places:
+- `Router::run()` when handling `ManagementCommand::SaveConfig` (new variant)
+- CLI `write memory` / `copy running-config startup-config` command dispatch
+
+**Key enabler:** Add `#[derive(serde::Serialize)]` to `RouterConfig` and all nested types. `toml::to_string_pretty(&config)` then produces correct round-trippable TOML with zero manual field work. `RouterConfig` already derives `Deserialize` so parsing continues unchanged.
+
+**Data flow for save:**
+```
+CLI "write memory"
+    │
+    ManagementCommand::SaveConfig { reply_tx }
+    │
+    Router event loop: toml::to_string_pretty(&current_config)
+    │
+    config::persist::atomic_write(startup_path, &toml_str)
+      (writes to .tmp file then std::fs::rename — prevents partial write)
+    │
+    reply_tx.send(Ok(startup_path))
+    │
+    CLI prints "Saved to /etc/openrouter/startup.toml"
+```
+
+**Data flow for diff:**
+```
+CLI "show diff"
+    │
+    ManagementCommand::DiffConfig { reply_tx }
+    │
+    Router event loop:
+      startup = config::persist::load_startup_config(startup_path)
+      diff = config::persist::diff_configs(&current_config, &startup)
+    │
+    reply_tx.send(diff)
+    │
+    CLI renders added/removed/changed peers and policy entries
+```
+
+**Startup load:** `main.rs` already reads `--config` TOML at launch. Add `--startup-config` flag (defaults to `startup.toml` in the same directory). If `startup.toml` exists, it becomes the boot config. The `--config` flag becomes the running-config override path.
+
+**New `ManagementCommand` variants:**
 ```rust
-pub enum PathAttribute {
-    // ... existing variants ...
-    MpReachNlri {
-        afi: u16,
-        safi: u8,
-        next_hop_global: Ipv6Addr,
-        next_hop_link_local: Option<Ipv6Addr>, // RFC 2545: present for eBGP on shared subnet
-        nlri: Vec<Ipv6Network>,
-    },
-    MpUnreachNlri {
-        afi: u16,
-        safi: u8,
-        withdrawn: Vec<Ipv6Network>,
-    },
-}
+SaveConfig { reply_tx: oneshot::Sender<Result<PathBuf, String>> },
+ShowRunningConfig { reply_tx: oneshot::Sender<String> },
+DiffConfig { reply_tx: oneshot::Sender<Vec<ConfigDiff>> },
 ```
 
-`ParsedUpdate` does not need new fields. The MP_REACH/UNREACH information lives inside `attributes: Vec<PathAttribute>`. RibManager inspects attributes for `MpReachNlri` and `MpUnreachNlri` variants after parsing. This avoids a breaking change to `ParsedUpdate` and keeps the codec symmetric.
+### 3. BFD (RFC 5880 / RFC 5881 Single-Hop)
 
-`parse_update` changes:
-- Add cases for type code 14 and 15 in the attribute parser loop
-- Type 14 (MP_REACH_NLRI): parse AFI (2B) + SAFI (1B) + next-hop-len (1B) + next-hop bytes + reserved (1B) + IPv6 NLRI prefix list
-- Type 15 (MP_UNREACH_NLRI): parse AFI (2B) + SAFI (1B) + withdrawn IPv6 prefix list
-- Unknown AFI/SAFI in MP_REACH: treat as `Unknown` attribute per RFC 4760 §5 (silently ignore unrecognized AFI/SAFI)
+**What it is:** A new protocol actor managing BFD sessions over UDP port 3784. When a BFD session detects link failure, it notifies the Router event loop to bring down the corresponding BGP session faster than the BGP hold timer would.
 
-`encode_update` changes:
-- Add encoding of `MpReachNlri` and `MpUnreachNlri` variants in `encode_attribute`
-- For IPv6 outbound: emit only `MP_REACH_NLRI` (no `NEXT_HOP` type-3 attribute — it does not apply to IPv6)
-- IPv4 outbound path is unchanged
+**Integration approach:** `BfdManager` is an independent actor with its own channel. The Router event loop is the integration point correlating BFD events with BGP peer identities.
 
-IPv6 NLRI wire format: prefixes packed as `(prefix_len: u8, prefix_bytes[0..ceil(prefix_len/8)])` — same variable-length scheme as IPv4 NLRI, up to 16 address bytes. Prefix length is 0..=128.
+**New component:** `src/bfd/` module:
+- `bfd::packet` — RFC 5880 §4.1 codec (24-byte fixed header; parse/encode)
+- `bfd::session` — per-session state machine (AdminDown/Down/Init/Up) with timer state
+- `bfd::manager::BfdManager` — actor; IPv4 UDP socket :3784; IPv6 UDP socket :3784; timer management
 
-### 2. Next-Hop Encoding (RFC 2545)
+**BFD state machine (RFC 5880 §6.8.6):**
 
-**Status: NEW LOGIC in encode path**
+```
+AdminDown ◄──── administrative action
+    ↕
+  Down ──── recv Init ──────────────► Up
+    │                                 │
+    └── recv non-Up ──► Init ─────────┘
+                         │
+                    recv Init/Up → Up
+```
 
-IPv6 next-hop goes in `MP_REACH_NLRI`, never in `NEXT_HOP` (type 3).
+Detection timeout in Up state → transition to Down.
+TX interval floor: 1 second when session not Up (RFC 5880 §6.8.3).
+Apply 0-25% jitter to all TX intervals to prevent synchronization.
 
-Next-hop length rules (RFC 2545 §2):
-- `next_hop_len = 16`: global IPv6 address only — used for iBGP and eBGP where link-local is unavailable
-- `next_hop_len = 32`: global (16 bytes) + link-local (16 bytes) — used for eBGP when sharing a direct IPv6 subnet
+**BfdManager actor internals:**
 
-Practical rule for v2.1: For eBGP peers on a direct IPv6 link, include both. For iBGP peers, send global only. `PeerConfig` needs to carry the local IPv6 interface address for next-hop-self on outbound advertisements.
+```
+BfdManager::run()  (tokio task)
+    │
+    ├── UdpSocket v4 bound to 0.0.0.0:3784 + UdpSocket v6 [::]:3784 (IPV6_V6ONLY)
+    │       recv_from() loop → demultiplex on Your Discriminator (local session lookup)
+    │
+    ├── sessions: HashMap<SocketAddr, BfdSession>
+    │       BfdSession { local_discr, remote_discr, state, timers, negotiated_tx_us, negotiated_rx_us }
+    │
+    ├── TX timer per session: tokio::time::interval at negotiated interval
+    │       sends BFD Control packet reflecting current state
+    │
+    ├── Detection timer per session: tokio::time::sleep
+    │       expires = DetectMult × max(remote_desired_tx, local_required_rx)
+    │       on expiry: transition to Down, emit BfdEvent::SessionDown
+    │
+    └── BfdCommand rx channel:
+            AddSession { peer_addr, desired_min_tx_us, required_min_rx_us, detect_mult }
+            RemoveSession { peer_addr }
+            GetSessionState { peer_addr, reply_tx }
+```
 
-Receiving (inbound): Accept both 16-byte and 32-byte next-hop. Store global address in `RouteV6` for FIB. Store link-local separately if needed for kernel route install on directly connected eBGP links.
+**BFD→BGP notification path:**
 
-### 3. Capability Negotiation — FSM OPEN Generation
+```
+BfdManager: detection timer fires
+    │
+    BfdSession: state Up → Down
+    │
+    bfd_event_tx.send(BfdEvent::SessionDown { peer_addr })
+    │
+    Router event loop select! arm:
+        1. rib_tx.send(RibCommand::PeerDown { peer, reason: SessionDownReason::BfdDown })
+           (RibManager flushes routes; GR stale retention if peer is GR-capable)
+        2. peer sessions map lookup → peer_cmd_tx.send(PeerCommand::Shutdown)
+           (BGP FSM sends NOTIFICATION Cease, tears down TCP)
+        3. bfd_tx.send(BfdCommand::RemoveSession { peer_addr })
+```
 
-**Status: MODIFIED (bgp/fsm.rs)**
+**BFD session lifecycle tied to BGP:**
 
-Current OPEN advertises:
-- `MultiprotocolExtensions { afi: 1, safi: 1 }` — IPv4 unicast
-- `GracefulRestart { afis: [(1, 1, false)] }` — IPv4 unicast only
+```
+PeerEvent::SessionEstablished arrives in Router event loop
+    │
+    if peer_config.bfd_enabled:
+        bfd_tx.send(BfdCommand::AddSession { peer_addr, timers from peer_config })
 
-After v2.1:
-- `MultiprotocolExtensions { afi: 1, safi: 1 }` — IPv4 unicast (existing)
-- `MultiprotocolExtensions { afi: 2, safi: 1 }` — IPv6 unicast (new)
-- `GracefulRestart { afis: [(1, 1, false), (2, 1, false)] }` — both AFIs
+PeerEvent::SessionDown arrives (for any reason other than BFD)
+    │
+    bfd_tx.send(BfdCommand::RemoveSession { peer_addr })
+```
 
-The FSM itself needs no AFI/SAFI awareness beyond advertising the capability. Capability parsing already handles `MultiprotocolExtensions` (code 1) in `capabilities.rs` — no changes there.
-
-`PeerInfo` gains one new field:
+**Config fields added to `PeerConfig`:**
 ```rust
-pub peer_supports_ipv6_unicast: bool, // peer advertised AFI=2/SAFI=1 in OPEN
+#[serde(default)]
+pub bfd_enabled: bool,
+/// Desired minimum TX interval in milliseconds. None = 300ms default.
+#[serde(default)]
+pub bfd_min_tx_ms: Option<u64>,
+/// Required minimum RX interval in milliseconds. None = 300ms default.
+#[serde(default)]
+pub bfd_min_rx_ms: Option<u64>,
+/// Detection multiplier. None = 3 default.
+#[serde(default)]
+pub bfd_detect_mult: Option<u8>,
 ```
 
-Extracted from the peer's OPEN capabilities, passed into RibManager via `PeerUp`. Used to decide whether to advertise IPv6 routes to a given peer.
-
-### 4. RIB Manager — Per-AFI/SAFI Tables
-
-**Status: MODIFIED (rib/manager.rs, rib/adj_rib_in.rs, rib/loc_rib.rs, rib/adj_rib_out.rs, rib/types.rs)**
-
-Three options considered for the `Route` type:
-
-- Option A: Parallel `RouteV6` struct — requires duplicating RIB types
-- Option B: Enum-keyed `IpPrefix` in `Route` — requires touching all IPv4 code paths
-- Option C: Separate parallel V6 RIB structs — zero risk to existing IPv4 code
-
-**Recommendation: Option C.** This is the lowest-risk approach for v2.1. Zero breakage to the existing 364-test IPv4 suite. RibManager dispatches on AFI from parsed attributes. GrState already uses `Vec<(u16, u8)>` naturally extending to both AFIs.
-
-New types:
-```rust
-// rib/types.rs (new)
-pub struct RouteV6 {
-    pub prefix: Ipv6Network,
-    pub attributes: Vec<PathAttribute>,
-    pub source: RouteSource,
-    pub peer_info: PeerInfo,
-    pub received_at: Instant,
-    pub is_stale: bool,
-    pub next_hop_global: Ipv6Addr,
-    pub next_hop_link_local: Option<Ipv6Addr>,
-}
-```
-
-New files: `rib/adj_rib_in_v6.rs`, `rib/loc_rib_v6.rs`, `rib/adj_rib_out_v6.rs` — mirror structure of their IPv4 counterparts with `Ipv6Network`/`Ipv6Addr` key types.
-
-RibManager dispatch on `UpdateReceived`:
-```
-if attributes contains MpReachNlri { afi: 2, safi: 1 }:
-    → handle_ipv6_update(peer, mp_reach, peer_info, route_source)
-if attributes contains MpUnreachNlri { afi: 2, safi: 1 }:
-    → handle_ipv6_withdraw(peer, mp_unreach)
-// existing IPv4 path handles traditional withdrawn/nlri fields unchanged
-```
-
-`GetLocRib` command: add `GetLocRibV6` variant for the management interface. IPv4 path unchanged.
-
-### 5. IPv6 End-of-RIB (RFC 4724 Interaction)
-
-**Status: MODIFIED (rib/manager.rs EoR detection)**
-
-RFC 4724 §2 specifies:
-- IPv4 EoR: empty UPDATE (no withdrawn, no attributes, no NLRI)
-- IPv6 EoR: UPDATE containing only `MP_UNREACH_NLRI` with AFI=2/SAFI=1 and zero withdrawn routes
-
-IPv6 EoR detection:
-```rust
-fn is_ipv6_eor(update: &ParsedUpdate) -> bool {
-    update.withdrawn.is_empty()
-    && update.nlri.is_empty()
-    && update.attributes.len() == 1
-    && matches!(&update.attributes[0],
-        PathAttribute::MpUnreachNlri { afi: 2, safi: 1, withdrawn }
-        if withdrawn.is_empty()
-    )
-}
-```
-
-The existing `EorReceived` RibCommand is reused — session.rs detects IPv6 EoR and sends the same command. `GrState::StaleRetention { peer_afis }` already holds the negotiated AFI/SAFI list. The RibManager clears stale routes per AFI when EoR arrives.
-
-`gr_afis_for_peer()` currently returns `vec![(1u16, 1u8)]` hardcoded. After v2.1 it returns the correct list based on `peer_supports_ipv6_unicast` in the stored `PeerInfo`.
-
-### 6. Decision Process
-
-**Status: LOW CHANGE (decision/select.rs)**
-
-`compare_routes` / `select_best` takes `&Route`. A parallel `select_best_v6(routes: &[RouteV6]) -> Option<&RouteV6>` is needed. The comparison logic is identical — LOCAL_PREF, AS_PATH length, ORIGIN, MED, eBGP/iBGP, oldest, BGP-ID, peer-IP. Only the type signature changes. A shared generic helper or a trait bound is possible but not required for v2.1.
-
-### 7. Policy Engine — IPv6 Prefix Lists
-
-**Status: MODIFIED (policy/prefix_list.rs, config/types.rs)**
-
-Current `PrefixListEntry::prefix` is `Ipv4Network`. The `ipnetwork` crate already in Cargo.toml provides `IpNetwork` as an enum over both `Ipv4Network` and `Ipv6Network`.
-
-Change `PrefixListEntry::prefix` to `ipnetwork::IpNetwork`. The `entry_matches` comparison (prefix containment + ge/le prefix length checks) works the same for IPv6 — `IpNetwork` exposes `.contains()` and `.prefix()` for both address families. TOML deserialization of IPv6 CIDR strings ("2001:db8::/32") works out of the box via `serde`.
-
-`RouterConfig::connected_prefixes` changes from `Vec<Ipv4Network>` to `Vec<IpNetwork>` for next-hop reachability validation.
-
-### 8. FIB Manager — IPv6 Route Sync
-
-**Status: MODIFIED (fib/mod.rs, fib/task.rs, fib/netlink.rs)**
-
-`rtnetlink 0.20` provides `RouteMessageBuilder<Ipv6Addr>` natively. `new()` on the IPv6 specialization automatically sets `address_family: Inet6`. No crate upgrade required.
-
-`FibSink` trait extension:
-```rust
-#[async_trait]
-pub trait FibSink: Send + 'static {
-    async fn add_route(&mut self, prefix: Ipv4Network, gateway: Ipv4Addr) -> anyhow::Result<()>;
-    async fn del_route(&mut self, prefix: Ipv4Network, gateway: Ipv4Addr) -> anyhow::Result<()>;
-    async fn add_route_v6(&mut self, prefix: Ipv6Network, gateway: Ipv6Addr) -> anyhow::Result<()>;
-    async fn del_route_v6(&mut self, prefix: Ipv6Network, gateway: Ipv6Addr) -> anyhow::Result<()>;
-}
-```
-
-`FibCommand` extension:
-```rust
-pub enum FibCommand {
-    Sync(HashMap<Ipv4Network, Ipv4Addr>),
-    SyncV6(HashMap<Ipv6Network, Ipv6Addr>),
-}
-```
-
-`FibSyncTask` maintains `last_pushed_v4` and `last_pushed_v6` independently. Each `SyncV6` diffs against `last_pushed_v6` and calls `add_route_v6` / `del_route_v6`.
-
-`NetlinkFib` new IPv6 methods use `RouteMessageBuilder::<Ipv6Addr>::new()`. `mockall` auto-generates the mock for the new trait methods — no manual mock changes needed.
-
-### 9. gRPC / Management Server
-
-**Status: MINOR MODIFICATION**
-
-The `GetLocRib` RPC currently returns IPv4 routes. Add a `GetLocRibV6` RPC or extend the existing response. The proto definition needs a new message type for IPv6 routes. This is observability only and does not affect protocol correctness.
+**Linux socket requirements (RFC 5881 §5):** Set `IP_TTL=255` / `IPV6_UNICAST_HOPS=255` on the UDP socket and validate TTL=255 on received packets. Tokio's `UdpSocket` exposes `set_ttl()` and `ttl()`. The `IP_RECVTTL` socket option is needed to read TTL from received packets on Linux.
 
 ---
 
-## Data Flow Changes
-
-### Inbound IPv6 Route
+## Updated System Overview (v2.2 Target)
 
 ```
-Peer (FRR/BIRD)
-    │ TCP stream
-    ↓
-bgp/codec.rs         frame BgpMessage::Update(payload)
-    ↓
-session.rs           parse_update(payload)
-                     detects MpReachNlri { afi: 2, safi: 1 } in attributes
-                     detects IPv6 EoR via is_ipv6_eor()
-    ↓
-RibCommand::UpdateReceived { peer, update, peer_info, route_source }
-    ↓
-rib/manager.rs       inspect attributes for MpReachNlri
-                     apply inbound policy (IpNetwork prefix list)
-                     AdjRibInV6::insert(peer, prefix6, route_v6)
-                     select_best_v6 → LocRibV6::update
-    ↓
-FibCommand::SyncV6(snapshot_v6)
-    ↓
-fib/task.rs          diff against last_pushed_v6
-    ↓
-fib/netlink.rs       RouteMessageBuilder<Ipv6Addr> → RTM_NEWROUTE / RTM_DELROUTE
-```
-
-### Outbound IPv6 Route Advertisement
-
-```
-LocRibV6 update → AdjRibOutV6 build
-    ↓
-RibManager           for each peer where peer_supports_ipv6_unicast:
-                     apply outbound policy
-                     encode_update with MpReachNlri attribute (no NEXT_HOP type 3)
-                     MRAI gating (same timer as IPv4)
-    ↓
-PeerCommand::SendUpdate(BgpMessage::Update(...))
-    ↓
-bgp/codec.rs         frame and send
-    ↓
-Peer
-```
-
-### IPv6 End-of-RIB / GR Interaction
-
-```
-Peer sends UPDATE: only MP_UNREACH_NLRI { afi: 2, safi: 1, withdrawn: [] }
-    ↓
-session.rs           is_ipv6_eor() → true
-                     RibCommand::EorReceived { peer }  (reuse existing)
-    ↓
-RibManager           clear stale routes for IPv6 sub-RIB for this peer
-                     check if all peer_afis have received EoR
-                     if yes → GrState::Converged, cancel stalepath timer
+┌──────────────────────────────────────────────────────────────────────────┐
+│                          Management Layer                                 │
+│  ┌──────────────────┐  ┌──────────────────────────────────────────────┐   │
+│  │  gRPC Server     │  │  CLI (spawn_blocking thread)                 │   │
+│  │  tonic [::]:50051│  │  reedline REPL + custom Completer            │   │
+│  └────────┬─────────┘  └──────────────────┬─────────────────────────-┘   │
+│           │  ManagementCommand channel     │                              │
+├───────────┴────────────────────────────────┴─────────────────────────────┤
+│                          Router Event Loop                                │
+│  ┌────────────────────────────────────────────────────────────────────┐   │
+│  │  select! on: PeerEvent | ManagementCommand | BfdEvent              │   │
+│  │  Owns: current_config, peer_states, startup_config_path            │   │
+│  └────────┬──────────────────┬──────────────────┬──────────────────-──┘   │
+├───────────┼──────────────────┼──────────────────┼────────────────────────┤
+│           ▼                  ▼                  ▼                         │
+│  ┌────────────────┐  ┌──────────────┐  ┌──────────────────────────────┐   │
+│  │  PeerManager   │  │  RibManager  │  │  BfdManager  (NEW)           │   │
+│  │  (unchanged)   │  │  (unchanged) │  │  UDP :3784 v4+v6             │   │
+│  └────────┬───────┘  └──────┬───────┘  │  Per-session FSM + timers   │   │
+│           │                 │          └──────────────────────────────┘   │
+│     FibSyncTask(v4/v6) ─────┘                                            │
+└──────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## Build Order (Phase Sequence)
+## Component Boundaries — New vs Modified
 
-Dependencies flow bottom-up: codec before RIB, RIB before FIB, transport last.
-
-### Phase 1 — Wire Codec
-
-What: Add `MpReachNlri` and `MpUnreachNlri` `PathAttribute` variants. Implement parsing (attribute type codes 14 and 15) and encoding. Add IPv6 NLRI prefix codec (variable-length, 0..=128 prefix length). Handle next-hop length 16 and 32.
-
-Why first: All other components depend on parsed MP_REACH/UNREACH. Fully unit-testable in isolation with no RIB, FIB, or sessions involved.
-
-Tests: Decode known-good MP_REACH_NLRI bytes from Wireshark captures, encode/decode round-trips, 16-byte and 32-byte next-hop variants.
-
-### Phase 2 — Capability Negotiation
-
-What: FSM OPEN generation adds `MultiprotocolExtensions { afi: 2, safi: 1 }` and GR AFI list with `(2, 1, false)`. `PeerInfo` gains `peer_supports_ipv6_unicast`. `PeerManager` extracts the flag from received OPEN capabilities.
-
-Why second: Required before sessions correctly signal IPv6 support. RIB can still be IPv4-only at this point.
-
-Tests: OPEN encode/decode round-trip with dual AFI, `PeerInfo` field populated from parsed capabilities.
-
-### Phase 3 — IPv6 RIB Tables
-
-What: Add `RouteV6`, `AdjRibInV6`, `LocRibV6`, `AdjRibOutV6`. Add `select_best_v6`. Extend RibManager with dual-table dispatch. Handle `MpReachNlri`/`MpUnreachNlri` in `UpdateReceived`. Implement IPv6 EoR detection. Fix `gr_afis_for_peer` to return both AFIs when applicable.
-
-Why third: Depends on Phase 1 (parsed attributes) and Phase 2 (capability flags). Unit-testable with mock peers before FIB is extended.
-
-Tests: IPv6 route insert/withdraw, best path selection, stale marking, EoR clearing, GR AFI list covering both families.
-
-### Phase 4 — Policy Engine IPv6 Support
-
-What: Change `PrefixListEntry::prefix` to `IpNetwork`. Update `entry_matches`. Extend `RouterConfig::connected_prefixes` to `Vec<IpNetwork>`. Config deserialization of IPv6 CIDR strings.
-
-Why fourth: Can be done in parallel with Phase 3 but depends on `RouteV6` existing in the RIB layer.
-
-Tests: IPv6 prefix list match/deny, ge/le with 128-bit prefix lengths.
-
-### Phase 5 — FIB IPv6 Sync
-
-What: Extend `FibSink` trait with `add_route_v6`/`del_route_v6`. Add `FibCommand::SyncV6`. Dual-table `FibSyncTask`. `NetlinkFib` implements IPv6 via `RouteMessageBuilder<Ipv6Addr>`.
-
-Why fifth: Depends on Phase 3 (LocRibV6 snapshots). `rtnetlink 0.20` natively supports this — no crate upgrade.
-
-Tests: Mock FIB sink v6 calls, diff reconciliation for IPv6, no-op when unchanged.
-
-### Phase 6 — IPv6 Peer Transport + Containerlab Validation
-
-What: `PeerConfig` IPv6 address support. TCP listener accepts IPv6 connections (dual-stack or `[::]:179`). Containerlab topology with IPv6 peering between OpenRouter and FRR/BIRD. End-to-end route exchange validation.
-
-Why last: Integration validation. Requires all prior phases functional. `tokio::TcpStream` is already AFI-agnostic.
-
-Tests: Lab: OpenRouter peers with FRR over IPv6, exchanges `2001:db8::/48` prefixes, FIB receives kernel IPv6 routes, `show bgp ipv6 unicast` on FRR matches.
+| Component | Status | What Changes |
+|-----------|--------|--------------|
+| `src/bfd/` | **NEW** | BFD packet codec, session FSM, `BfdManager` actor |
+| `src/cli/` | **NEW** | REPL, `reedline` integration, `Completer`, command dispatch |
+| `src/config/persist.rs` | **NEW** | `save_startup_config()`, `load_startup_config()`, `diff_configs()`, `atomic_write()` |
+| `src/config/types.rs` | **MODIFIED** | Add `#[derive(Serialize)]` to all config types; add BFD fields to `PeerConfig` |
+| `src/management/commands.rs` | **MODIFIED** | Add `SaveConfig`, `ShowRunningConfig`, `DiffConfig` variants to `ManagementCommand` |
+| `src/router.rs` | **MODIFIED** | Add `BfdEvent` arm to `select!`; send `BfdCommand::AddSession` on `SessionEstablished`; handle new `ManagementCommand` variants |
+| `src/main.rs` | **MODIFIED** | `spawn_blocking` for CLI; wire CLI channel; add `--startup-config` flag |
+| `src/bgp/fsm.rs` | **MODIFIED** | Add `SessionDownReason::BfdDown` variant |
+| `src/peer_manager.rs` | **UNCHANGED** | No changes needed |
+| `src/rib/manager.rs` | **UNCHANGED** | Existing `RibCommand::PeerDown` handles BFD-down same as any peer-down |
 
 ---
 
-## Architectural Patterns
+## Recommended Build Order
 
-### Pattern 1: AFI Dispatch at RibManager Boundary
+Dependencies drive the order:
 
-**What:** RibManager is the single point that inspects AFI/SAFI and routes to the correct sub-RIB. The session layer and FSM remain AFI-agnostic — they carry `ParsedUpdate` with opaque `PathAttribute` values.
+**Phase 1: Config persistence** — Enable `#[derive(Serialize)]` on `RouterConfig` + all nested types. Implement `src/config/persist.rs`. Add `ManagementCommand::SaveConfig/ShowRunningConfig/DiffConfig`. Handle in `Router::run()`. Verifiable standalone: `write memory` saves TOML, `show diff` works.
 
-**Why:** Keeps FSM complexity minimal. Session actors do not need to understand address families. This matches how production implementations (FRR, BIRD) structure their BGP daemon internally.
+**Phase 2: Interactive CLI** — Depends on `ManagementCommand` (existing) and the `SaveConfig` variant from Phase 1. Implement `src/cli/`. Wire `spawn_blocking` in `main.rs`. Does not depend on BFD.
 
-**Trade-off:** RibManager grows larger, but it is already the central coordinator with all RIB state.
+**Phase 3: BFD** — Most complex. Depends on `PeerConfig` BFD fields (added in Phase 1 via Serialize work). Implement `src/bfd/` packet codec, session FSM, `BfdManager`. Wire `BfdEvent` into `Router::run()`. Use CLI from Phase 2 for `show bfd neighbors` observability during debugging.
 
-### Pattern 2: Additive Variants in PathAttribute
+---
 
-**What:** Add `MpReachNlri` and `MpUnreachNlri` as typed enum variants rather than raw bytes. Existing `Unknown` variant handles unrecognized AFI/SAFIs at the wire level.
+## Module Structure for New Code
 
-**Why:** Type-safe extraction in RibManager. No stringly-typed parsing in business logic. Consistent with how `ExtCommunity`, `LargeCommunity`, and `As4Path` were added in v1.1.
-
-**Trade-off:** `encode_attribute` match arm list grows. No functional downside.
-
-### Pattern 3: Separate V6 RIB Structs
-
-**What:** Parallel `RouteV6`, `AdjRibInV6`, `LocRibV6`, `AdjRibOutV6` rather than a generic or union type.
-
-**Why:** Zero risk to the existing IPv4 test suite. Simple, focused structs. The generalization (a single RIB parameterized by address family) is YAGNI at this scope — OpenRouter is not implementing MPLS VPN or EVPN in v2.1.
-
-**Trade-off:** Some code duplication in RIB structs. Acceptable for v2.1; can be refactored if more AFIs are added later.
+```
+src/
+├── bfd/
+│   ├── mod.rs          # pub use; BfdEvent, BfdCommand enums; BfdSessionState
+│   ├── packet.rs       # RFC 5880 §4.1 packet codec; BfdPacket struct; parse/encode
+│   ├── session.rs      # BfdSession state machine; timer state; state transition logic
+│   └── manager.rs      # BfdManager actor; UDP sockets; timer wheel; recv loop
+├── cli/
+│   ├── mod.rs          # pub fn spawn_cli_thread(tx: mpsc::Sender<ManagementCommand>)
+│   ├── repl.rs         # CliRepl struct; reedline setup; command dispatch to ManagementCommand
+│   └── completer.rs    # Custom Completer impl; command tree for tab completion
+└── config/
+    ├── mod.rs          # (existing — add persist submodule)
+    ├── types.rs        # (existing — add Serialize derives, BFD fields to PeerConfig)
+    └── persist.rs      # NEW: atomic_write, save_startup_config, load_startup_config, diff_configs
+```
 
 ---
 
 ## Anti-Patterns to Avoid
 
-### Anti-Pattern 1: IPv4 NEXT_HOP for IPv6 Routes
+### Anti-Pattern 1: BFD Owned by PeerManager
 
-**What people do:** Emit a `PathAttribute::NextHop(Ipv4Addr)` alongside `MpReachNlri` for IPv6 routes.
+**What people do:** Put BFD session management inside `PeerManager` or `peer_session_task` because it's "close to BGP."
 
-**Why it's wrong:** RFC 4760 §5 and RFC 2545 §3 specify that IPv6 next-hop lives exclusively in `MP_REACH_NLRI`. FRR and BIRD will reject or mishandle an IPv4 `NEXT_HOP` attribute in an IPv6 UPDATE. `NEXT_HOP` (type 3) is mandatory only for IPv4 unicast.
+**Why it's wrong:** BFD is protocol-agnostic (RFC 5882 defines a generic client API). Coupling it to BGP reverses the dependency — BFD should notify BGP, not be controlled by it. Also prevents BFD reuse for OSPF/IS-IS in future milestones.
 
-**Do this instead:** For outbound IPv6 UPDATEs, emit only `ORIGIN`, `AS_PATH`, `LOCAL_PREF` (if iBGP), and `MP_REACH_NLRI`. Never emit type-3 `NEXT_HOP`.
+**Do this instead:** `BfdManager` is an independent actor. The Router event loop is the correlation point between BFD peer addresses and BGP session handles.
 
-### Anti-Pattern 2: Always Sending 32-Byte Next-Hop (Global + Link-Local)
+### Anti-Pattern 2: CLI Sends RibCommand Directly
 
-**What people do:** Include both global and link-local in every IPv6 `MP_REACH_NLRI`.
+**What people do:** Give the CLI a `mpsc::Sender<RibCommand>` for read queries (e.g., `show ip route`) to avoid going through the Router event loop.
 
-**Why it's wrong:** RFC 2545 §2 specifies link-local is included only when sharing a common subnet with the peer. For iBGP sessions using loopback-addressed next-hops, a link-local is meaningless. FRR logs warnings when it receives link-local next-hops on non-directly-connected sessions.
+**Why it's wrong:** `GetOperationalState` aggregates RIB data (from RibManager) AND session state (from Router's `peer_states` HashMap). Bypassing the Router event loop requires duplicating this aggregation logic.
 
-**Do this instead:** 32-byte for eBGP on directly connected IPv6 link. 16-byte (global only) for iBGP and eBGP through loopbacks.
+**Do this instead:** All CLI queries go through `ManagementCommand`. The Router event loop already has the full picture.
 
-### Anti-Pattern 3: Detecting IPv6 EoR as an Empty UPDATE
+### Anti-Pattern 3: Manual TOML Serialization
 
-**What people do:** Reuse the existing "empty UPDATE" IPv4 EoR check for IPv6.
+**What people do:** Build TOML strings by hand for config persistence.
 
-**Why it's wrong:** IPv6 EoR is an UPDATE with `MP_UNREACH_NLRI { afi: 2, safi: 1, withdrawn: [] }` — it is not an empty UPDATE. Missing this means the GR stalepath timer never clears for IPv6 peers, causing routes to be flushed after `stalepath_time` even after convergence.
+**Why it's wrong:** `RouterConfig` has dozens of fields and deeply nested types. Manual construction diverges from struct definitions immediately.
 
-**Do this instead:** Implement `is_ipv6_eor()` matching the RFC 4724 §2 MP-BGP EoR pattern. Emit IPv6 EoR correctly after sending all IPv6 routes to a peer.
+**Do this instead:** Add `#[derive(serde::Serialize)]` everywhere. `toml::to_string_pretty(&config)` produces correct, round-trippable output.
 
-### Anti-Pattern 4: Locking Shared State Between IPv4 and IPv6 Sub-RIBs
+### Anti-Pattern 4: BFD Timers in Router Event Loop
 
-**What people do:** Introduce a shared Mutex or RwLock between IPv4 and IPv6 RIB tables.
+**What people do:** Drive BFD TX/detection timers from `Router::run()` select! arms.
 
-**Why it's wrong:** RibManager is a single-threaded tokio actor that owns both tables. No synchronization is needed — the actor processes one RibCommand at a time. Adding shared locks reintroduces the complexity the actor model eliminates.
+**Why it's wrong:** BFD needs millisecond-granularity timers (300ms default TX interval). Putting them in the Router event loop makes that loop latency-sensitive and bloats select! with per-session timer arms.
 
-**Do this instead:** RibManager owns both `adj_rib_in` (IPv4) and `adj_rib_in_v6` (IPv6) as direct struct fields. Process them sequentially in the actor loop.
-
----
-
-## Integration Points Summary
-
-| Boundary | Communication | Change Type |
-|----------|---------------|-------------|
-| Wire → RibManager | `PathAttribute::MpReachNlri` / `MpUnreachNlri` in `ParsedUpdate.attributes` | NEW variants in existing channel |
-| FSM → PeerManager | `Capability::MultiprotocolExtensions { afi: 2, safi: 1 }` in OPEN | EXTENDED (already parsed, now advertised) |
-| PeerManager → RibManager | `PeerInfo::peer_supports_ipv6_unicast` flag in `PeerUp` | NEW field in existing struct |
-| RibManager → FibSyncTask | `FibCommand::SyncV6(HashMap<Ipv6Network, Ipv6Addr>)` | NEW variant in existing channel |
-| FibSyncTask → NetlinkFib | `add_route_v6(Ipv6Network, Ipv6Addr)` / `del_route_v6` | NEW trait methods |
-| RibManager GrState | `gr_afis_for_peer()` returns `[(1,1), (2,1)]` when applicable | EXTENDED existing function |
-| RibManager EoR | `is_ipv6_eor()` detection, reuse `EorReceived` RibCommand | NEW detection, REUSE command |
-
----
-
-## New vs Modified Components
-
-| Component | New or Modified | Notes |
-|-----------|-----------------|-------|
-| `bgp/attributes.rs` | MODIFIED | Add `MpReachNlri`, `MpUnreachNlri` variants |
-| `bgp/update.rs` | MODIFIED | Parse/encode type 14/15; IPv6 NLRI prefix codec |
-| `bgp/fsm.rs` | MODIFIED | OPEN: add IPv6 capability + GR AFI list |
-| `bgp/capabilities.rs` | UNCHANGED | Already handles `MultiprotocolExtensions` parsing/encoding |
-| `rib/types.rs` | MODIFIED | Add `RouteV6`, extend `PeerInfo` with `peer_supports_ipv6_unicast` |
-| `rib/adj_rib_in_v6.rs` | NEW | IPv6 Adj-RIB-In |
-| `rib/loc_rib_v6.rs` | NEW | IPv6 Loc-RIB |
-| `rib/adj_rib_out_v6.rs` | NEW | IPv6 Adj-RIB-Out |
-| `rib/manager.rs` | MODIFIED | Dual-table dispatch, IPv6 EoR, GR AFI extension, SyncV6 push |
-| `rib/mod.rs` | MODIFIED | Re-export new V6 RIB types |
-| `decision/select.rs` | MODIFIED | Add `select_best_v6` / `compare_routes_v6` |
-| `policy/prefix_list.rs` | MODIFIED | `IpNetwork` instead of `Ipv4Network` for prefix entries |
-| `config/types.rs` | MODIFIED | `PrefixListEntry::prefix` → `IpNetwork`; `connected_prefixes` → `Vec<IpNetwork>`; `PeerConfig` IPv6 addr |
-| `fib/mod.rs` | MODIFIED | Extend `FibSink` trait with v6 methods |
-| `fib/task.rs` | MODIFIED | Dual-table `FibSyncTask`, `FibCommand::SyncV6` |
-| `fib/netlink.rs` | MODIFIED | `RouteMessageBuilder<Ipv6Addr>` for v6 install/remove |
-| `management/` | MODIFIED | Extend gRPC for IPv6 route observability |
-| `peer_manager.rs` | MODIFIED | Dual-stack or IPv6 TCP listener, `PeerConfig` IPv6 address |
-| `session.rs` | MODIFIED | `is_ipv6_eor()` detection logic |
+**Do this instead:** `BfdManager` owns all BFD timers internally. It emits coarse `BfdEvent` (Up/Down) to Router only on state changes.
 
 ---
 
 ## Sources
 
-- [RFC 4760 — Multiprotocol Extensions for BGP-4](https://www.rfc-editor.org/rfc/rfc4760) (HIGH — primary spec for MP_REACH_NLRI / MP_UNREACH_NLRI)
-- [RFC 2545 — Use of BGP-4 Multiprotocol Extensions for IPv6](https://www.rfc-editor.org/rfc/rfc2545) (HIGH — IPv6 next-hop encoding rules, 16 vs 32 byte)
-- [RFC 4724 — Graceful Restart Mechanism for BGP](https://www.rfc-editor.org/rfc/rfc4724) (HIGH — IPv6 EoR marker format for MP-BGP)
-- [rtnetlink 0.20 RouteMessageBuilder docs](https://docs.rs/rtnetlink/0.20.0/rtnetlink/struct.RouteMessageBuilder.html) (HIGH — confirms `RouteMessageBuilder<Ipv6Addr>` with `Inet6` AF)
-- [ipnetwork crate docs](https://docs.rs/ipnetwork/latest/ipnetwork/struct.Ipv6Network.html) (HIGH — `Ipv6Network` already in Cargo.toml)
-- Codebase direct reading: all files under `src/bgp/`, `src/rib/`, `src/fib/`, `src/policy/`, `src/config/` (HIGH)
+- RFC 5880 (BFD core): https://www.rfc-editor.org/rfc/rfc5880.html — state machine, packet format, timer semantics, discriminator demultiplexing
+- RFC 5881 (BFD single-hop): https://www.rfc-editor.org/rfc/rfc5881.html — UDP port 3784, TTL=255 enforcement
+- reedline v0.46: https://docs.rs/reedline/latest/reedline/ — blocking `read_line()` API, `ExternalPrinter`, `Completer` trait
+- FRR BFD docs: https://docs.frrouting.org/en/latest/bfd.html — BFD-BGP integration model (notification pattern)
+- Tokio spawn_blocking: https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html — correct pattern for blocking CLI in async runtime
+- Existing codebase (HIGH confidence): `src/router.rs`, `src/management/commands.rs`, `src/rib/manager.rs`, `src/session.rs`, `src/config/types.rs`, `src/peer_manager.rs`
 
 ---
-
-*Architecture research for: IPv6 Unicast MP-BGP integration into OpenRouter v2.0 architecture*
-*Researched: 2026-03-22*
+*Architecture research for: OpenRouter v2.2 — CLI, config persistence, BFD*
+*Researched: 2026-03-23*

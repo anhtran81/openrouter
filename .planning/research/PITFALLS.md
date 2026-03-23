@@ -1,255 +1,313 @@
 # Pitfalls Research
 
-**Domain:** Adding IPv6 Unicast MP-BGP (RFC 4760) to existing IPv4-only BGP implementation in Rust
-**Researched:** 2026-03-22
-**Confidence:** HIGH (RFC text verified, codebase inspected directly, FRR/BIRD issue tracker reviewed)
+**Domain:** Adding interactive CLI, configuration persistence, and BFD (RFC 5880) to existing Rust BGP router
+**Researched:** 2026-03-23
+**Confidence:** HIGH (RFC text verified, codebase inspected directly, FRR issue tracker reviewed, Tokio docs verified)
 
 ---
 
 ## Critical Pitfalls
 
-### Pitfall 1: Route Type Hardcoded to Ipv4Network Throughout the Stack
+### Pitfall 1: Blocking the Tokio Runtime with Readline I/O
 
 **What goes wrong:**
-`Route` in `rib/types.rs` has `prefix: Ipv4Network`. `ParsedUpdate` has `withdrawn: Vec<Ipv4Network>` and `nlri: Vec<Ipv4Network>`. The RIB manager, AdjRibIn, LocRib, AdjRibOut, and all FIB plumbing pass `Ipv4Network` directly. The natural impulse is to add `prefix6: Option<Ipv6Network>` alongside the existing field rather than change the type, because changing `prefix: Ipv4Network` to an enum breaks dozens of callsites simultaneously. This produces a split-brain route model — policy, path selection, and FIB sync all need conditional branches at every callsite, and those branches will be missed silently.
+`rustyline` and most readline crates block the calling thread waiting for user input — they call `std::io::stdin().read_line(...)` internally, which is a blocking syscall. If you call this directly from an `async fn` inside the Tokio runtime (without `spawn_blocking`), the worker thread that processes the read blocks. Under Tokio's `#[tokio::main]` with the multi-thread runtime (which this project uses via `tokio = { features = ["full"] }`), this silently starves other tasks running on the same worker thread. The router may stop sending BGP keepalives, fail to process peer events, or stop responding to gRPC management commands — all while appearing to work when the CLI is idle.
 
 **Why it happens:**
-Changing a heavily-used struct field creates a large compile-error surface. Developers defer the refactor and bolt on a second field instead, which compiles quickly but corrupts correctness downstream.
+The CLI implementation is often the last feature added to an otherwise-async system. The developer writes a tight synchronous REPL loop (read line → dispatch command → print result) without realizing that readline is blocking. The code compiles and works in manual testing because there is no concurrent load on the runtime during manual CLI usage.
 
 **How to avoid:**
-Introduce `IpPrefix` (or use `ipnet::IpNet`) as the canonical prefix type before writing any RFC 4760 parsing code. Change `Route::prefix` to `IpNet` and fix all compile errors in one pass. The compiler enforces exhaustive handling at every callsite — this is the correct forcing function. Do not skip this refactor. Every subsequent pitfall is harder to catch when the type system is inconsistent. Similarly, structure RIB tables as `HashMap<AfiSafi, HashMap<IpNet, Route>>` or as separate typed inner tables — never a single `HashMap<IpNet, Route>` mixing both address families, which would corrupt the BGP decision process by comparing IPv4 and IPv6 routes against each other.
+Run the readline loop inside `tokio::task::spawn_blocking`. The blocking thread pool is designed for exactly this pattern. Communicate with the rest of the actor system via `mpsc` channels: the CLI task sends `ManagementCommand` variants over the existing management channel and awaits replies via `oneshot`. The CLI thread uses `mpsc::Sender::blocking_send` and `oneshot::Receiver::blocking_recv` — the blocking variants that are correct for use outside async context.
+
+```rust
+// Correct pattern: CLI runs in spawn_blocking, communicates via channels
+let management_tx_clone = management_tx.clone();
+tokio::task::spawn_blocking(move || {
+    let mut rl = rustyline::Editor::<()>::new().unwrap();
+    loop {
+        let line = rl.readline("openrouter# ");
+        // parse + dispatch via management_tx_clone.blocking_send(...)
+    }
+});
+```
 
 **Warning signs:**
-- Any `Option<Ipv6Network>` field added alongside an existing `Ipv4Network` field in `Route`
-- Policy match code has `if let IpAddr::V4` branches that silently skip IPv6 routes
-- FIB sync only installs routes when `next_hop()` returns `Some(Ipv4Addr)` — IPv6 routes silently dropped
+- BGP sessions drop or flap when the CLI is active
+- gRPC `GetOperationalState` calls hang while the CLI is reading input
+- `TOKIO_WORKER_THREADS=1` causes the router to freeze completely when readline blocks
 
 **Phase to address:**
-Type system refactor phase — must be the first phase before any RFC 4760 parsing work begins. All subsequent phases depend on this being correct.
+CLI scaffolding phase — the first phase of CLI implementation. Must be the foundation before any command dispatch is built.
 
 ---
 
-### Pitfall 2: IPv6 Next-Hop Length Encoding — 16 vs 32 Bytes
+### Pitfall 2: Config Persistence Serializing Runtime-Only Fields (`is_restarting`, Operational State)
 
 **What goes wrong:**
-RFC 2545 §3 specifies that the `Length of Next Hop Network Address` field in `MP_REACH_NLRI` is **16 bytes when only a global address is present**, and **32 bytes when a global address is followed by a link-local address**. Implementations frequently:
-- Always send 32 bytes by appending `::` (all-zeros) as a dummy link-local when no link-local address exists — FRR interprets `::` as the primary next-hop and installs an unresolvable route, causing continuous session flapping (FRR issue #4940).
-- Always send 16 bytes even when a valid link-local exists and the peer is directly connected — the peer cannot resolve the next-hop on a shared link.
-- Send 32 bytes with link-local first and global second (wrong order) — RFC 2545 mandates global address first, link-local second.
+`RouterConfig` already has `#[serde(skip)] pub is_restarting: bool` — a runtime field that must not be persisted. When the startup-config file is written, `toml::to_string(&config)` serializes the full struct. Any field that represents runtime state (not user-authored intent) will be written to disk and then misread on next startup.
+
+The v2.2 addition of BFD will introduce additional runtime state (discriminator values, session up/down status, echo timers). If BFD session state ends up inside `RouterConfig` rather than in a separate `BfdState` struct, it will corrupt the startup config.
+
+A subtler variant: `RouterConfig` currently derives only `Deserialize`, not `Serialize`. Adding `Serialize` for config persistence will expose every field to serialization, including any future runtime fields added without explicit `#[serde(skip)]` annotations.
 
 **Why it happens:**
-RFC 4760 does not specify next-hop format for IPv6 — it delegates to AFI-specific documents. RFC 2545 is a separate RFC that implementors miss. The field is raw bytes with no type tag, so a wrong length parses without error and produces subtle routing failures rather than hard parse errors.
+Adding `derive(Serialize)` to the existing struct is a one-line change that makes it easy to write the config. The developer trusts that `#[serde(skip)]` fields will be excluded — and they are — but new runtime fields added later without careful annotation will silently corrupt the file.
 
 **How to avoid:**
-Implement next-hop encoding as a dedicated function with explicit cases:
-1. eBGP direct peer on shared link: emit 32 bytes (global address of outgoing interface followed by link-local address of outgoing interface).
-2. iBGP or multihop eBGP: emit 16 bytes (global only; RFC 2545 §3 permits stripping link-local for internal peers).
-3. Never emit `::` as a filler — if no link-local is available on the interface, emit 16 bytes with the global address only.
+Separate configuration intent from operational state at the type level:
+- `RouterConfig` (existing): user-authored intent — peers, route maps, prefix lists. This is what gets serialized to startup config.
+- `OperationalState` (existing in `commands.rs`): runtime snapshot for gRPC. Never persisted.
+- `BfdSessionState` (new for v2.2): runtime BFD discriminators, timer state, up/down. Never inside `RouterConfig`.
 
-When parsing received `MP_REACH_NLRI`: if length is 32 and the first 16 bytes are `::`, treat the second 16 bytes (bytes 16–31) as the link-local next-hop — this is the FRR and BIRD pattern for link-local-only sessions (see Pitfall 8).
+When adding `derive(Serialize)` to `RouterConfig`, audit every field with `#[serde(skip)]` to confirm all runtime fields are covered. Add a test that serializes a `RouterConfig` and verifies the output does not contain runtime-only fields.
 
 **Warning signs:**
-- FRR logs showing next-hop `::` on received routes from our router
-- BGP sessions continuously flapping after the first UPDATE exchange
-- `ip -6 route` shows routes with next-hop `::` not installed
+- Startup config file contains fields like `is_restarting`, BFD discriminators, or session counters
+- Router boots incorrectly because saved config has `is_restarting = true`
+- Config diff between running and startup shows operational noise (timer values, etc.) rather than user changes
 
 **Phase to address:**
-MP_REACH_NLRI encode/decode phase. Must be tested with both 16-byte and 32-byte next-hop cases before any interop testing.
+Config persistence phase — before writing any file I/O code. The type-level separation must exist first.
 
 ---
 
-### Pitfall 3: Sending NEXT_HOP Attribute (Type Code 3) for IPv6 Routes
+### Pitfall 3: Non-Atomic Config File Write Causes Corrupt Startup Config on Crash
 
 **What goes wrong:**
-The traditional BGP NEXT_HOP attribute (type code 3) encodes a 4-byte IPv4 address. For IPv6 routes, the next-hop must be carried inside `MP_REACH_NLRI`, not as a separate NEXT_HOP attribute. RFC 4760 §5 is explicit: "An UPDATE message that carries no NLRI, other than the one encoded in the MP_REACH_NLRI attribute, SHOULD NOT carry the NEXT_HOP attribute."
-
-The current codebase encodes `PathAttribute::NextHop(Ipv4Addr)` as exactly 4 bytes in `encode_attribute`. If the type refactor widens this to `PathAttribute::NextHop(IpAddr)` without a corresponding encoder update, the IPv6 path will either truncate the 16-byte address or panic. Alternatively, if a developer models IPv6 next-hops as `PathAttribute::NextHop(IpAddr::V6(...))` and emits them as type-3 with 16 bytes, peers send a NOTIFICATION for attribute length error.
+Writing the startup config with `std::fs::write("/etc/openrouter/startup.toml", toml_bytes)` is not atomic. If the process is killed, loses power, or panics between the file being truncated and the write completing, the startup config is left empty or partially written. The router then fails to start on next boot with a parse error.
 
 **Why it happens:**
-`PathAttribute::NextHop` is the existing next-hop variant. After the type widening to `IpAddr`, it looks natural to reuse it for IPv6 — but the wire encoding rules are fundamentally different.
+`std::fs::write` internally opens the file with `O_WRONLY | O_CREAT | O_TRUNC`, which truncates the file before writing. Any interrupt after truncation but before completion leaves a corrupted file. This is the standard file-overwrite hazard that every config system must handle.
 
 **How to avoid:**
-Keep `PathAttribute::NextHop(Ipv4Addr)` as the IPv4-only traditional next-hop (type code 3). Introduce a separate `PathAttribute::MpReachNlri { afi, safi, next_hop_global, next_hop_ll, prefixes }` variant for the multiprotocol case. The encoder for `MpReachNlri` must never produce a type-3 attribute. When building an UPDATE for an IPv6 prefix, suppress the NEXT_HOP attribute entirely and encode all next-hop information inside `MpReachNlri`.
+Use an atomic write: write to a temporary file in the same directory, then `std::fs::rename` into place. On Linux, `rename(2)` is atomic for files on the same filesystem. The pattern:
+
+```rust
+let tmp_path = config_path.with_extension("toml.tmp");
+std::fs::write(&tmp_path, toml_bytes)?;
+std::fs::rename(&tmp_path, &config_path)?;
+```
+
+The temp file and target must be on the same filesystem (same directory). If they are on different filesystems, `rename` returns `EXDEV` and falls back to a copy — which is no longer atomic.
 
 **Warning signs:**
-- Peers sending `NOTIFICATION: UPDATE Message Error / Attribute Length Error` immediately after the first UPDATE
-- Wireshark showing type-code 3 attribute with 16-byte value
-- Unit test for `encode_attribute(PathAttribute::NextHop(...))` panics or produces wrong length for IPv6
+- Startup config is 0 bytes after an unclean shutdown
+- Config loads correctly 99% of the time but occasionally fails to parse at boot
+- No `.toml.tmp` file cleanup logic exists in the codebase
 
 **Phase to address:**
-MP_REACH_NLRI encode/decode phase. Must be verified by inspecting raw wire bytes in unit tests, not just by testing that parse round-trips.
+Config persistence phase — in the `write_startup_config` function implementation.
 
 ---
 
-### Pitfall 4: Traditional NLRI Field and MP_REACH_NLRI Carry Different Address Families
+### Pitfall 4: BFD Discriminator Zero — Initial Packet Demultiplexing
 
 **What goes wrong:**
-The current UPDATE parser places IPv4 NLRI in the fixed `nlri` field at the end of the UPDATE message body. When IPv6 NLRI appears inside `MP_REACH_NLRI`, it is a path attribute in the attribute list, not in the fixed NLRI position. If IPv6 NLRI is parsed out of `MP_REACH_NLRI` and appended to the same `parsed.nlri: Vec<IpNet>` that holds IPv4 prefixes, both address families are intermixed in the same Vec — breaking RIB dispatch and policy evaluation.
+RFC 5880 §6.3 requires that every BFD session use a unique, nonzero local discriminator. When a new BFD session starts, the peer's `Your Discriminator` field is zero (it does not yet know our discriminator). Until the peer echoes our discriminator back, demultiplexing the initial packets must use the source IP address and port.
 
-RFC 4760 also states: "An UPDATE message SHOULD NOT include the same address prefix (of the same AFI/SAFI) in more than one of the following fields." So `withdrawn` from `MP_UNREACH_NLRI` must not be merged with IPv4 withdrawals from the fixed withdrawn field either.
+If the BFD manager stores sessions in a `HashMap<u32, BfdSession>` keyed only on local discriminator and looks up incoming packets solely by `Your Discriminator`, then initial packets with `Your Discriminator = 0` will not be found in the table. Either the packet is silently dropped (session never comes up) or a new session is created for every incoming packet with zero discriminator (unbounded session table growth, memory exhaustion under a scan attack).
 
 **Why it happens:**
-After widening `ParsedUpdate.nlri` from `Vec<Ipv4Network>` to `Vec<IpNet>`, both IPv4 and IPv6 prefixes fit in the same container. The data appears correct for storage but the downstream dispatch (which per-AFI/SAFI table does this prefix go into?) is missing.
+A discriminator-keyed lookup is the correct approach for established sessions (RFC 5880 §6.3: "once the remote system echoes back the local discriminator, all further received packets MUST be demultiplexed using Your Discriminator only"). It is natural to use the same lookup for initial packets, not realizing the zero-discriminator case requires a different path.
 
 **How to avoid:**
-`ParsedUpdate` must track NLRI and withdrawals per-AFI/SAFI. The cleanest model: add `mp_reach: Option<MpReachNlri>` and `mp_unreach: Option<MpUnreachNlri>` fields alongside the existing IPv4 fields. The RIB manager dispatches into the correct per-family RIB table based on AFI/SAFI from each field, never mixing the two address families in a single container.
+Two-phase lookup:
+1. If `Your Discriminator != 0`: look up the session by discriminator in the primary table.
+2. If `Your Discriminator == 0`: look up the session by `(source_ip, local_port)` using a secondary index. This finds the session we initiated to that peer and associates the initial packet with it.
+
+Ensure the secondary index is bounded: only sessions we explicitly configured can match zero-discriminator packets from an unknown source. Drop zero-discriminator packets from sources not matching any configured peer.
 
 **Warning signs:**
-- RIB contains `IpNet::V4` and `IpNet::V6` prefixes in the same HashMap without AFI/SAFI discrimination
-- Policy prefix-list matching silently skips IPv6 prefixes (IPv4 prefix-list entry never contains an IPv6 network)
-- Decision process compares IPv4 routes against IPv6 routes when looking up all routes for a peer
+- BFD sessions never reach `Init` state — initial `Down` packets from the peer are dropped
+- Session log shows our router sending `Down` packets but never receiving a reply
+- Adding a debug print showing discriminator lookup reveals `your_disc = 0` packets being dropped
 
 **Phase to address:**
-UPDATE parser refactor phase. The `ParsedUpdate` struct shape determines correctness of everything downstream.
+BFD session management phase — the core packet receive/dispatch loop.
 
 ---
 
-### Pitfall 5: End-of-RIB Marker Format for IPv6 is Not an Empty UPDATE
+### Pitfall 5: BFD Timing — Not Jittering Transmission Interval
 
 **What goes wrong:**
-The IPv4 End-of-RIB marker is an UPDATE message with zero withdrawn routes, zero path attribute length, and zero NLRI — a minimal 23-byte BGP message (19-byte header + 4-byte body). The current RIB manager detects EoR by checking for an empty `ParsedUpdate` (empty withdrawn, empty attributes, empty NLRI).
+RFC 5880 §6.8.7 requires: "The periodic transmission of BFD Control packets MUST be jittered on a per-packet basis by up to 25%, that is, the interval MUST be reduced by a random value of 0 to 25% of the calculated interval." Without jitter, all BFD sessions restart simultaneously after a reboot and transmit at exactly the same rate, creating burst synchronization. More critically, if the Detect Multiplier is 1, the required jitter is reduced to 0–90% to avoid false detection.
 
-For non-IPv4 AFI/SAFI (including IPv6 AFI=2/SAFI=1), RFC 4724 §2 defines the EoR marker as an UPDATE containing **only an `MP_UNREACH_NLRI` attribute with AFI/SAFI set but with no withdrawn routes**. This is an UPDATE with one path attribute (`MP_UNREACH_NLRI`, 3-byte value: AFI+SAFI with empty route list), and non-empty `attributes`. The existing EoR detection code (`withdrawn.is_empty() && attributes.is_empty() && nlri.is_empty()`) will **never recognize IPv6 EoR** because `attributes` is not empty.
-
-The GR helper in `RibManager` uses an `EorReceived` command dispatched from the session layer. If the session layer does not recognize the IPv6 EoR pattern, the stalepath timer never stops and all GR-retained IPv6 routes are eventually flushed as stale even though the peer has converged.
+Implementations that use a simple `tokio::time::interval(Duration::from_millis(tx_interval_ms))` create a perfectly periodic timer with no jitter. FRR and Junos both jitter their BFD packets; a non-jittered implementation peering with them may falsely trigger timeouts on the FRR side because the FRR detection timer expects packets to arrive within the jitter window.
 
 **Why it happens:**
-IPv4 EoR and IPv6 EoR have fundamentally different wire formats. RFC 4724 alone does not make this obvious — the reader must cross-reference RFC 4760's withdrawal encoding for non-IPv4 families to understand why `MP_UNREACH_NLRI` with no routes is the EoR signal for IPv6.
+`tokio::time::interval` is the most natural timer primitive in Tokio. Adding jitter requires generating a random offset per-tick, which is a small but easy-to-forget detail.
 
 **How to avoid:**
-EoR detection must be per-AFI/SAFI. Add a dedicated check: if an UPDATE contains only `MP_UNREACH_NLRI` with AFI=2/SAFI=1 and an empty withdrawn routes list, that is the IPv6 EoR. The session layer must dispatch `EorReceived { peer, afi: 2, safi: 1 }` with AFI/SAFI context. The GR state machine must track EoR per-family — receiving IPv4 EoR does not mean IPv6 has converged.
+Use `tokio::time::sleep(jittered_duration)` in a loop rather than `interval`. Before each sleep, compute the jittered duration:
 
-Send IPv6 EoR on session establishment after the full IPv6 RIB has been advertised: emit an UPDATE with only `MP_UNREACH_NLRI { afi: 2, safi: 1, withdrawn: [] }`.
+```rust
+let jitter_fraction = rand::thread_rng().gen_range(0.0..0.25_f64);
+let actual_interval = base_tx_interval - Duration::from_secs_f64(
+    base_tx_interval.as_secs_f64() * jitter_fraction
+);
+tokio::time::sleep(actual_interval).await;
+```
+
+Add `rand` to dependencies. RFC 5880 §6.8.7 is the reference.
 
 **Warning signs:**
-- GR stalepath timer fires and flushes IPv6 routes even after peer has re-established and converged
-- FRR logs "End-of-RIB not received for IPv6 unicast" even though our implementation sent an UPDATE
-- Existing GR tests that check for empty-UPDATE EoR pass, but IPv6 GR convergence never completes in integration tests
+- FRR BFD peer logs "packet timeout" even though our router is transmitting
+- All BFD sessions go down simultaneously after startup rather than staggering
+- Wireshark capture shows perfectly uniform 300ms intervals with no variation
 
 **Phase to address:**
-GR integration phase for IPv6. The EoR send/detect logic must be verified with unit tests using raw UPDATE bytes before any GR interop test.
+BFD session management phase — the tx loop implementation.
 
 ---
 
-### Pitfall 6: GR Capability Must List IPv6 AFI/SAFI in the per-AFI Bitmap
+### Pitfall 6: BFD-to-BGP Notification Path — Not Wiring the Failure Signal
 
 **What goes wrong:**
-The Graceful Restart capability (code 64) in `capabilities.rs` currently encodes `afis: vec![(1, 1, false)]` — IPv4 unicast only. When IPv6 support is added, the GR capability must also include `(2, 1, false)` (or `true` if forwarding state is preserved). A peer that negotiates IPv6 but does not see `(2, 1, ...)` in the GR capability will not retain stale IPv6 routes during restarts — even if the peer itself supports GR for IPv6. RFC 4724 §3 requires the GR capability to enumerate every AFI/SAFI for which the speaker wants stale-route retention.
+BFD detects a peer failure in under 1 second. But unless BFD explicitly notifies BGP to tear down the session, BGP will continue running until its own hold timer expires (~90 seconds by default). This is the failure mode documented in FRR issue #14266: "BFD session down does not trigger BGP session down" — the BFD daemon detected the failure but `zclient_bfd_session_update` returned "sessions updated: 0" because the interface binding mismatch prevented BGP from being located.
+
+In the actor-based architecture here, BFD is a separate actor communicating via channels. If there is no `BfdDown { peer_addr }` command variant in `RibCommand` or `PeerCommand`, BFD session failure has no path to the BGP FSM. The BGP session remains `Established` until the hold timer fires.
 
 **Why it happens:**
-The capability encoding in `encode_capabilities` currently uses a hardcoded AFI/SAFI list. When adding IPv6, developers update the MP Extensions capability (code 1) to advertise AFI=2/SAFI=1 but forget to also update the GR capability's per-AFI list. The two lists must be kept in sync.
+BFD is implemented as a standalone module first (correct approach), but the integration step — registering BGP as a client and wiring the failure notification back — is forgotten or deferred. The BFD module works correctly in isolation but has no effect on BGP behavior.
 
 **How to avoid:**
-GR capability generation must derive its AFI/SAFI list from the configured address families — the same list used for MP Extensions capabilities. When IPv6 unicast is configured, both `Capability::MultiprotocolExtensions { afi: 2, safi: 1 }` and `(2, 1, forwarding_preserved)` in `Capability::GracefulRestart.afis` must be emitted in the same OPEN. Add a test that verifies the encoded OPEN contains matching AFI/SAFI entries across both capability types.
+Before writing any BFD session management code, define the interface that BFD uses to notify BGP:
+- Add `BfdPeerDown { peer_addr: IpAddr }` to the `PeerCommand` enum (or route through `ManagementCommand`)
+- When a BFD session enters `Down` after being `Up`, send `BfdPeerDown` to the appropriate peer session actor
+- The peer session actor transitions the BGP FSM to `Idle` immediately (treat it as a `HoldTimer_Expires` or `TcpConnectionFails` event)
+
+Test the notification path before testing BFD timing: use a mock BFD source that sends `BfdPeerDown` and verify the BGP session tears down within a test.
 
 **Warning signs:**
-- FRR logs "peer does not support graceful restart for IPv6 unicast"
-- IPv6 stale routes are immediately flushed on session drop even though IPv4 routes are retained
-- The GR capability in a Wireshark capture shows only `(1, 1, ...)` in its AFI list
+- BFD session shows as `Down` in `show bfd` output but BGP session remains `Established`
+- BGP session only tears down after the hold timer expires (~90s), not within BFD detection time (<1s)
+- No `BfdPeerDown` or equivalent command exists in any of the command enums
 
 **Phase to address:**
-Capability advertisement phase (OPEN message encoding), which must happen before the GR interop test phase.
+BFD-BGP integration phase — must be designed before BFD session management to ensure the interface is correct.
 
 ---
 
-### Pitfall 7: IPv6 Link-Local Next-Hop Requires Interface Index in Netlink
+### Pitfall 7: BFD State Machine Missing the Three-Way Handshake Down Constraint
 
 **What goes wrong:**
-When installing an IPv6 route via `rtnetlink` with a link-local (`fe80::/10`) next-hop, the Linux kernel requires the outgoing interface index (`RTA_OIF`) in addition to `RTA_GATEWAY`. Link-local addresses are scoped to a single link; without `RTA_OIF` the kernel cannot determine which interface to use and rejects the route with `ENODEV` or `EINVAL`.
+RFC 5880 §6.2.1 requires: "once a session has been declared Down, it cannot come back up until the remote end first signals that it is down (by leaving the Up state)." This means: after detecting failure (local state → Down), the session may not re-enter `Up` when it next receives a `Down` packet from the remote — it must go through `Init` first. A naive implementation transitions directly from `Down` to `Up` upon receiving any non-Down packet.
 
-The current `NetlinkFib::add_route` uses `RouteMessageBuilder::<Ipv4Addr>` and does not set an interface index — IPv4 routes with global next-hops do not require it. IPv6 routes with link-local next-hops always require it.
+If the implementation allows a direct `Down → Up` transition without the remote signaling its own `Down` first, a split-brain condition is possible: one side believes the session is Up while the other has declared it Down. This causes BGP to announce routes to a peer that is not actually forwarding traffic.
 
 **Why it happens:**
-The IPv4 FIB path never encountered interface-scoped next-hops. The `RouteMessageBuilder` API for IPv6 is distinct from IPv4 — using the wrong type parameter (`Ipv4Addr` instead of `Ipv6Addr`) silently produces an `RTM_NEWROUTE` for the wrong address family.
+The state diagram from RFC 5880 §6.2 shows four states (Down, Init, Up, AdminDown) but the transition guards are in prose, not in the diagram. Implementors read the diagram and implement transitions without the three-way handshake constraint from the prose section.
 
 **How to avoid:**
-Add a separate `NetlinkFib` method for IPv6 routes (or make the existing method polymorphic) that:
-1. Uses `RouteMessageBuilder::<Ipv6Addr>` to produce `AF_INET6` netlink messages.
-2. Sets the destination prefix length from the IPv6 prefix.
-3. Sets `RTA_GATEWAY` to the next-hop IPv6 address.
-4. Sets `RTA_OIF` (output interface index) whenever the next-hop is link-local (`fe80::/10`) — resolved by querying the interface table for the interface whose link-local address matches the next-hop or the interface on which the peer is reachable.
+Implement BFD state transitions strictly from the RFC §6.8.6 state machine pseudocode, not from the §6.2.1 diagram alone. The key rule: when local state is `Down`, only transition to `Init` (never directly to `Up`). Transition from `Init` to `Up` only upon receiving `Init` or `Up` from the remote. Write a unit test that simulates:
+1. Session goes Down
+2. Remote sends `Up` packet (should NOT cause local to enter Up — must stay Down or enter Init)
+3. Remote sends `Down` packet (local may now enter Init)
+4. Remote sends `Init` or `Up` (local may now enter Up)
 
 **Warning signs:**
-- `rtnetlink` `add_route` returning `ENODEV` or `EINVAL` for IPv6 routes with link-local gateway
-- `ip -6 route` shows no BGP routes installed even though the router received and selected them
-- Routes with global IPv6 next-hops install correctly but routes with link-local next-hops fail silently
+- BFD session recovers from failure faster than expected (no Init state visible in logs)
+- `show bfd` never shows `Init` state during session establishment or recovery
+- BGP session re-establishes within 1–2 packet intervals after failure without an observable Init phase
 
 **Phase to address:**
-IPv6 FIB sync phase.
+BFD session management phase — state machine implementation.
 
 ---
 
-### Pitfall 8: FRR and BIRD Send `:: / fe80::X` in MP_REACH_NLRI for Link-Local Sessions
+### Pitfall 8: CLI Command Tree Growing Into an Unstructured `match` Chain
 
 **What goes wrong:**
-When both peers are connected via IPv6 link-local addresses (`fe80::/10`), FRR sends two next-hop entries in `MP_REACH_NLRI`: `:: / fe80::peer-ll` (32-byte encoding, global field all-zeros, followed by the link-local). An implementation that reads the first 16 bytes as the primary next-hop and uses `::` for route installation produces unresolvable routes. This is exactly the root cause of FRR issue #4940 (also manifests as FRR issue #6259 for BIRD-to-FRR peering).
+The natural first implementation of a CLI command dispatcher is a `match` on the first token, then nested `match` on the second token, etc.:
 
-BIRD uses the same pattern for link-local-only sessions: `:: / fe80::X`. This is technically consistent with RFC 2545 — when a peer has no global IPv6 address on the peering interface, there is no global address to advertise, so the global slot is zeroed. An implementation must explicitly handle this case.
+```rust
+match tokens[0] {
+    "show" => match tokens[1] {
+        "bgp" => match tokens[2] { ... },
+        "neighbors" => ...,
+    },
+    "clear" => ...,
+}
+```
+
+This works for 5–10 commands but becomes unmaintainable at 30+ commands. Tab completion requires knowing the valid continuations at each position — if the command tree is implicit in match arms, completion is impossible to implement generically. Every new command requires adding cases in multiple places (dispatch, completion, help text).
 
 **Why it happens:**
-The parser reads next-hop length = 32, reads bytes 0–15 as the primary address, and uses that without checking if it is the unspecified address. There is no hard parse error — `::` is a valid IPv6 address — but it is unresolvable as a route gateway.
+The match-chain approach is the path of least resistance for getting a CLI working quickly. It feels like scaffolding that can be cleaned up later — but the cleanup becomes harder as more commands are added, and tab completion cannot be bolted on after the fact without a tree structure.
 
 **How to avoid:**
-In the `MP_REACH_NLRI` next-hop parser: if length is 32 and the first 16 bytes are all-zeros (`Ipv6Addr::UNSPECIFIED`), treat the second 16 bytes (bytes 16–31) as the effective next-hop (the link-local address) and use that for route resolution. If the effective next-hop is link-local, the FIB install must include the correct `RTA_OIF` (Pitfall 7). Add a unit test with the `:: / fe80::X` encoded 32-byte next-hop.
+Define the command tree explicitly as a data structure before writing any dispatch code:
+
+```rust
+struct CommandNode {
+    keyword: &'static str,
+    description: &'static str,
+    children: Vec<CommandNode>,
+    handler: Option<fn(&[&str], &ManagementChannel) -> String>,
+}
+```
+
+Tab completion traverses this tree to find valid continuations at the cursor position. Help text is generated from `description` fields. Dispatch walks the tree to find the matching handler. `rustyline`'s `Completer` trait implementation iterates `children` at the current token position. This structure allows adding new commands in one place.
 
 **Warning signs:**
-- Received IPv6 routes show next-hop `::` in the RIB when peering over link-local
-- Routes are selected as best but not installed in FIB (kernel rejects `::` as gateway)
-- FRR/BIRD peers show routes as `valid` on their side but our router cannot resolve the next-hop
+- Tab completion is planned as "a future feature" rather than designed in from the start
+- Command dispatch is a series of `if line.starts_with("show bgp")` checks
+- Adding a new subcommand requires changes in 3+ separate code sections
 
 **Phase to address:**
-MP_REACH_NLRI decode phase. Add a dedicated unit test before any integration testing.
+CLI scaffolding phase — command tree structure must be defined before any commands are implemented.
 
 ---
 
-### Pitfall 9: Policy Engine Assumes IPv4 — Prefix Lists and Route Maps Silently Skip IPv6
+### Pitfall 9: Config Diff Operates on Serialized Text Rather Than Typed Structs
 
 **What goes wrong:**
-`prefix_list.rs` uses `Ipv4Network` throughout. The `entry_matches` function calls `entry.prefix.contains(candidate.network())` where both are `Ipv4Network`. After the type refactor widens `route.prefix` to `IpNet`, if `PrefixListEntry::prefix` is also widened to `IpNet` but the containment check is not updated, IPv6 candidate prefixes are silently compared against IPv4 prefix-list entries. `IpNet::V4(...)` never contains `IpNet::V6(...)` — the result is always false, causing an implicit deny for every IPv6 route regardless of policy configuration.
+The "diff running vs startup" feature is commonly implemented by:
+1. Serializing running config to TOML
+2. Serializing startup config to TOML
+3. Performing a line-by-line text diff
 
-`route_map.rs` has `MatchClause::PrefixList` which calls `evaluate_prefix_list`. After the type widening, every IPv6 route fails every IPv4 prefix-list match and gets dropped silently.
-
-`SetAction` that modifies next-hop currently works with `Ipv4Addr`. A route-map set next-hop action for an IPv6 route must target `Ipv6Addr` and encode into `MpReachNlri`, not the type-3 NEXT_HOP attribute (see Pitfall 3).
+This produces unstable output: TOML serialization order is not guaranteed for HashMaps, optional fields may appear or not appear depending on their values, and comment-only changes between the files cause false diffs. Users see noise diffs that report changes when nothing meaningful changed.
 
 **Why it happens:**
-The policy engine was designed exclusively for IPv4. The types compile correctly after widening but the runtime containment logic is wrong. There is no compile-time error.
+Text diff is easy to implement and produces output that looks like a `diff` command. The instability only becomes apparent when testing with configs that have optional fields or reordered peers.
 
 **How to avoid:**
-After the type refactor, ensure `entry_matches` explicitly checks that the candidate and entry prefix are the same address family before attempting containment. IPv4 prefix-list entries must never match IPv6 prefixes and vice versa. Add explicit unit tests:
-- IPv6 prefix-list entry matches IPv6 candidate with correct prefix length
-- IPv4 prefix-list entry does not match an IPv6 candidate
-- IPv6 candidate is not silently denied by a policy that only has IPv4 entries
+Implement diff at the struct level: compare `RouterConfig` fields directly and report semantic changes. The output should describe what changed ("peer 10.0.0.2 added", "hold-time changed from 90 to 60"), not which lines are different. If text diff is used at all (for a literal `show diff` command), normalize the config before serializing: sort peer list by address, sort prefix-list entries by seq number, sort route-map entries by seq number. TOML serialization of sorted structs is stable.
 
 **Warning signs:**
-- All IPv6 routes are filtered out even with a permissive policy configuration
-- `get_loc_rib` shows no IPv6 routes despite the peer advertising them
-- Adding an explicit `permit ::/0 le 128` prefix-list entry suddenly allows all IPv6 routes — confirming the silent deny was a bug, not policy
+- `show diff` reports changes after a config reload even though no user changes were made
+- Diff output changes depending on the order peers were added to the config
+- Optional fields with default values appear/disappear in diff output inconsistently
 
 **Phase to address:**
-Policy engine adaptation phase, after the type system refactor and before integration tests.
+Config persistence phase — diff implementation.
 
 ---
 
-### Pitfall 10: Multiprotocol Capability Negotiation — Not Gating IPv6 Route Exchange
+### Pitfall 10: BFD Interop with FRR — Wrong UDP Source Port
 
 **What goes wrong:**
-The MP Extensions capability (code 1) is advertised in the OPEN message, but the session layer and RIB manager must also check whether the negotiated set of capabilities for a given peer actually includes `MultiprotocolExtensions { afi: 2, safi: 1 }` before sending or accepting IPv6 NLRI. If a peer does not advertise IPv6 capability in its OPEN but our router sends `MP_REACH_NLRI` for IPv6 prefixes anyway, the peer will send a NOTIFICATION (unsupported capability) or simply ignore the attribute — depending on implementation.
+RFC 5881 §4 (BFD for IPv4 and IPv6 Single Hop) requires: "BFD Control packets MUST be sent with a destination UDP port of 3784" and "the source port MUST be in the range 49152–65535." Implementations frequently use a fixed source port (e.g., 3784) for both source and destination.
 
-The current `PeerInfo` struct tracks `peer_supports_route_refresh`, `peer_supports_gr`, etc. There is no `peer_ipv6_unicast: bool` field, so there is currently no place to record whether the peer negotiated IPv6.
+FRR validates the source port range. If source port is outside 49152–65535, FRR silently drops the packet. The BFD session appears to transmit correctly (packets are sent) but FRR never responds, and the session never leaves `Down` state from FRR's perspective.
+
+Additionally, RFC 5881 requires BFD packets to be sent with IP TTL of 255 for single-hop BFD and validated as TTL 254+ on receipt. FRR enforces TTL validation; if our implementation sends with the default kernel TTL (64 or 128), FRR will drop our packets.
 
 **Why it happens:**
-During development, both ends of the lab peering are configured to support IPv6, so the capability is always present and the gate is never tested. The missing gate is invisible until a peer that only supports IPv4 connects and receives unexpected IPv6 UPDATEs.
+The destination port 3784 is well-known and documented. The source port range requirement is in RFC 5881 (a separate RFC from the base RFC 5880) and is less prominent. TTL requirements are also in RFC 5881 §5, which implementors read less carefully than the main BFD RFC.
 
 **How to avoid:**
-Add `peer_negotiated_afis: HashSet<(u16, u8)>` to `PeerInfo`. Parse the peer's OPEN capabilities and populate this set. Before sending any `MP_REACH_NLRI` for a given AFI/SAFI, check that the peer has negotiated that AFI/SAFI. Before processing received `MP_REACH_NLRI`, verify the AFI/SAFI was negotiated in the OPEN exchange. Add a unit test where a peer OPEN does not include IPv6 capability and verify that no IPv6 UPDATE is sent.
+Bind the BFD UDP socket to a source port in the range 49152–65535. Use `socket2` (already in dependencies) to set `IP_TTL = 255` on the socket before sending. On receive, check that the incoming packet TTL is 254 or higher (the kernel provides this via `IP_RECVTTL` / `IPV6_RECVHOPLIMIT` socket options). The socket2 crate supports both TTL-setting and TTL-receiving. Write a unit test that verifies the encoded packet uses a source port in the valid range.
 
 **Warning signs:**
-- An IPv4-only peer receives MP_REACH_NLRI attributes and logs an error
-- Our router receives IPv6 routes from a peer that did not advertise IPv6 capability in its OPEN and installs them anyway
-- Lab tests always pass because both ends are configured identically; production asymmetry is not tested
+- BFD sends packets (visible in Wireshark) but FRR never replies
+- FRR `show bfd peer` shows the peer but session state is always `Down`
+- Wireshark shows source port 3784 on transmitted BFD control packets
+- `tcpdump -v` shows TTL 64 on outgoing BFD packets
 
 **Phase to address:**
-Capability negotiation phase (OPEN message processing) — must be part of the same phase as MP Extensions capability advertisement.
+BFD session management phase — socket setup before any interop testing.
 
 ---
 
@@ -257,12 +315,13 @@ Capability negotiation phase (OPEN message processing) — must be part of the s
 
 | Shortcut | Immediate Benefit | Long-term Cost | When Acceptable |
 |----------|-------------------|----------------|-----------------|
-| `Option<Ipv6Network>` alongside `prefix: Ipv4Network` in `Route` | Avoids large compile-time churn | Every consumer needs dual-family branches; policy and FIB paths will miss IPv6 silently | Never — do the type refactor first |
-| Single `HashMap<IpNet, Route>` for both IPv4 and IPv6 | Single code path for get/insert | Decision process corrupts by comparing routes across address families | Never for production code |
-| Always send 32-byte next-hop with `::` placeholder | Simpler encoder (one code path) | FRR interprets `::` as primary next-hop; session flaps | Never |
-| Skip link-local next-hop entirely, only support global | Avoids `RTA_OIF` complexity | Cannot peer over link-local (FRR default for unnumbered IPv6 neighbors) | Only if lab topology always uses global IPv6 peering and this is documented |
-| Emit IPv6 EoR as empty UPDATE (IPv4 format) | Reuses existing EoR send path | Peers do not recognize it as IPv6 EoR; GR stalepath timer fires; IPv6 routes flushed | Never |
-| Not gating IPv6 UPDATE send on negotiated capability | One less per-peer state flag | IPv4-only peers receive unexpected MP_REACH_NLRI; potential NOTIFICATION | Only in a fully controlled lab where all peers are known IPv6-capable |
+| Inline match chain for CLI dispatch instead of a command tree | Gets commands working in a day | Tab completion impossible without complete rewrite; adding commands requires touching 3+ locations | Never — tree costs 2 hours upfront, saves days later |
+| Blocking readline on the async runtime directly (no `spawn_blocking`) | No threading complexity | BGP sessions drop under load when CLI blocks worker thread | Never |
+| `std::fs::write` for startup config (non-atomic) | Simple one-liner | Corrupt startup config after power loss or crash | Only for ephemeral test configs where loss is acceptable |
+| Text-based config diff | Easy to implement | Unstable output, false diffs, confusing to users | Only in debug/diagnostic mode clearly labeled as unstable |
+| Adding `#[serde(skip)]` fields to `RouterConfig` for BFD runtime state | Avoids a new struct | Every serialization of `RouterConfig` must be audited; fields without `skip` corrupt the file | Never — BFD runtime state belongs in a separate struct |
+| BFD session state in `RouterConfig` | Convenient colocation | Restart behavior depends on runtime state that was incorrectly persisted | Never |
+| Fixed source UDP port 3784 for BFD | Simple socket setup | FRR drops all packets; interop test permanently broken | Never |
 
 ---
 
@@ -270,12 +329,13 @@ Capability negotiation phase (OPEN message processing) — must be part of the s
 
 | Integration | Common Mistake | Correct Approach |
 |-------------|----------------|------------------|
-| FRR IPv6 peer | Not advertising MP Extensions capability (AFI=2, SAFI=1) in OPEN — FRR establishes session but refuses to exchange IPv6 routes | Advertise `MultiprotocolExtensions { afi: 2, safi: 1 }` in OPEN capabilities |
-| FRR link-local peering | FRR sends `::` as global placeholder when the interface has no global IPv6 address; implementation uses `::` as the next-hop | Parse 32-byte next-hop: if first 16 bytes == `::`, use bytes 16–31 as the effective link-local next-hop |
-| BIRD IPv6 peer | BIRD also sends `:: / fe80::X` for link-local-only sessions; additionally BIRD validates that received `MP_REACH_NLRI` contains a non-zero next-hop or silently drops the route | Same `::` fallback logic as FRR; verify global address is non-zero when length is 16 |
-| FRR route reflection with IPv6 | FRR RR imposes its own link-local as second next-hop even with `next-hop unchanged` configured (FRR issue #16198) | Do not rely on `next-hop unchanged` for IPv6 in RR scenarios; validate with packet capture |
-| Containerlab IPv6 transport | BGP TCP session running over an IPv6 address does not imply IPv6 AFI/SAFI is negotiated — the session can carry IPv4 routes over an IPv6 TCP connection | Configure address families explicitly; the TCP peering address and the BGP address family are independent |
-| FRR unnumbered IPv6 BGP | FRR defaults to link-local peering for IPv6 neighbors configured without an explicit peer address | Expect link-local `fe80::` as the TCP source address; configure FRR with `neighbor <peer> interface` if needed |
+| FRR BFD peer | Source UDP port outside 49152–65535 range — FRR silently drops packets, session never comes up | Bind to ephemeral port in 49152–65535; use `socket2` for explicit binding |
+| FRR BFD peer | TTL < 255 on transmitted packets — FRR §5881 TTL validation drops the packet | Set `IP_TTL = 255` via `socket2` before first send |
+| FRR BFD strict-mode | BFD session goes Down, BGP tears down and re-establishes before BFD recovers | Only re-allow BGP session after BFD returns to Up; implement BFD "strict mode" flag per peer |
+| FRR BFD + BGP integration | BFD detects failure but BGP hold timer fires independently — 90s delay before BGP tears down | Wire `BfdPeerDown` notification directly to BGP FSM; do not rely on hold timer |
+| rustyline + tokio | Calling `readline` directly in async context blocks worker thread | Use `spawn_blocking`; communicate via `blocking_send`/`blocking_recv` on mpsc/oneshot channels |
+| Config persistence + gRPC EditConfig | `EditConfig` updates `current_config` in Router event loop but does not persist to disk unless explicitly triggered | Distinguish "apply" (update running config) from "commit" (persist to startup config) |
+| TOML serialization order | `HashMap`-backed fields serialize in nondeterministic order; diff output is unstable | Sort all ordered fields (peers, prefix-list entries, route-map entries) before serializing |
 
 ---
 
@@ -283,25 +343,36 @@ Capability negotiation phase (OPEN message processing) — must be part of the s
 
 | Trap | Symptoms | Prevention | When It Breaks |
 |------|----------|------------|----------------|
-| Linear scan in `evaluate_prefix_list` for IPv6 | CPU spike during bulk IPv6 route receipt | Acceptable at lab scale; document as known limitation | Beyond ~10K IPv6 prefixes received in bulk |
-| Cloning `Vec<PathAttribute>` including large `MpReachNlri` | High heap allocation during UPDATE processing | Keep `MP_REACH_NLRI` as a borrowed slice during parsing; only clone for RIB storage | Large NLRI lists in bulk downloads |
-| Per-route FIB install for IPv6 (no batching) | FIB install latency grows linearly with route count | Acceptable for v2.1 lab scale; batch RTM_NEWROUTE in future | Full DFZ-scale: ~900K IPv6 prefixes |
+| BFD tx loop using `interval` without jitter | All BFD sessions transmit simultaneously; burst on tick | Use `sleep` with per-packet random jitter of 0–25% of interval | Becomes visible when more than ~10 BFD sessions run concurrently |
+| CLI command blocks waiting for RIB query result synchronously inside `spawn_blocking` | Long `show bgp summary` blocks CLI prompt for seconds during bulk route receipt | Use `oneshot` channel + `blocking_recv` with a timeout; print partial results if timeout fires | Not a correctness issue at lab scale; UX degrades with large RIBs |
+| BFD session table linear scan on zero-discriminator lookup | Slow initial packet association when many BFD sessions are configured | Secondary `HashMap<IpAddr, SessionId>` for peer-address lookup | Beyond ~100 concurrent BFD sessions |
+
+---
+
+## Security Mistakes
+
+| Mistake | Risk | Prevention |
+|---------|------|------------|
+| Accepting BFD packets from any source IP without configured-peer check | Session hijacking: attacker sends forged `Down` packet to tear down BGP | Only accept BFD from configured peer addresses; drop zero-discriminator packets from unknown sources |
+| Config file write without checking file permissions | Startup config may be world-readable, exposing TCP-MD5 passwords | Create config file with mode 0600; verify with `std::fs::set_permissions` after write |
+| CLI `exec` or shell escape commands (e.g., `debug exec`) | Privilege escalation if process runs as root | Do not implement shell access commands in the CLI; all commands route through typed handlers |
+| BFD without TTL check (RFC 5881 §5) | Off-link attacker can send forged BFD Down packets | Enable `IP_RECVTTL`; reject packets with TTL < 254 for single-hop BFD |
 
 ---
 
 ## "Looks Done But Isn't" Checklist
 
-- [ ] **MP_REACH_NLRI parsing:** Handles both 16-byte (global-only) and 32-byte (global+link-local) next-hop lengths — verified with unit tests covering both cases and the `:: / fe80::X` BIRD/FRR pattern.
-- [ ] **MP_UNREACH_NLRI:** Correctly parsed and populates the IPv6 withdrawal path through Adj-RIB-In and Loc-RIB; IPv4 withdrawals are not accidentally processed as IPv6 withdrawals or vice versa.
-- [ ] **End-of-RIB detection:** IPv6 EoR (MP_UNREACH_NLRI with AFI=2/SAFI=1 and empty withdrawn list) is recognized as EoR and dispatched to the GR state machine with correct AFI/SAFI context.
-- [ ] **End-of-RIB send:** After the full IPv6 RIB is advertised on session establishment, an UPDATE with `MP_UNREACH_NLRI { afi: 2, safi: 1, withdrawn: [] }` is sent.
-- [ ] **GR capability:** Encoded OPEN includes `(2, 1, forwarding_preserved)` in the GR capability's per-AFI list whenever IPv6 is configured.
-- [ ] **Netlink FIB:** IPv6 routes are installed using `AF_INET6` `RTM_NEWROUTE` messages via `RouteMessageBuilder::<Ipv6Addr>`; link-local next-hops include `RTA_OIF`.
-- [ ] **Policy engine:** Prefix-list entries with IPv4 base prefixes do not match IPv6 candidate prefixes; IPv6 prefix-list entries are parseable from configuration and match correctly.
-- [ ] **NEXT_HOP attribute (type 3):** Never emitted for IPv6 routes; `MP_REACH_NLRI` carries all IPv6 next-hop information.
-- [ ] **Traditional NLRI field:** IPv6 prefixes never appear in the fixed-position NLRI field of a transmitted UPDATE — only in `MP_REACH_NLRI`.
-- [ ] **Capability gating:** Session only exchanges IPv6 routes when both peers have advertised `MultiprotocolExtensions { afi: 2, safi: 1 }` in their OPEN messages.
-- [ ] **RIB table separation:** IPv4 and IPv6 routes are stored in separate per-AFI/SAFI tables; no single `HashMap<IpNet, Route>` mixes both families.
+- [ ] **CLI readline integration:** Readline runs in `spawn_blocking`, communicates via `blocking_send`/`blocking_recv` — not called directly from async context. Verified by running a `show bgp summary` while a BGP session is under traffic load and confirming no keepalive drops.
+- [ ] **CLI tab completion:** Completions are generated from the same command tree data structure used for dispatch — not hardcoded strings. Adding a new command updates completion automatically.
+- [ ] **Config save is atomic:** `write_startup_config` uses write-to-temp + `rename`, not `std::fs::write` directly to the config path. Verified by checking the implementation, not just the interface.
+- [ ] **Config Serialize audit:** `RouterConfig` with `derive(Serialize)` has been audited: every runtime-only field has `#[serde(skip)]`. A test serializes a config and checks the TOML output does not contain `is_restarting` or BFD runtime fields.
+- [ ] **Config diff stability:** Serializing the same `RouterConfig` twice produces identical TOML output. Diff output on an unmodified config shows no changes.
+- [ ] **BFD zero-discriminator:** Initial BFD packets (Your Discriminator = 0) are demultiplexed by source IP, not dropped. A unit test sends a packet with `your_discriminator = 0` and verifies it is associated with the correct session.
+- [ ] **BFD jitter:** The BFD tx loop uses per-packet random jitter of 0–25%. Wireshark capture or a timer log confirms non-uniform intervals.
+- [ ] **BFD TTL:** Outgoing BFD packets have TTL=255. Incoming packets with TTL < 254 are dropped. Both verified with socket2 TTL test.
+- [ ] **BFD source port:** Outgoing BFD control packets have source port in 49152–65535. A unit test or integration log confirms the source port.
+- [ ] **BFD three-way handshake:** State machine never transitions directly from `Down` to `Up`. A unit test verifies `Down → Init → Up` sequence.
+- [ ] **BFD-to-BGP notification:** When BFD session goes Down, the BGP session for that peer tears down within 1 second (not 90 seconds). Verified by integration test with FRR peer: disconnect the BFD path and confirm BGP tears down within detection time.
 
 ---
 
@@ -309,13 +380,13 @@ Capability negotiation phase (OPEN message processing) — must be part of the s
 
 | Pitfall | Recovery Cost | Recovery Steps |
 |---------|---------------|----------------|
-| `Ipv4Network` hardcoding throughout stack | HIGH | Type refactor: replace `Ipv4Network` with `IpNet` at `Route::prefix` and `ParsedUpdate` fields; fix all compile errors; verify all existing tests still pass |
-| Wrong IPv6 EoR format sent or not recognized | LOW | Fix EoR detection predicate to check for empty `MP_UNREACH_NLRI`; fix EoR send helper to emit `MP_UNREACH_NLRI { afi:2, safi:1, withdrawn:[] }`; add unit tests for both |
-| Wrong next-hop length (16 vs 32 bytes) | LOW | Fix next-hop encoder and decoder; add round-trip unit tests for both lengths and `:: / fe80::X` pattern |
-| Single RIB table mixing IPv4 and IPv6 | MEDIUM | Introduce per-AFI/SAFI wrapper; migrate existing IPv4 code to use `ipv4_unicast` sub-table; update all callsites |
-| FIB install failure for link-local next-hops | LOW | Add `RTA_OIF` to `RouteMessageBuilder::<Ipv6Addr>` path; resolve interface index from the peering session's outgoing interface |
-| Policy engine silently dropping all IPv6 routes | LOW | Add address-family guard in `entry_matches` before containment check; add IPv6-specific prefix-list unit tests |
-| Type-3 NEXT_HOP sent for IPv6 routes | LOW | Ensure `encode_attribute` for `PathAttribute::NextHop` only handles `Ipv4Addr`; add encoder test that IPv6 prefixes produce `MpReachNlri`, not type-3 |
+| Readline blocking the runtime | MEDIUM | Move CLI to `spawn_blocking`; replace all `await` calls inside the CLI loop with `blocking_recv`/`blocking_send` equivalents |
+| Corrupt startup config from non-atomic write | LOW | Add temp-file + rename pattern to `write_startup_config`; implement `backup_startup_config` that saves a `.bak` before each write |
+| BFD sessions never coming up (source port / TTL) | LOW | Set explicit source port via `socket2::Socket::bind` to ephemeral range; add `set_ttl(255)` call before first send |
+| BFD failure not triggering BGP teardown | LOW | Add `BfdPeerDown` command variant; wire BFD session Down handler to send it to the peer actor |
+| CLI command tree becoming a match chain | HIGH | Refactor into a `CommandNode` tree before adding the 10th command; tab completion requires a tree anyway — deferring forces a complete rewrite |
+| Runtime fields in startup config | MEDIUM | Add `#[serde(skip)]` to all runtime fields; write a round-trip serialize/deserialize test that checks no runtime fields survive persistence |
+| BFD three-way handshake implemented wrong | MEDIUM | Rewrite state transition function from RFC 5880 §6.8.6 pseudocode verbatim; add state-machine unit tests for all transition scenarios |
 
 ---
 
@@ -323,32 +394,34 @@ Capability negotiation phase (OPEN message processing) — must be part of the s
 
 | Pitfall | Prevention Phase | Verification |
 |---------|------------------|--------------|
-| Route type hardcoded to `Ipv4Network` | Phase 1 — Type System Refactor | All existing 364 tests pass; `Route::prefix` is `IpNet`; compiler enforces exhaustive match at every callsite |
-| Per-AFI/SAFI RIB table mixing | Phase 1 — Type System Refactor | Decision process tests operate on single-family subset; no cross-family comparison reachable |
-| 16 vs 32 byte next-hop encoding | Phase 2 — MP_REACH/UNREACH codec | Unit tests for 16-byte, 32-byte, and `:: / fe80::X` cases; round-trip encode→parse |
-| Sending NEXT_HOP type-3 for IPv6 | Phase 2 — MP_REACH/UNREACH codec | No type-3 attribute appears in encoded UPDATE for IPv6 prefix (unit test on raw bytes) |
-| NLRI field vs MP_REACH coexistence | Phase 2 — UPDATE parser refactor | `ParsedUpdate` has separate IPv4 fields and `mp_reach`/`mp_unreach` fields; unit tests for UPDATE containing both |
-| IPv6 EoR wrong format | Phase 3 — GR + EoR for IPv6 | Unit test: parse UPDATE with `MP_UNREACH_NLRI{afi:2,safi:1,withdrawn:[]}` → recognized as EoR for IPv6 |
-| GR capability missing IPv6 AFI | Phase 3 — Capability advertisement | Encoded OPEN bytes include `(2, 1, ...)` in GR capability AFI list alongside IPv4 |
-| Capability negotiation not gating IPv6 exchange | Phase 2 — Capability negotiation | Unit test: peer OPEN without IPv6 capability → no `MP_REACH_NLRI` sent; peer OPEN with IPv6 → IPv6 UPDATEs sent |
-| FRR/BIRD `:: / fe80::X` next-hop pattern | Phase 2 — MP_REACH decoder | Unit test with 32-byte next-hop where first 16 bytes are `::` → effective next-hop is bytes 16–31 |
-| Netlink FIB link-local requires `RTA_OIF` | Phase 4 — IPv6 FIB sync | Integration test: IPv6 route with link-local next-hop appears in `ip -6 route` after being selected |
-| Policy engine IPv4-only | Phase 4 — Policy adaptation | Unit tests: IPv6 prefix-list entry matches IPv6 routes; IPv4 entries reject IPv6 routes without silent deny |
+| Readline blocking async runtime | CLI scaffolding (Phase 1 of CLI work) | BGP keepalives continue at normal rate while CLI is blocking on readline; confirmed in integration test |
+| CLI command tree as match chain | CLI scaffolding (Phase 1 of CLI work) | Tab completion works on first subcommand before any commands dispatch; tree structure exists in code |
+| Config fields not cleanly separated (runtime vs intent) | Config persistence setup (Phase 1 of persistence work) | `RouterConfig` serializes to TOML without runtime fields; test verifies output |
+| Non-atomic config file write | Config persistence setup (Phase 1 of persistence work) | `write_startup_config` uses temp+rename; code review |
+| Config diff unstable | Config diff implementation | Round-trip serialize/deserialize produces identical TOML; diff on unchanged config shows nothing |
+| BFD zero-discriminator demultiplexing | BFD session management | Unit test: packet with `your_disc=0` from a configured peer address is associated with correct session |
+| BFD tx jitter missing | BFD session management | Timer log shows non-uniform intervals; Wireshark confirms |
+| BFD TTL / source port (FRR interop) | BFD session management (socket setup) | FRR `show bfd peer` shows session as Up; verified before any other interop testing |
+| BFD state machine three-way handshake | BFD session management | Unit test: `Down → Init → Up` sequence enforced; no `Down → Up` direct transition |
+| BFD failure not wired to BGP FSM | BFD-BGP integration | Integration test: BFD link failure → BGP tears down within detection time (<1s), not hold timer (~90s) |
+| Config serialize exposes runtime fields | Config persistence + BFD integration | Regression test serializes config after BFD sessions established; no BFD runtime state in output |
 
 ---
 
 ## Sources
 
-- [RFC 4760 — Multiprotocol Extensions for BGP-4](https://www.rfc-editor.org/rfc/rfc4760) (HIGH — authoritative wire format)
-- [RFC 2545 — Use of BGP-4 Multiprotocol Extensions for IPv6 Inter-Domain Routing](https://www.rfc-editor.org/rfc/rfc2545) (HIGH — defines 16/32 byte next-hop rule, link-local handling)
-- [RFC 4724 — Graceful Restart Mechanism for BGP](https://www.rfc-editor.org/rfc/rfc4724.html) (HIGH — EoR format per AFI/SAFI, per-family GR capability)
-- [FRR issue #4940 — BGP sends invalid IPv6 nexthop (all zeros) when link-local address missing](https://github.com/FRRouting/frr/issues/4940) (HIGH — confirmed `::` placeholder root cause)
-- [FRR issue #6259 — Routes not learned from BIRD with IPv6 link-local peering](https://github.com/FRRouting/frr/issues/6259) (HIGH — confirmed `:: / fe80::X` pattern and fix commit 0355b41)
-- [FRR issue #16198 — RR imposes own link-local as IPv6 next-hop despite next-hop-unchanged](https://github.com/FRRouting/frr/issues/16198) (MEDIUM — open issue, FRR behavior documented)
-- [rtnetlink(7) Linux manual](https://man7.org/linux/man-pages/man7/rtnetlink.7.html) (HIGH — `RTA_OIF` requirement for link-local routes)
-- Codebase inspection: `src/rib/types.rs`, `src/bgp/update.rs`, `src/fib/netlink.rs`, `src/policy/prefix_list.rs`, `src/bgp/capabilities.rs` (HIGH — direct code review of all affected modules)
+- [RFC 5880 — Bidirectional Forwarding Detection (BFD)](https://www.rfc-editor.org/rfc/rfc5880) (HIGH — state machine, discriminator rules, jitter requirement, timing constraints)
+- [RFC 5881 — BFD for IPv4 and IPv6 Single Hop](https://www.rfc-editor.org/rfc/rfc5881) (HIGH — UDP port 3784, source port range 49152–65535, TTL=255 requirement)
+- [RFC 5882 — Generic Application of BFD](https://www.rfc-editor.org/rfc/rfc5882) (HIGH — BGP integration rules, iBGP-BFD interaction warning, failure notification)
+- [FRR issue #14266 — BFD session down does not trigger BGP session down](https://github.com/FRRouting/frr/issues/14266) (HIGH — confirmed BFD-BGP notification failure root cause: interface binding mismatch)
+- [FRR issue #16186 — BGP BFD strict mode not working](https://github.com/FRRouting/frr/issues/16186) (MEDIUM — BFD strict mode integration with BGP session re-establishment)
+- [Tokio docs — spawn_blocking](https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html) (HIGH — blocking thread pool for synchronous I/O in async context)
+- [Tokio issue #2466 — Stdin can block shutdown](https://github.com/tokio-rs/tokio/issues/2466) (HIGH — confirmed stdin blocking runtime issue)
+- [Alice Ryhl — Async: What is blocking?](https://ryhl.io/blog/async-what-is-blocking/) (HIGH — canonical reference for what operations require spawn_blocking)
+- [Rust users forum — Line editor in Async App](https://users.rust-lang.org/t/line-editor-reedline-rustyline-in-async-ratatui-app/116662) (MEDIUM — confirmed rustyline blocks async runtime, spawn_blocking required)
+- Codebase inspection: `src/router.rs`, `src/config/types.rs`, `src/management/commands.rs`, `Cargo.toml` (HIGH — direct review of existing actor structure, ManagementCommand variants, RouterConfig fields)
 
 ---
 
-*Pitfalls research for: OpenRouter v2.1 — IPv6 Unicast MP-BGP (RFC 4760) addition to IPv4-only BGP implementation*
-*Researched: 2026-03-22*
+*Pitfalls research for: OpenRouter v2.2 — Interactive CLI, configuration persistence, BFD (RFC 5880)*
+*Researched: 2026-03-23*

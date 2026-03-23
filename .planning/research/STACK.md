@@ -1,231 +1,164 @@
 # Stack Research
 
-**Domain:** IPv6 Unicast MP-BGP (RFC 4760) — additions to existing Rust BGP router
-**Researched:** 2026-03-22
+**Domain:** CLI, config persistence, and BFD — additions to existing Rust BGP router
+**Researched:** 2026-03-23
 **Confidence:** HIGH
 
 ---
 
 ## Context: What Already Exists
 
-The codebase ships at 13,530 LOC Rust with these crates already in `Cargo.toml`. Do not re-add or
-version-bump anything listed here unless the integration section explicitly calls it out.
+Do not re-add or version-bump anything listed here. These are locked in `Cargo.toml`.
 
 | Existing Crate | Version | Current Use |
 |---------------|---------|-------------|
-| `ipnetwork` | 0.20 | `Ipv4Network` throughout RIB, FIB, codec, config |
-| `rtnetlink` | 0.20 | IPv4-only `RouteMessageBuilder<Ipv4Addr>` in `fib/netlink.rs` |
-| `netlink-packet-route` | 0.28 | Route protocol constants (`RouteProtocol::Bgp`) |
-| `iptrie` | 0.11 | Imported but no call sites in `src/` — available if needed |
-| `socket2` | 0.6 | TCP-MD5 listener/connect; `Domain::IPV4` sockets only |
-| `libc` | 0.2 | TCP-MD5 `setsockopt` FFI in `tcp_md5.rs` |
-| `tokio` | 1 | Async runtime, `TcpListener`, `TcpStream` |
+| `tokio` | 1 | Async runtime, `TcpListener`, `TcpStream`, timers |
+| `serde` | 1 | Config deserialization |
+| `toml` | 0.8 | TOML config file parsing |
+| `clap` | 4 | CLI argument parsing (startup args) |
+| `tracing` / `tracing-subscriber` | 0.1 / 0.3 | Structured logging |
+| `socket2` | 0.6 | TCP-MD5, raw socket control |
+| `libc` | 0.2 | setsockopt FFI |
+| `tonic` / `prost` | 0.14 | gRPC management interface |
+| `thiserror` / `anyhow` | 2 / 1 | Error types |
 | `bytes` / `nom` | 1 / 7 | BGP wire codec |
-| `bitflags` / `thiserror` / `anyhow` | latest | Error types, flags |
-| `serde` / `toml` | 1 / 0.8 | Config deserialization |
-| `tonic` / `prost` | 0.14 | gRPC management |
+| `ipnetwork` | 0.20 | Prefix types |
+| `rtnetlink` / `netlink-packet-route` | 0.20 / 0.28 | FIB sync |
 | `mockall` | 0.12 | Test mocking (dev-dep) |
 
 ---
 
 ## New Dependencies Required
 
-**Answer: Zero new crates needed.** Every library required for IPv6 MP-BGP is already present in
-`Cargo.toml`. The work is entirely in extending existing code to handle `Ipv6Addr` and `Ipv6Network`
-types that the existing crates already expose.
+Three new crates are needed. One existing crate gets a new usage pattern.
 
 ---
 
 ## Recommended Stack
 
-### Core Technologies
+### Core Technologies (NEW)
 
 | Technology | Version | Purpose | Why Recommended |
 |------------|---------|---------|-----------------|
-| `ipnetwork::Ipv6Network` | 0.20 (installed) | IPv6 prefix representation in RIB/FIB/codec | Same crate as `Ipv4Network`; `Ipv6Network` struct with full `network()`, `prefix()`, `ip()` API already exists at 0.20. `IpNetwork` enum wraps both families. No crate change needed. |
-| `rtnetlink::RouteMessageBuilder<Ipv6Addr>` | 0.20 (installed) | IPv6 route install/delete via Linux netlink | The generic `RouteMessageBuilder<T>` has a concrete `impl RouteMessageBuilder<Ipv6Addr>` that sets `AddressFamily::Inet6` automatically. API mirrors the IPv4 path: `destination_prefix(addr, len)` + `gateway(addr)`. Source confirmed in `docs.rs/rtnetlink/latest/src/rtnetlink/route/builder.rs.html`. |
-| `std::net::Ipv6Addr` | stdlib | IPv6 address type for next-hops and peer addresses | No crate needed. Use `IpAddr::V6(Ipv6Addr)` for enum dispatch across address families in unified code paths. |
+| `reedline` | 0.46 | Interactive CLI line editor with tab completion | Powers NuShell; actively maintained (Feb 2026 release, ~120K downloads/month). Exposes a `Completer` trait (`fn complete(&mut self, line: &str, pos: usize) -> Vec<Suggestion>`) that maps directly to a Cisco-style hierarchical command tree. Supports `DefaultCompleter`, `ColumnarMenu` for graphical selection, fish-style hinting, history persistence, and Vi/Emacs keybindings. Richer than rustyline for tree-structured network CLI use cases because menus and syntax highlighting are first-class, not bolted on. |
+| `similar` | 2.7 | Config diff (running vs startup) | Purpose-built text diff library by the author of `insta`. `TextDiff::from_lines()` produces unified diff output in ~5 lines. Dependency-free. Used as the diff engine for `show diff` between serialized running and startup TOML strings. 2.4M downloads/month, January 2025 release. |
+| `toml_edit` | 0.25 | Round-trip-safe TOML read/write for config persistence | Unlike `toml` 0.8 (already installed), `toml_edit` preserves comments, key ordering, and whitespace during save. This matters because operators write config files manually and expect their formatting to survive a `save`. The `toml` crate is fine for load-only; `toml_edit` is required for the write path. 37M downloads/month, actively maintained by the cargo-edit team. |
 
-### Supporting Libraries (already installed, new usage)
+### BFD Implementation Strategy
 
-| Library | Version | New Usage | When to Use |
-|---------|---------|---------|-------------|
-| `ipnetwork::IpNetwork` | 0.20 | Enum over `Ipv4Network` / `Ipv6Network` | Use in the generalised `Route` struct and `FibSink` trait when a single type needs to represent both address families. |
-| `iptrie::Ipv6RTrieMap` | 0.11 | Per-AFI IPv6 prefix trie | Available if a trie-backed Loc-RIB is introduced for IPv6 (not required for v2.1 MVP — `HashMap` is sufficient). The crate has `Ipv6Prefix`, `Ipv6RTrieMap`, `Ipv6LCTrieMap` confirmed at 0.11. |
-| `socket2::Domain::IPV6` | 0.6 | IPv6-capable TCP sockets for BGP peering | Use when `PeerConfig.address` is an `Ipv6Addr`. Create socket with `Domain::IPV6` instead of `Domain::IPV4`. The `socket2` 0.6 API is identical for both domains. |
+**No crate exists for RFC 5880 in Rust.** The `bfd` crate on crates.io is a reserved placeholder
+with no code. This means BFD must be implemented from scratch using existing tokio infrastructure.
 
-### Development Tools
+BFD is a well-bounded protocol. The full RFC 5880 control plane for asynchronous mode (the only
+mode required for BGP integration) consists of:
+
+- A 24-byte fixed control packet (no variable-length parsing complexity)
+- A 4-state machine: Down → Init → Up → AdminDown
+- Two timers per session: TX (send hellos) and detection (miss N hellos = Down)
+- Timer negotiation: actual TX interval = `max(my_desired_min_tx, peer_required_min_rx)`
+
+The existing tokio stack (`tokio::net::UdpSocket`, `tokio::time::interval`) is sufficient to
+implement this. No additional crate is needed.
+
+**RFC 5881 wire requirements (single-hop BFD for IPv4/IPv6):**
+- Destination UDP port: **3784** (control), 3785 (echo — not needed for BGP)
+- Source UDP port: ephemeral in range 49152–65535, fixed per session
+- TTL/Hop Limit: **255** (set via `socket2::Socket::set_ttl()` before handing off to tokio)
+- Source address: must be local interface address for the peer
+
+### Supporting Libraries (existing crates, new usage)
+
+| Library | Version | New Usage | Notes |
+|---------|---------|-----------|-------|
+| `tokio::time::interval` | 1 (installed) | BFD TX timer (send hellos at negotiated interval) | `tokio::time::interval` with `MissedTickBehavior::Delay` — avoids burst catch-up when the async runtime is under load |
+| `tokio::time::timeout` | 1 (installed) | BFD detection timer (miss N × Rx interval = Down) | Simplest pattern: reset a `tokio::time::sleep` future on each received packet; if it fires, transition to Down |
+| `tokio::net::UdpSocket` | 1 (installed) | BFD control packet send/receive | One UdpSocket per BFD session, bound to local interface address, connected to peer address |
+| `socket2::Socket` | 0.6 (installed) | Set TTL=255 on BFD UDP socket before converting to tokio | Required by RFC 5881; `socket2::Socket::set_ttl(255)` then `tokio::net::UdpSocket::from_std()` |
+| `serde` / `toml_edit` | 1 / 0.25 | Config persistence: serialize `RouterConfig` to TOML string, write to disk | `serde::Serialize` on `RouterConfig` already exists; `toml_edit::ser::to_document()` produces an editable `Document` for round-trip-safe save |
+
+### Development Tools (no changes)
 
 | Tool | Purpose | Notes |
 |------|---------|-------|
-| Containerlab + FRR | IPv6 BGP peer for integration tests | FRR natively supports `address-family ipv6 unicast`. Add `ip -6 addr add` and `ipv6 address` to existing topology nodes. |
-| BIRD 2.13 | Second IPv6 peer for RFC compliance validation | Already in topology (`ghcr.io/srl-labs/bird:2.13`). Configure with `channel ipv6 { import all; export all; }`. |
+| Containerlab + FRR | BFD interop test peer | FRR's `bfdd` daemon supports RFC 5880 single-hop. Config: `neighbor <addr> bfd` in `bgpd.conf`. The BFD session status is observable via `show bfd peers`. |
+| BIRD 2.13 | BFD interop validation | BIRD supports BFD natively. Verify with `show bfd sessions` and `show protocols` to confirm BGP uses BFD. |
 
 ---
 
 ## Integration Points with Existing Code
 
-### 1. `bgp/attributes.rs` — Add MP_REACH_NLRI and MP_UNREACH_NLRI variants
+### 1. CLI (`src/cli/`) — NEW MODULE
 
-RFC 4760 introduces two new optional-non-transitive path attributes:
-- Type 14: `MP_REACH_NLRI` — carries IPv6 next-hop + NLRI prefixes
-- Type 15: `MP_UNREACH_NLRI` — carries withdrawn IPv6 prefixes
-
-Add to the `PathAttribute` enum:
+Run the interactive CLI in a dedicated thread via `tokio::task::spawn_blocking`, communicating
+with the async router core via the existing gRPC client (or a direct `mpsc` channel if latency
+matters). The CLI is a consumer of router state, not a source of truth.
 
 ```rust
-MpReachNlri {
-    afi: u16,
-    safi: u8,
-    next_hop: Vec<u8>,   // variable-length: 16 bytes global + optional 16 bytes link-local
-    nlri: Vec<Ipv6Network>,
-},
-MpUnreachNlri {
-    afi: u16,
-    safi: u8,
-    withdrawn: Vec<Ipv6Network>,
-},
-```
+// Wire reedline with a custom completer
+let completer = Box::new(RouterCompleter::new()); // implements reedline::Completer
+let mut engine = Reedline::create().with_completer(completer);
+let prompt = DefaultPrompt::default();
 
-Also add type constants to the existing `attr_type` module:
-
-```rust
-pub const MP_REACH_NLRI: u8   = 14;
-pub const MP_UNREACH_NLRI: u8 = 15;
-```
-
-### 2. `bgp/update.rs` — Parse MP_REACH_NLRI / MP_UNREACH_NLRI
-
-The existing `parse_update()` function dispatches on attribute type codes. Add cases for types 14
-and 15. IPv6 NLRI wire encoding is structurally identical to IPv4 (1-byte prefix length, minimal
-address bytes) but uses 16-byte addresses and up to 128-bit prefix lengths.
-
-The existing `parse_nlri_list()` is IPv4-specific (validates `prefix_len <= 32`, reads 4-byte
-addresses). Add a separate `parse_nlri_list_v6()` that validates `prefix_len <= 128` and reads
-into `[u8; 16]` before constructing `Ipv6Network`.
-
-`ParsedUpdate` currently holds `Vec<Ipv4Network>` for `withdrawn` and `nlri`. These fields need
-to become address-family-aware. The cleanest approach is adding parallel fields:
-
-```rust
-pub struct ParsedUpdate {
-    pub withdrawn: Vec<Ipv4Network>,           // legacy IPv4 withdrawn (RFC 4271)
-    pub attributes: Vec<PathAttribute>,
-    pub nlri: Vec<Ipv4Network>,                // legacy IPv4 NLRI (RFC 4271)
-    // MP-BGP extensions extracted from attributes:
-    pub mp_reach: Option<MpReachDecoded>,      // decoded from MP_REACH_NLRI attr
-    pub mp_unreach: Option<MpUnreachDecoded>,  // decoded from MP_UNREACH_NLRI attr
-}
-```
-
-This avoids touching the working IPv4 parse path — IPv4 routes continue to arrive via the legacy
-WITHDRAWN/NLRI fields; IPv6 routes arrive via the MP attributes.
-
-### 3. `rib/types.rs` — Generalise Route prefix field
-
-`Route.prefix` is currently `Ipv4Network`. For per-AFI/SAFI RIBs the simplest approach is to
-change the prefix to `ipnetwork::IpNetwork` (the enum wrapping both) and leave all other fields
-unchanged. The helper methods `next_hop()`, `local_pref()`, `med()`, `neighboring_as()` all
-operate on path attributes and remain valid for both families.
-
-`RouteSource::Ibgp` carries `peer_addr: Ipv4Addr` for iBGP loop prevention. This must become
-`IpAddr` to support IPv6 iBGP peers.
-
-### 4. `rib/adj_rib_in.rs` (and adj_rib_out, loc_rib) — Per-AFI tables
-
-Current inner key: `HashMap<(Ipv4Addr, u8), Route>`.
-
-For IPv6 this key needs 16 bytes. Two options:
-
-**Option A (recommended for v2.1):** Introduce parallel `AdjRibInV6` with
-`HashMap<SocketAddr, HashMap<([u8; 16], u8), Route>>`. Keeps IPv4 RIB code untouched. Separate
-types are explicit and prevent accidental cross-family lookups.
-
-**Option B:** Replace `(Ipv4Addr, u8)` with `(IpAddr, u8)` in the existing table. Simpler in
-terms of code volume but requires touching all existing IPv4 paths.
-
-Use Option A for v2.1. The IPv4 RIB has extensive test coverage; keeping it isolated reduces risk.
-
-### 5. `fib/mod.rs` and `fib/netlink.rs` — IPv6 FIB sink
-
-`FibSink` trait currently takes `Ipv4Network` + `Ipv4Addr`. Generalise:
-
-```rust
-pub trait FibSink: Send + 'static {
-    async fn add_route(&mut self, prefix: IpNetwork, gateway: IpAddr) -> anyhow::Result<()>;
-    async fn del_route(&mut self, prefix: IpNetwork, gateway: IpAddr) -> anyhow::Result<()>;
-}
-```
-
-In `NetlinkFib`, dispatch on the `IpNetwork` variant:
-
-```rust
-match (prefix, gateway) {
-    (IpNetwork::V4(net), IpAddr::V4(gw)) => {
-        RouteMessageBuilder::<Ipv4Addr>::new()
-            .destination_prefix(net.ip(), net.prefix())
-            .gateway(gw)
-            .protocol(RouteProtocol::Bgp)
-            .build()
+loop {
+    match engine.read_line(&prompt) {
+        Ok(Signal::Success(line)) => dispatch_command(&line, &router_handle).await,
+        Ok(Signal::CtrlC) | Ok(Signal::CtrlD) => break,
+        Err(e) => eprintln!("CLI error: {e}"),
     }
-    (IpNetwork::V6(net), IpAddr::V6(gw)) => {
-        RouteMessageBuilder::<Ipv6Addr>::new()
-            .destination_prefix(net.ip(), net.prefix())
-            .gateway(gw)
-            .protocol(RouteProtocol::Bgp)
-            .build()
-    }
-    _ => return Err(anyhow::anyhow!("address family mismatch")),
 }
 ```
 
-Both builders have identical method names — the dispatch is clean and `rtnetlink` 0.20 handles
-the `AddressFamily::Inet6` header automatically for the IPv6 case.
+`RouterCompleter` implements `Completer` by parsing the partial line into command tokens and
+returning valid next-token completions from a command tree. This is ~100 lines of tree-walking
+code — no additional framework needed.
 
-The `mockall`-based `MockFibSink` in tests will need updating for the new signature — this is a
-find-and-replace mechanical change, not a logic change.
+### 2. Config Persistence (`src/config/persistence.rs`) — NEW FILE
 
-### 6. `bgp/capabilities.rs` — Advertise IPv6 Unicast capability
+Two functions cover save/load/diff:
 
-The `Capability::MultiprotocolExtensions { afi, safi }` variant already exists and is parsed/
-encoded correctly as a 4-byte TLV. The session setup code just needs to include `{ afi: 2, safi: 1 }`
-(AFI=IPv6, SAFI=Unicast) in the OPEN message when a peer is configured for IPv6 family.
+```rust
+pub fn save_config(config: &RouterConfig, path: &Path) -> anyhow::Result<()>;
+pub fn load_config(path: &Path) -> anyhow::Result<RouterConfig>;
+pub fn diff_configs(running: &RouterConfig, startup: &RouterConfig) -> String;
+```
 
-No changes to capability parsing are needed — it is already AFI/SAFI-agnostic by design. This
-is one of the best-structured parts of the codebase for MP-BGP extension.
+`save_config`: Serialize `RouterConfig` to TOML string via `toml::to_string_pretty()` (the
+existing `toml` 0.8 crate), then write atomically (write to `.tmp`, rename). `toml_edit` is
+only needed if we want to preserve operator comments during save; for v2.2, `toml::to_string_pretty()`
+is sufficient because config is always machine-generated on save. Defer `toml_edit` to a future
+milestone if comment preservation becomes a requirement.
 
-### 7. `config/types.rs` — IPv6 peer configuration
+**Revised assessment:** `toml_edit` is NOT needed for v2.2. The save path generates fresh TOML
+from the in-memory struct — there are no comments to preserve. The `toml` 0.8 crate already in
+`Cargo.toml` handles both load and save. Remove `toml_edit` from new dependencies.
 
-`PeerConfig.address` is currently `Ipv4Addr`. Change to `IpAddr` to support IPv6 peers. This
-ripples through:
+`diff_configs`: Serialize both configs to TOML strings, then use `similar::TextDiff::from_lines()`
+to produce a unified diff string for display.
 
-- `peer_manager.rs`: socket dispatch logic (IPv4 vs IPv6)
-- `peer_manager.rs`: TCP listener (see §8 below)
-- `session.rs`: NEXT_HOP derivation for eBGP (currently returns `local_address: Ipv4Addr`)
-- `router.rs`: peer socket address construction
+### 3. BFD (`src/bfd/`) — NEW MODULE
 
-The `tcp_md5.rs` module explicitly guards against IPv6 peers with an error return. For v2.1,
-IPv6 peers will NOT use TCP-MD5 (TCP-MD5 with IPv6 requires filling `sockaddr_in6` in
-`TcpMd5Sig.tcpm_addr` — additive work, deferred). The auth dispatch logic in `peer_manager.rs`
-should short-circuit TCP-MD5 for IPv6 peer addresses and use the plain `TcpStream::connect()`
-path instead.
+The BFD module contains:
 
-`PrefixListEntry.prefix` is `Ipv4Network`. Prefix-list filtering for IPv6 prefixes requires
-either a new `Ipv6Network` field or changing to `IpNetwork`. For v2.1, add a separate
-`ipv6_prefix` field or a new `PrefixListEntryV6` — do not change the IPv4 field (backward
-compat for existing TOML configs).
+- `packet.rs`: 24-byte control packet encode/decode (hand-written, ~80 lines, mirrors the BGP
+  codec pattern already established in `bgp/wire.rs`)
+- `session.rs`: Per-session state machine (Down/Init/Up/AdminDown) as a `tokio::task`
+- `manager.rs`: `BfdManager` actor managing multiple sessions, receiving `BfdCommand` messages
+  from `PeerManager` via `mpsc`
 
-### 8. `peer_manager.rs` — IPv6 listener
+BGP integration: `PeerManager` creates a BFD session when a peer is configured with `bfd: true`.
+`BfdManager` sends `PeerDown` / `PeerUp` events back to `PeerManager` when session state changes.
+`PeerManager` responds to `PeerDown` by triggering a BGP `NOTIFICATION` + session close (same
+as if TCP dropped), giving sub-second failure detection instead of the 90-second hold timer.
 
-The listener currently binds `"0.0.0.0:179"` (IPv4 wildcard only). Two approaches:
+### 4. `Cargo.toml` changes
 
-**Recommended for v2.1:** Bind a second listener on `"[::]:179"` with `IPV6_V6ONLY=true` (explicit
-IPv6-only socket, separate from the IPv4 socket). This is the safest approach given the TCP-MD5
-listener path uses `Domain::IPV4` explicitly and cannot be trivially converted to dual-stack.
+```toml
+# New additions to [dependencies]
+reedline = "0.46"
+similar = "2.7"
+```
 
-The listener accept loop in `peer_manager.rs` uses a single `tokio::select!` on `listener.accept()`.
-Extend to `select!` on two listeners simultaneously — one IPv4, one IPv6. Accepted connections
-are handled identically after the accept point.
+`toml_edit` is not needed (see §2 above — `toml` 0.8 already handles save).
 
 ---
 
@@ -233,12 +166,15 @@ are handled identically after the accept point.
 
 | Avoid | Why | Use Instead |
 |-------|-----|-------------|
-| New trie crate (`ipnet-trie`, `prefix-trie`) | `iptrie` 0.11 already has `Ipv6RTrieMap` with confirmed IPv6 prefix support; adding another crate is redundant | `iptrie::Ipv6RTrieMap` if a trie is needed (HashMap is sufficient for MVP) |
-| `ip_network` crate | Separate crate from `ipnetwork`; introduces duplicate types with different API | `ipnetwork::IpNetwork` enum (already in `Cargo.toml`) |
-| Upgrading `rtnetlink` or `netlink-packet-route` | 0.20/0.28 already support IPv6 routes via `RouteMessageBuilder<Ipv6Addr>`; upgrading risks breaking the working IPv4 FIB | Stay on 0.20 — it works |
-| New BGP parsing crate (`bgpkit-parser`, etc.) | MP-BGP attribute parsing is ~100 lines of hand-written code that matches the project's exact error handling model; a dependency would own the security surface of BGP parsing | Extend existing `parse_update()` function |
-| `ipv6` feature flags on existing crates | `ipnetwork` and `rtnetlink` do not gate IPv6 behind Cargo features — it is always present in 0.20 | No feature flags needed |
-| Dual-stack `[::]` listener replacing the existing IPv4 listener | Conflicts with the TCP-MD5 path which uses `Domain::IPV4` socket; dual-stack complicates per-peer auth dispatch | Two separate listeners (IPv4 `0.0.0.0:179`, IPv6 `[::]:179`) |
+| `rustyline` | readline-compatible but designed for REPL-style flat completion. No graphical menu, no structured completion tree. Would need significant wrapping to produce Cisco-style hierarchical `show bgp neighbors <tab>` behavior. Less actively maintained API for this use case (17.0.2, Oct 2025). | `reedline` 0.46 — native tree-complete support via the `Completer` trait |
+| `clap-repl` / `reedline-repl-rs` | Wraps reedline in a REPL framework that assumes clap-defined commands. Adds indirection without value — our command dispatch is stateful (needs live router handle). Better to implement `Completer` directly against our own command tree. | Raw `reedline` with a custom `RouterCompleter` |
+| `config-rs` / `figment` | General-purpose config layering crates. The project already has a working `toml` + `serde` config pipeline. Adding a layering framework would require migrating the entire config load path. | `toml` 0.8 (already installed) + `similar` for diff |
+| `toml_edit` | Not needed for v2.2. Save path generates fresh TOML from struct; operator comments in hand-written config files are not preserved by any save operation anyway. `toml` 0.8 handles round-trip for machine-generated files. | `toml` 0.8 (already installed) |
+| Third-party BFD crate | None exists. The `bfd` crate on crates.io is an empty placeholder. | Implement from scratch with tokio UDP — ~400 lines |
+| Demand mode BFD | RFC 5880 §6.6. Requires the peer to also support demand mode; no production routers default to it. FRR and BIRD both use asynchronous mode. | Asynchronous mode only |
+| BFD Echo mode | Requires the peer to loop back packets through the forwarding plane. Adds complexity, rarely used for BGP sessions. | Control plane BFD only (port 3784) |
+| Multihop BFD (RFC 5883) | Port 4784, TTL < 254. BGP eBGP peers are single-hop in the lab topology. | Single-hop BFD (RFC 5881) — TTL=255, port 3784 |
+| SHA1/MD5 BFD auth (RFC 5880 §6.7) | Adds state machine complexity. FRR/BIRD interop for BGP-facing sessions does not require BFD auth in lab environments. | Skip for v2.2; defer if needed |
 
 ---
 
@@ -246,10 +182,10 @@ are handled identically after the accept point.
 
 | Recommended | Alternative | When to Use Alternative |
 |-------------|-------------|------------------------|
-| `ipnetwork::IpNetwork` enum for dual-stack `Route.prefix` | Separate `RouteV4` / `RouteV6` structs | If the RIB grows to need radically different per-AFI fields (e.g., MPLS labels in a future milestone). Not the case for v2.1 unicast. |
-| Parallel `AdjRibInV6` type (Option A) | Change inner key to `(IpAddr, u8)` (Option B) | Option B is simpler when IPv4 test coverage is less dense. Given 364 tests, Option A preserves existing coverage without risk. |
-| Two TCP listeners (IPv4 + IPv6) | Dual-stack single listener on `[::]` with `IPV6_V6ONLY=false` | Dual-stack would be simpler if TCP-MD5 did not exist. Since MD5 requires `Domain::IPV4`, keep them separate. |
-| Generalise `FibSink` to `IpNetwork` + `IpAddr` | New `FibSinkV6` trait | Separate trait doubles the wiring with no benefit. A single trait with address-family dispatch is cleaner. |
+| `reedline` 0.46 | `rustyline` 17.0.2 | If building a simple REPL with flat command completion (e.g., a Python-style shell). `rustyline` has more downloads (2.4M/month vs 120K) but the extra users are mostly REPL authors, not network CLI authors. For a Cisco-style hierarchical CLI, `reedline`'s native `Completer` trait and selection menus are a better fit. |
+| `similar` 2.7 for text diff | `pretty_assertions` | `pretty_assertions` is for test assertion output only. `similar` produces diff strings you can display to the operator — it's the right tool for `show diff`. |
+| tokio UDP socket for BFD | `tokio-uring` | `tokio-uring` requires Linux 5.1+ io_uring and an unstable Rust feature. BFD's packet rate is low (one packet every 300ms per session); standard epoll-based tokio UDP is more than sufficient. |
+| Implement BFD from scratch | Any BFD crate | Only applicable if a maintained BFD crate ships before v2.2 development starts. As of March 2026, no such crate exists. |
 
 ---
 
@@ -257,28 +193,38 @@ are handled identically after the accept point.
 
 | Package | Compatible With | Notes |
 |---------|-----------------|-------|
-| `ipnetwork` 0.20 | `rtnetlink` 0.20, `netlink-packet-route` 0.28 | `Ipv6Network` confirmed at 0.20; `IpNetwork` enum covers both families |
-| `rtnetlink` 0.20 | `netlink-packet-route` 0.28 | `RouteMessageBuilder<Ipv6Addr>` with `AddressFamily::Inet6` confirmed in source |
-| `socket2` 0.6 | `tokio` 1 | `Domain::IPV6` available; `TcpSocket::from_std_stream` works for both families |
-| `iptrie` 0.11 | standalone | `Ipv6RTrieMap`, `Ipv6LCTrieMap`, `Ipv6Prefix` confirmed at 0.11.1 |
+| `reedline` 0.46 | `tokio` 1 | reedline's `read_line()` is synchronous; run in `tokio::task::spawn_blocking` to avoid blocking the async runtime |
+| `similar` 2.7 | standalone (no dependencies) | No integration concerns |
+| `tokio::net::UdpSocket` | `socket2` 0.6 | Create socket with `socket2`, set TTL=255 + SO_REUSEADDR, convert to std, then `tokio::net::UdpSocket::from_std()` — this is the same pattern used for TCP-MD5 in `tcp_md5.rs` |
 
 ---
 
 ## Cargo.toml Changes
 
-None. The existing `Cargo.toml` already has all required crates. No version bumps or new entries
-are needed for v2.1.
+```toml
+# Add to [dependencies]
+reedline = "0.46"
+similar = "2.7"
+```
+
+No version bumps to existing crates. No new dev-dependencies.
 
 ---
 
 ## Sources
 
-- [rtnetlink 0.20 route/builder.rs source](https://docs.rs/rtnetlink/latest/src/rtnetlink/route/builder.rs.html) — Confirmed `impl RouteMessageBuilder<Ipv6Addr>` with `destination_prefix`, `gateway`, `AddressFamily::Inet6` (HIGH confidence)
-- [ipnetwork 0.20 docs](https://docs.rs/ipnetwork/0.20.0/ipnetwork/) — Confirmed `Ipv6Network`, `IpNetwork` enum present (HIGH confidence)
-- [iptrie 0.11 docs](https://docs.rs/iptrie/latest/iptrie/) — Confirmed `Ipv6RTrieMap`, `Ipv6LCTrieMap`, `Ipv6Prefix` available; tested with 175k+ real IPv6 prefixes (HIGH confidence)
-- Codebase review of `src/fib/netlink.rs`, `src/tcp_md5.rs`, `src/rib/types.rs`, `src/bgp/capabilities.rs`, `src/config/types.rs`, `src/peer_manager.rs` — Integration points and gaps identified by reading source directly (HIGH confidence)
+- [reedline 0.46 docs.rs](https://docs.rs/reedline/latest/reedline/) — Completer trait signature, DefaultCompleter, Reedline builder API (HIGH confidence)
+- [reedline lib.rs](https://lib.rs/crates/reedline) — Version 0.46.0 released 2026-02-28 confirmed (HIGH confidence)
+- [rustyline lib.rs](https://lib.rs/crates/rustyline) — Version 17.0.2 released 2025-10-04 confirmed (HIGH confidence)
+- [similar 2.7 docs.rs](https://docs.rs/similar/latest/similar/) — TextDiff::from_lines API confirmed (HIGH confidence)
+- [similar lib.rs](https://lib.rs/crates/similar) — Version 2.7.0 released January 2025 confirmed (HIGH confidence)
+- [toml_edit lib.rs](https://lib.rs/crates/toml_edit) — Version 0.25.5 released 2026-03-17 (HIGH confidence — not added to deps, documented for awareness)
+- [RFC 5880](https://datatracker.ietf.org/doc/html/rfc5880) — BFD packet format, state machine, timer negotiation (HIGH confidence — primary spec)
+- [RFC 5881](https://www.rfc-editor.org/rfc/rfc5881) — UDP port 3784, TTL=255, source port 49152–65535 requirements (HIGH confidence — primary spec)
+- [FRR BFD docs](https://docs.frrouting.org/en/latest/bfd.html) — BGP-BFD integration, `neighbor X bfd` config pattern, detect-multiplier/receive-interval defaults (HIGH confidence)
+- crates.io search for `bfd` — confirmed no usable BFD implementation exists in Rust ecosystem as of March 2026 (HIGH confidence)
 
 ---
 
-*Stack research for: IPv6 Unicast MP-BGP (RFC 4760) additions to OpenRouter v2.1*
-*Researched: 2026-03-22*
+*Stack research for: v2.2 CLI, config persistence, and BFD additions to OpenRouter*
+*Researched: 2026-03-23*
