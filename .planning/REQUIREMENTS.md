@@ -1,0 +1,112 @@
+# Requirements: OpenRouter
+
+**Defined:** 2026-03-23
+**Core Value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
+
+## v2.3 Requirements
+
+Requirements for milestone v2.3: BGP Security & Path Diversity. Each maps to roadmap phases.
+
+### GTSM / TTL Security (RFC 5082)
+
+- [ ] **GTSM-01**: Router sets IP_TTL=255 on outbound TCP for GTSM-enabled eBGP peers
+- [ ] **GTSM-02**: Router sets IP_MINTTL=255 on listener socket for GTSM-enabled peers, dropping sub-255 TTL packets
+- [ ] **GTSM-03**: Router supports IPv6 GTSM via IPV6_MINHOPCOUNT socket option
+- [ ] **GTSM-04**: GTSM is configurable per-peer via `ttl_security` config flag (default off)
+
+### Shutdown Communication (RFC 9003)
+
+- [ ] **SHUT-01**: Router encodes shutdown reason (0-255 octets UTF-8) in Cease NOTIFICATION subcodes 2 and 4
+- [ ] **SHUT-02**: Router decodes and logs shutdown reason from received Cease NOTIFICATION subcodes 2 and 4
+- [ ] **SHUT-03**: Operator can specify shutdown reason via CLI and gRPC when administratively shutting down a peer
+
+### BGP Roles / OTC (RFC 9234)
+
+- [ ] **ROLE-01**: Router negotiates BGP Role capability (code 9) in OPEN with Provider/Customer/Peer/RS/RS-Client values
+- [ ] **ROLE-02**: Router sets OTC attribute (type 35) on egress to Customer/Peer/RS-Client when not already present
+- [ ] **ROLE-03**: Router rejects routes with OTC on ingress from Customer/RS-Client (leak detection)
+- [ ] **ROLE-04**: Router sends Role Mismatch NOTIFICATION (error 2, subcode 11) on incompatible role pairs
+- [ ] **ROLE-05**: Router operates in opportunistic mode by default (proceeds if peer lacks Role capability)
+- [ ] **ROLE-06**: Router supports per-peer strict mode that requires Role capability from peer
+
+### Add-Path (RFC 7911)
+
+- [ ] **APATH-01**: Router negotiates Add-Path capability (code 69) per-AFI/SAFI with send/receive/both modes
+- [ ] **APATH-02**: Router encodes 4-byte path identifier prepended to NLRI when sending to Add-Path-capable peers
+- [ ] **APATH-03**: Router decodes path-ID-prefixed NLRI from Add-Path-capable peers
+- [ ] **APATH-04**: Router allocates path IDs per (peer, AFI, SAFI) — not reusing upstream path IDs
+- [ ] **APATH-05**: Router always includes best path in the advertised path set
+- [ ] **APATH-06**: Router stores multiple paths per prefix in Adj-RIB-In from Add-Path peers
+
+### RPKI / ROV (RFC 6811, RFC 8210)
+
+- [ ] **RPKI-01**: Router connects to external RPKI cache via RTR protocol (RFC 8210) over TCP
+- [ ] **RPKI-02**: Router sends Reset Query on startup and Serial Query for incremental updates
+- [ ] **RPKI-03**: Router maintains in-memory VRP table from received IPv4/IPv6 Prefix PDUs
+- [ ] **RPKI-04**: Router assigns Valid/Invalid/NotFound validation state to each route using VRP table lookup
+- [ ] **RPKI-05**: Router re-validates routes when VRP table changes
+- [ ] **RPKI-06**: Router supports configurable RPKI policy per-peer (prefer-valid, reject-invalid)
+- [ ] **RPKI-07**: Router retains stale VRP table during RTR cache reconnection (does not flush on disconnect)
+- [ ] **RPKI-08**: Router exposes RPKI validation state via gRPC and CLI show commands
+
+## Future Requirements
+
+### Deferred to v2.4+
+
+- **RPKI-F01**: RTR over TLS transport security for RPKI cache connection
+- **RPKI-F02**: Multi-cache RTR failover with priority ordering
+- **RPKI-F03**: RPKI inline relying party (no external cache dependency)
+- **APATH-F01**: ECMP multipath FIB programming with Add-Path paths
+- **SEC-F01**: BGPsec per-hop path validation (RFC 8205)
+
+## Out of Scope
+
+| Feature | Reason |
+|---------|--------|
+| BGPsec (RFC 8205) | Per-hop RPKI Router Key infrastructure; near-zero deployment; massively complex |
+| RTR over SSH/TLS | Plaintext TCP to localhost/trusted validator is universal pattern |
+| Multi-cache RTR failover | Significant complexity; single cache + stale retention sufficient for v2.3 |
+| ECMP FIB with Add-Path | Separate forwarding-plane feature; conflates advertisement diversity with local forwarding |
+| Add-Path ECMP load balancing | Requires FIB multipath support not yet built |
+| BGP Roles strict mode as default | Would break peers not supporting RFC 9234 |
+
+## Traceability
+
+| Requirement | Phase | Status |
+|-------------|-------|--------|
+| GTSM-01 | — | Pending |
+| GTSM-02 | — | Pending |
+| GTSM-03 | — | Pending |
+| GTSM-04 | — | Pending |
+| SHUT-01 | — | Pending |
+| SHUT-02 | — | Pending |
+| SHUT-03 | — | Pending |
+| ROLE-01 | — | Pending |
+| ROLE-02 | — | Pending |
+| ROLE-03 | — | Pending |
+| ROLE-04 | — | Pending |
+| ROLE-05 | — | Pending |
+| ROLE-06 | — | Pending |
+| APATH-01 | — | Pending |
+| APATH-02 | — | Pending |
+| APATH-03 | — | Pending |
+| APATH-04 | — | Pending |
+| APATH-05 | — | Pending |
+| APATH-06 | — | Pending |
+| RPKI-01 | — | Pending |
+| RPKI-02 | — | Pending |
+| RPKI-03 | — | Pending |
+| RPKI-04 | — | Pending |
+| RPKI-05 | — | Pending |
+| RPKI-06 | — | Pending |
+| RPKI-07 | — | Pending |
+| RPKI-08 | — | Pending |
+
+**Coverage:**
+- v2.3 requirements: 27 total
+- Mapped to phases: 0
+- Unmapped: 27 ⚠️
+
+---
+*Requirements defined: 2026-03-23*
+*Last updated: 2026-03-23 after initial definition*
