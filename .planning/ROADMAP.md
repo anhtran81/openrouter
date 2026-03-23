@@ -86,8 +86,8 @@ Plans:
 **Plans**: 3 plans
 
 Plans:
-- [ ] 24-01-PLAN.md — Proto admin_down extension, Cargo.toml setup, binary scaffold with REPL loop and modal prompt
-- [ ] 24-02-PLAN.md — Display formatters (show commands) and context-sensitive tab completer
+- [x] 24-01-PLAN.md — Proto admin_down extension, Cargo.toml setup, binary scaffold with REPL loop and modal prompt
+- [x] 24-02-PLAN.md — Display formatters (show commands) and context-sensitive tab completer
 - [ ] 24-03-PLAN.md — Command dispatch and full REPL wiring (connects all pieces)
 
 ### Phase 25: BFD + BGP Integration
@@ -112,5 +112,5 @@ Plans:
 | Phase | Milestone | Plans Complete | Status | Completed |
 |-------|-----------|----------------|--------|-----------|
 | 23. Config Persistence | v2.2 | 1/2 | Complete    | 2026-03-23 |
-| 24. Interactive CLI | v2.2 | 0/3 | Not started | - |
+| 24. Interactive CLI | v2.2 | 2/3 | In Progress|  |
 | 25. BFD + BGP Integration | v2.2 | 0/? | Not started | - |

@@ -9,15 +9,15 @@ Requirements for CLI & Operational Tooling milestone. Each maps to roadmap phase
 
 ### CLI
 
-- [ ] **CLI-01**: User can launch interactive CLI with reedline REPL and command history
-- [ ] **CLI-02**: User can tab-complete partial commands and get context help with `?`
-- [ ] **CLI-03**: User can view BGP neighbor summary table (`show bgp summary`)
-- [ ] **CLI-04**: User can view detailed per-neighbor state (`show bgp neighbors [addr]`)
-- [ ] **CLI-05**: User can view IPv4 and IPv6 routing tables (`show ip route`, `show ipv6 route`)
-- [ ] **CLI-06**: User can view current running config (`show running-config`)
-- [ ] **CLI-07**: User can enter config mode (`configure terminal`) and make changes
-- [ ] **CLI-08**: User can admin up/down a BGP neighbor (`shutdown` / `no shutdown`)
-- [ ] **CLI-09**: User can view BFD session state (`show bfd peers`)
+- [x] **CLI-01**: User can launch interactive CLI with reedline REPL and command history
+- [x] **CLI-02**: User can tab-complete partial commands and get context help with `?`
+- [x] **CLI-03**: User can view BGP neighbor summary table (`show bgp summary`)
+- [x] **CLI-04**: User can view detailed per-neighbor state (`show bgp neighbors [addr]`)
+- [x] **CLI-05**: User can view IPv4 and IPv6 routing tables (`show ip route`, `show ipv6 route`)
+- [x] **CLI-06**: User can view current running config (`show running-config`)
+- [x] **CLI-07**: User can enter config mode (`configure terminal`) and make changes
+- [x] **CLI-08**: User can admin up/down a BGP neighbor (`shutdown` / `no shutdown`)
+- [x] **CLI-09**: User can view BFD session state (`show bfd peers`)
 
 ### Config Persistence
 
@@ -68,15 +68,15 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| CLI-01 | Phase 24 | Pending |
-| CLI-02 | Phase 24 | Pending |
-| CLI-03 | Phase 24 | Pending |
-| CLI-04 | Phase 24 | Pending |
-| CLI-05 | Phase 24 | Pending |
-| CLI-06 | Phase 24 | Pending |
-| CLI-07 | Phase 24 | Pending |
-| CLI-08 | Phase 24 | Pending |
-| CLI-09 | Phase 24 | Pending |
+| CLI-01 | Phase 24 | Complete |
+| CLI-02 | Phase 24 | Complete |
+| CLI-03 | Phase 24 | Complete |
+| CLI-04 | Phase 24 | Complete |
+| CLI-05 | Phase 24 | Complete |
+| CLI-06 | Phase 24 | Complete |
+| CLI-07 | Phase 24 | Complete |
+| CLI-08 | Phase 24 | Complete |
+| CLI-09 | Phase 24 | Complete |
 | CFG-01 | Phase 23 | Complete |
 | CFG-02 | Phase 23 | Complete |
 | CFG-03 | Phase 23 | Complete |

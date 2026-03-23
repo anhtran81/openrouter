@@ -1,15 +1,7 @@
 use reedline::{Completer, Span, Suggestion};
 use std::sync::{Arc, Mutex};
 
-/// CLI operating mode — mirrored from prompt.rs.
-/// Defined here to avoid circular dependency during parallel plan development.
-/// Plan 03 will unify this into a shared import.
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub enum CliMode {
-    #[default]
-    Exec,
-    Config,
-}
+use super::prompt::CliMode;
 
 /// Context-sensitive tab completer for the OpenRouter interactive CLI.
 ///
