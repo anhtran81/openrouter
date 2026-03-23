@@ -2,9 +2,9 @@
 gsd_state_version: 1.0
 milestone: v2.2
 milestone_name: CLI & Operational Tooling
-status: Ready to execute
-stopped_at: Completed 23-01-PLAN.md
-last_updated: "2026-03-23T02:01:00.108Z"
+status: Phase complete — ready for verification
+stopped_at: Completed 23-02-PLAN.md
+last_updated: "2026-03-23T02:07:38.576Z"
 progress:
   total_phases: 3
   completed_phases: 0
@@ -45,6 +45,8 @@ Recent decisions affecting v2.2:
 - Phases skip research (standard patterns): Phase 23 (serde+toml+atomic-write) and Phase 24 (reedline+spawn_blocking) have no unknown unknowns; Phase 25 uses PITFALLS.md checklist as acceptance gate
 - [Phase 23]: RouterConfig::Default returns unconfigured 0.0.0.0/AS0 state; validate_config only runs when file is found
 - [Phase 23]: similar crate used for config_diff unified diff output; atomic save uses write-tmp+fsync+rename pattern
+- [Phase 23-02]: EditConfig does NOT update saved_config — only SaveConfig/ReloadConfig do, preserving correct diff semantics between startup and running config
+- [Phase 23-02]: ReloadConfig reuses existing SoftReconfig RibCommand path for applying delta without BGP session teardown
 
 ### Pending Todos
 
@@ -58,6 +60,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-23T02:01:00.095Z
-Stopped at: Completed 23-01-PLAN.md
+Last session: 2026-03-23T02:07:38.569Z
+Stopped at: Completed 23-02-PLAN.md
 Resume file: None
