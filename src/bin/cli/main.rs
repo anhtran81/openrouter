@@ -68,17 +68,13 @@ async fn main() -> Result<()> {
                 .map_err(|e| anyhow::anyhow!("history error: {}", e))?,
         );
 
-        // Build a static completer — we swap it based on mode by rebuilding Reedline each time
-        // Instead, we use RouterCompleter which holds a shared Arc<Mutex<Vec<String>>> for peers
-        // and reads mode from its own mutable field. Since Reedline owns the completer,
-        // we rebuild the editor when mode changes (simple approach for v2.2).
-        //
-        // Alternative: use DefaultCompleter for now, extend in future with dynamic peer addresses.
-        // We use our custom RouterCompleter via the completer field.
+        // Shared mode Arc — completer reads this to determine exec vs config completions
+        let mode_arc: Arc<Mutex<CliMode>> = Arc::new(Mutex::new(CliMode::Exec));
 
         let mut reedline_completer = completer::RouterCompleter::new();
-        // Connect the shared peer address cache to the completer
+        // Connect shared state to the completer
         reedline_completer.peer_addrs = Arc::clone(&peer_addrs_for_completer);
+        reedline_completer.mode = Arc::clone(&mode_arc);
 
         let completion_menu = Box::new(ColumnarMenu::default().with_name("completion_menu"));
 
@@ -139,6 +135,12 @@ async fn main() -> Result<()> {
                             }
                         }
                         Err(e) => eprintln!("{}", e),
+                    }
+
+                    // Sync completer's mode with the REPL loop's mode
+                    // (dispatch_command may have changed mode via configure terminal / exit)
+                    if let Ok(mut locked) = mode_arc.lock() {
+                        *locked = mode;
                     }
 
                     // Refresh peer address cache after commands that may change peer config

@@ -10,8 +10,9 @@ use super::prompt::CliMode;
 pub struct RouterCompleter {
     /// Cached peer IP addresses (without port) refreshed by the main REPL loop.
     pub peer_addrs: Arc<Mutex<Vec<String>>>,
-    /// Current CLI mode — updated by the REPL loop before each read_line call.
-    pub mode: CliMode,
+    /// Current CLI mode — shared with the REPL loop via Arc<Mutex> so mode
+    /// transitions (configure terminal / exit) are visible to the completer.
+    pub mode: Arc<Mutex<CliMode>>,
 }
 
 impl RouterCompleter {
@@ -19,7 +20,7 @@ impl RouterCompleter {
     pub fn new() -> Self {
         Self {
             peer_addrs: Arc::new(Mutex::new(Vec::new())),
-            mode: CliMode::Exec,
+            mode: Arc::new(Mutex::new(CliMode::Exec)),
         }
     }
 
@@ -97,7 +98,8 @@ impl Completer for RouterCompleter {
         };
 
         // Get candidate strings
-        let candidates = match self.mode {
+        let current_mode = *self.mode.lock().unwrap_or_else(|e| e.into_inner());
+        let candidates = match current_mode {
             CliMode::Exec => self.exec_completions(completed_tokens, partial),
             CliMode::Config => self.config_completions(completed_tokens, partial),
         };
@@ -153,7 +155,7 @@ mod tests {
     #[test]
     fn test_completer_exec_root_empty_line() {
         let mut c = RouterCompleter::new();
-        c.mode = CliMode::Exec;
+        *c.mode.lock().unwrap() = CliMode::Exec;
         let suggestions = suggestion_values(c.complete("", 0));
         let mut sorted = suggestions.clone();
         sorted.sort();
@@ -163,7 +165,7 @@ mod tests {
     #[test]
     fn test_completer_exec_partial_sh() {
         let mut c = RouterCompleter::new();
-        c.mode = CliMode::Exec;
+        *c.mode.lock().unwrap() = CliMode::Exec;
         let suggestions = suggestion_values(c.complete("sh", 2));
         assert_eq!(suggestions, vec!["show"]);
     }
@@ -171,7 +173,7 @@ mod tests {
     #[test]
     fn test_completer_exec_show_subcommands() {
         let mut c = RouterCompleter::new();
-        c.mode = CliMode::Exec;
+        *c.mode.lock().unwrap() = CliMode::Exec;
         // "show " — cursor at boundary after show
         let suggestions = suggestion_values(c.complete("show ", 5));
         let mut sorted = suggestions;
@@ -182,7 +184,7 @@ mod tests {
     #[test]
     fn test_completer_exec_show_bgp_subcommands() {
         let mut c = RouterCompleter::new();
-        c.mode = CliMode::Exec;
+        *c.mode.lock().unwrap() = CliMode::Exec;
         let suggestions = suggestion_values(c.complete("show bgp ", 9));
         let mut sorted = suggestions;
         sorted.sort();
@@ -192,7 +194,7 @@ mod tests {
     #[test]
     fn test_completer_exec_show_ip_subcommands() {
         let mut c = RouterCompleter::new();
-        c.mode = CliMode::Exec;
+        *c.mode.lock().unwrap() = CliMode::Exec;
         let suggestions = suggestion_values(c.complete("show ip ", 8));
         assert_eq!(suggestions, vec!["route"]);
     }
@@ -200,7 +202,7 @@ mod tests {
     #[test]
     fn test_completer_exec_show_ipv6_subcommands() {
         let mut c = RouterCompleter::new();
-        c.mode = CliMode::Exec;
+        *c.mode.lock().unwrap() = CliMode::Exec;
         let suggestions = suggestion_values(c.complete("show ipv6 ", 10));
         assert_eq!(suggestions, vec!["route"]);
     }
@@ -208,7 +210,7 @@ mod tests {
     #[test]
     fn test_completer_exec_show_bfd_subcommands() {
         let mut c = RouterCompleter::new();
-        c.mode = CliMode::Exec;
+        *c.mode.lock().unwrap() = CliMode::Exec;
         let suggestions = suggestion_values(c.complete("show bfd ", 9));
         assert_eq!(suggestions, vec!["peers"]);
     }
@@ -218,7 +220,7 @@ mod tests {
     #[test]
     fn test_completer_config_root_empty_line() {
         let mut c = RouterCompleter::new();
-        c.mode = CliMode::Config;
+        *c.mode.lock().unwrap() = CliMode::Config;
         let suggestions = suggestion_values(c.complete("", 0));
         let mut sorted = suggestions;
         sorted.sort();
@@ -228,7 +230,7 @@ mod tests {
     #[test]
     fn test_completer_config_neighbor_shows_peers() {
         let mut c = RouterCompleter::new();
-        c.mode = CliMode::Config;
+        *c.mode.lock().unwrap() = CliMode::Config;
         {
             let mut peers = c.peer_addrs.lock().unwrap();
             peers.push("10.0.0.1".to_string());
@@ -243,7 +245,7 @@ mod tests {
     #[test]
     fn test_completer_config_neighbor_addr_subcommands() {
         let mut c = RouterCompleter::new();
-        c.mode = CliMode::Config;
+        *c.mode.lock().unwrap() = CliMode::Config;
         {
             let mut peers = c.peer_addrs.lock().unwrap();
             peers.push("10.0.0.1".to_string());
@@ -256,7 +258,7 @@ mod tests {
     #[test]
     fn test_completer_config_no_neighbor_shows_peers() {
         let mut c = RouterCompleter::new();
-        c.mode = CliMode::Config;
+        *c.mode.lock().unwrap() = CliMode::Config;
         {
             let mut peers = c.peer_addrs.lock().unwrap();
             peers.push("10.0.0.1".to_string());
@@ -267,9 +269,29 @@ mod tests {
     }
 
     #[test]
+    fn test_completer_mode_switch_via_arc() {
+        let mode_arc = Arc::new(Mutex::new(CliMode::Exec));
+        let mut c = RouterCompleter::new();
+        c.mode = Arc::clone(&mode_arc);
+
+        // Initially exec mode — should show exec commands
+        let suggestions = suggestion_values(c.complete("", 0));
+        assert!(suggestions.contains(&"show".to_string()));
+        assert!(!suggestions.contains(&"neighbor".to_string()));
+
+        // Switch to config mode via the shared Arc (simulates REPL loop)
+        *mode_arc.lock().unwrap() = CliMode::Config;
+
+        // Now should show config commands
+        let suggestions = suggestion_values(c.complete("", 0));
+        assert!(suggestions.contains(&"neighbor".to_string()));
+        assert!(!suggestions.contains(&"show".to_string()));
+    }
+
+    #[test]
     fn test_completer_config_no_neighbor_addr_subcommands() {
         let mut c = RouterCompleter::new();
-        c.mode = CliMode::Config;
+        *c.mode.lock().unwrap() = CliMode::Config;
         {
             let mut peers = c.peer_addrs.lock().unwrap();
             peers.push("10.0.0.1".to_string());
