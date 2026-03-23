@@ -222,6 +222,11 @@ impl NotificationMessage {
         self.error_code == 6 && self.error_subcode == 6
     }
 
+    /// RFC 9384: BFD Down — error code 6 (Cease), subcode 10.
+    pub fn bfd_down() -> Self {
+        Self { error_code: 6, error_subcode: 10, data: vec![] }
+    }
+
     /// Encode to bytes (payload after header).
     /// Wire format: 1 byte error_code, 1 byte error_subcode, N bytes data
     pub fn encode(&self) -> Vec<u8> {

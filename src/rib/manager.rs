@@ -1787,6 +1787,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -1824,6 +1825,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -1871,6 +1873,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2082,6 +2085,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with outbound permit-all
@@ -2098,6 +2102,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2164,6 +2169,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP (route source, permit-all in)
@@ -2180,6 +2186,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2254,6 +2261,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP, no outbound policy
@@ -2270,6 +2278,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2373,6 +2382,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -2389,6 +2399,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2454,6 +2465,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2548,6 +2560,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2610,6 +2623,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3122,6 +3136,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -3138,6 +3153,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3207,6 +3223,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with permit-all out
@@ -3223,6 +3240,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3298,6 +3316,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP (outbound target)
@@ -3314,6 +3333,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3393,6 +3413,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP non-client
@@ -3409,6 +3430,7 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3765,6 +3787,7 @@ mod soft_reconfig_tests {
                 enable_ipv6: false,
                 interface_index: None,
                 admin_down: false,
+            bfd: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -3807,6 +3830,7 @@ mod soft_reconfig_tests {
                 enable_ipv6: false,
                 interface_index: None,
                 admin_down: false,
+            bfd: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -4154,6 +4178,7 @@ mod mrai_tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -4191,6 +4216,7 @@ mod mrai_tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -4271,6 +4297,7 @@ mod mrai_tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -4358,6 +4385,7 @@ mod mrai_tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -4446,6 +4474,7 @@ mod mrai_tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -4636,6 +4665,7 @@ mod gr_tests {
             enable_ipv6: false,
             interface_index: None,
             admin_down: false,
+            bfd: false,
         });
         let mut mgr = RibManager::new(rx, config);
         // Simulate PeerUp: set gr_state=Normal and peer_capabilities
@@ -5140,6 +5170,7 @@ mod gr_tests {
                 enable_ipv6: true,
                 interface_index: None,
                 admin_down: false,
+            bfd: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -5336,6 +5367,7 @@ mod ipv6_pipeline_tests {
             enable_ipv6: true,
             interface_index: None,
             admin_down: false,
+            bfd: false,
         }
     }
 
@@ -5578,6 +5610,7 @@ mod ipv6_pipeline_tests {
                 enable_ipv6: true,
                 interface_index: None,
                 admin_down: false,
+            bfd: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -5667,6 +5700,7 @@ mod ipv6_pipeline_tests {
                     enable_ipv6: true,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
                 crate::config::types::PeerConfig {
                     address: peer_bird_ip,
@@ -5683,6 +5717,7 @@ mod ipv6_pipeline_tests {
                     enable_ipv6: true,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -5901,6 +5936,7 @@ mod ipv6_pipeline_tests {
                     enable_ipv6: true,
                     interface_index: None,
                     admin_down: false,
+            bfd: false,
                 },
             ],
             prefix_lists: vec![],
@@ -6039,6 +6075,7 @@ mod get_gr_state_tests {
                 enable_ipv6: false,
                 interface_index: None,
                 admin_down: false,
+            bfd: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -6235,6 +6272,7 @@ mod v6_fib_tests {
                 enable_ipv6: true,
                 interface_index,
                 admin_down: false,
+            bfd: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],

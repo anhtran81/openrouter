@@ -111,6 +111,10 @@ pub struct PeerConfig {
     /// Administrative shutdown. When true, the router sends NOTIFICATION Cease and tears down the session.
     #[serde(default)]
     pub admin_down: bool,
+    /// Enable BFD liveness detection for this peer (RFC 5880).
+    /// When true, the router creates a BFD session to monitor link liveness.
+    #[serde(default)]
+    pub bfd: bool,
 }
 
 fn default_connect_retry_interval() -> u64 { 30 }

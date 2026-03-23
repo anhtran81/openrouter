@@ -199,6 +199,7 @@ mod tests {
             enable_ipv6: false,
             interface_index: None,
             admin_down: false,
+            bfd: false,
         });
         let diff = config_diff(&old, &new).unwrap();
         assert!(!diff.is_empty(), "diff should not be empty when peer is added");
