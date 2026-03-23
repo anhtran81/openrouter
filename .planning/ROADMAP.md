@@ -67,10 +67,11 @@ and BFD for sub-second failure detection. Phases 23-25.
   2. Operator runs `write` (or `save`) and the running config is written atomically to `startup.toml` (no data loss on crash mid-write)
   3. Operator runs `show diff` and sees a unified diff of changes made since the last `write`
   4. Operator reloads config from disk and the delta is applied to the running router without session restart
-**Plans**: TBD
+**Plans**: 2 plans
 
 Plans:
-- [ ] 23-01: TBD
+- [ ] 23-01-PLAN.md — Serialize derives + persistence module (load/save/diff)
+- [ ] 23-02-PLAN.md — gRPC RPCs, router wiring, startup loading
 
 ### Phase 24: Interactive CLI
 **Goal**: Operator can inspect router state and issue commands from an interactive terminal REPL
@@ -108,6 +109,6 @@ Plans:
 
 | Phase | Milestone | Plans Complete | Status | Completed |
 |-------|-----------|----------------|--------|-----------|
-| 23. Config Persistence | v2.2 | 0/? | Not started | - |
+| 23. Config Persistence | v2.2 | 0/2 | Planned | - |
 | 24. Interactive CLI | v2.2 | 0/? | Not started | - |
 | 25. BFD + BGP Integration | v2.2 | 0/? | Not started | - |
