@@ -100,10 +100,11 @@ Plans:
   3. When a link failure is simulated in Containerlab, BGP sends a NOTIFICATION Cease (RFC 9384 subcode 10) and the session tears down within one detection interval (under 1 second at 300 ms x detect-mult 3), not after the 90-second hold timer
   4. `show bfd peers` in the CLI shows discriminators, state (Up/Down), operational timers, and packet counters for all BFD sessions
   5. BFD sessions come up and stay Up in the Containerlab topology against FRR; `show bfd peers` on both sides confirms the Up state
-**Plans**: TBD
+**Plans**: 2 plans
 
 Plans:
-- [ ] 25-01: TBD
+- [ ] 25-01-PLAN.md — BFD core module (packet codec, session state machine, BfdManager actor, config field, NOTIFICATION method)
+- [ ] 25-02-PLAN.md — Router wiring, gRPC/CLI integration, and Containerlab validation against FRR
 
 ## Progress
 
@@ -113,4 +114,4 @@ Plans:
 |-------|-----------|----------------|--------|-----------|
 | 23. Config Persistence | v2.2 | 1/2 | Complete    | 2026-03-23 |
 | 24. Interactive CLI | v2.2 | 2/3 | Complete    | 2026-03-23 |
-| 25. BFD + BGP Integration | v2.2 | 0/? | Not started | - |
+| 25. BFD + BGP Integration | v2.2 | 0/2 | Not started | - |
