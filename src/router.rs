@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
+use crate::bfd::{BfdManager, BfdCommand, BfdEvent};
 use crate::bgp::attributes::{AsPath, AsPathSegment, PathAttribute};
 use crate::config::types::RouterConfig;
 use crate::management::commands::{ManagementCommand, NeighborState, OperationalState};
 use crate::management::server::{ManagementServer, openrouter_v1::management_service_server::ManagementServiceServer};
 use crate::peer_manager::PeerManager;
 use crate::rib::manager::{RibCommand, RibManager};
-use crate::session::PeerEvent;
+use crate::session::{PeerCommand, PeerEvent};
 use tokio::sync::mpsc;
 use tonic::transport::Server;
 
@@ -53,6 +54,25 @@ impl Router {
             .with_rib(rib_tx.clone());
         tokio::spawn(peer_manager.run());
 
+        // ── BFD manager ──────────────────────────────────────────────────────
+        let (bfd_cmd_tx, bfd_cmd_rx) = mpsc::channel::<BfdCommand>(32);
+        let (bfd_event_tx, mut bfd_event_rx) = mpsc::channel::<BfdEvent>(32);
+        match BfdManager::new(bfd_event_tx, bfd_cmd_rx).await {
+            Ok(bfd_manager) => {
+                // Send AddPeer for each peer with bfd=true
+                for peer in &self.config.peers {
+                    if peer.bfd {
+                        let _ = bfd_cmd_tx.try_send(BfdCommand::AddPeer { addr: peer.address });
+                    }
+                }
+                tokio::spawn(bfd_manager.run());
+                tracing::info!("BFD manager started");
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "BFD manager failed to start — BFD disabled (port 3784 may require CAP_NET_ADMIN)");
+            }
+        }
+
         // ── Management gRPC server ────────────────────────────────────────────
         // management_tx → Router event loop → RibManager / config store
         let (management_tx, mut management_rx) = mpsc::channel::<ManagementCommand>(32);
@@ -96,17 +116,22 @@ impl Router {
             .map(|p| (p.address, PeerRuntimeState { session_state: "Idle".to_string(), negotiated_hold_time_secs: 0 }))
             .collect();
 
+        // Track active peer session command senders for BFD-triggered teardowns.
+        // Populated from PeerEvent::SessionEstablished, cleared on PeerEvent::SessionDown.
+        let mut peer_cmd_txs: HashMap<IpAddr, mpsc::Sender<PeerCommand>> = HashMap::new();
+
         // ── Router event loop ─────────────────────────────────────────────────
         loop {
             tokio::select! {
                 Some(event) = peer_rx.recv() => {
                     match event {
-                        PeerEvent::SessionEstablished { peer_addr, negotiated_hold_time, .. } => {
+                        PeerEvent::SessionEstablished { peer_addr, negotiated_hold_time, cmd_tx, .. } => {
                             tracing::info!(?peer_addr, "session established (Router coordinator)");
                             peer_states.insert(peer_addr.ip(), PeerRuntimeState {
                                 session_state: "Established".to_string(),
                                 negotiated_hold_time_secs: negotiated_hold_time.as_secs() as u32,
                             });
+                            peer_cmd_txs.insert(peer_addr.ip(), cmd_tx);
                         }
                         PeerEvent::SessionDown { peer_addr, reason } => {
                             tracing::info!(?peer_addr, ?reason, "session down (Router coordinator)");
@@ -114,6 +139,7 @@ impl Router {
                                 session_state: "Idle".to_string(),
                                 negotiated_hold_time_secs: 0,
                             });
+                            peer_cmd_txs.remove(&peer_addr.ip());
                             let _ = rib_tx.try_send(RibCommand::PeerDown { peer: peer_addr, reason });
                         }
                         PeerEvent::UpdateReceived { peer_addr, update } => {
@@ -125,6 +151,23 @@ impl Router {
                         }
                     }
                 }
+                Some(event) = bfd_event_rx.recv() => {
+                    match event {
+                        BfdEvent::Down(peer_ip) => {
+                            tracing::warn!(%peer_ip, "BFD session down — sending NOTIFICATION Cease BFD Down (subcode 10)");
+                            if let Some(cmd_tx) = peer_cmd_txs.get(&peer_ip) {
+                                if let Err(e) = cmd_tx.try_send(PeerCommand::BfdShutdown) {
+                                    tracing::error!(%peer_ip, error = %e, "failed to send BfdShutdown to peer session");
+                                }
+                            } else {
+                                tracing::debug!(%peer_ip, "BFD Down but no active session — peer may already be down");
+                            }
+                        }
+                        BfdEvent::Up(peer_ip) => {
+                            tracing::info!(%peer_ip, "BFD session up");
+                        }
+                    }
+                }
                 Some(cmd) = management_rx.recv() => {
                     match cmd {
                         ManagementCommand::GetConfig { reply_tx } => {
@@ -132,6 +175,34 @@ impl Router {
                         }
                         ManagementCommand::EditConfig { new_config, reply_tx } => {
                             tracing::info!("EditConfig received — applying soft reconfig");
+                            // Diff BFD peers before updating current_config
+                            for peer in &new_config.peers {
+                                let was_bfd = current_config.peers.iter()
+                                    .find(|p| p.address == peer.address)
+                                    .map(|p| p.bfd)
+                                    .unwrap_or(false);
+                                if peer.bfd && !was_bfd {
+                                    let _ = bfd_cmd_tx.try_send(BfdCommand::AddPeer { addr: peer.address });
+                                } else if !peer.bfd && was_bfd {
+                                    let _ = bfd_cmd_tx.try_send(BfdCommand::RemovePeer { addr: peer.address });
+                                }
+                                // admin_down changes
+                                let was_admin_down = current_config.peers.iter()
+                                    .find(|p| p.address == peer.address)
+                                    .map(|p| p.admin_down)
+                                    .unwrap_or(false);
+                                if peer.admin_down && !was_admin_down {
+                                    let _ = bfd_cmd_tx.try_send(BfdCommand::AdminDown { addr: peer.address });
+                                } else if !peer.admin_down && was_admin_down {
+                                    let _ = bfd_cmd_tx.try_send(BfdCommand::AdminUp { addr: peer.address });
+                                }
+                            }
+                            // Peers removed from config: remove BFD sessions too
+                            for old_peer in &current_config.peers {
+                                if old_peer.bfd && !new_config.peers.iter().any(|p| p.address == old_peer.address) {
+                                    let _ = bfd_cmd_tx.try_send(BfdCommand::RemovePeer { addr: old_peer.address });
+                                }
+                            }
                             current_config = new_config.clone();
                             // Trigger soft reconfiguration in RibManager — no sessions torn down
                             match rib_tx_for_grpc.send(RibCommand::SoftReconfig { new_config }).await {
@@ -208,6 +279,16 @@ impl Router {
                                     let _ = reply_tx.send(Err(msg));
                                 }
                             }
+                        }
+                        ManagementCommand::GetBfdPeers { reply_tx } => {
+                            let (bfd_reply_tx, bfd_reply_rx) = tokio::sync::oneshot::channel();
+                            let _ = bfd_cmd_tx.try_send(BfdCommand::GetPeers { reply_tx: bfd_reply_tx });
+                            tokio::spawn(async move {
+                                match bfd_reply_rx.await {
+                                    Ok(peers) => { let _ = reply_tx.send(peers); }
+                                    Err(_) => { let _ = reply_tx.send(vec![]); }
+                                }
+                            });
                         }
                         ManagementCommand::GetOperationalState { reply_tx } => {
                             // Query Loc-RIB from RibManager via oneshot

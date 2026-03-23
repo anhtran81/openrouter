@@ -1,5 +1,5 @@
 use openrouter::management::server::openrouter_v1::{
-    BgpNeighborSummary, RibEntry, RouterConfigProto,
+    BgpNeighborSummary, BfdPeerState, RibEntry, RouterConfigProto,
 };
 use std::collections::HashMap;
 
@@ -163,9 +163,36 @@ pub fn format_running_config(config: &RouterConfigProto) -> String {
     out
 }
 
-/// Stub for BFD peers — BFD is not yet configured.
-pub fn format_bfd_stub() -> String {
-    "% BFD not configured\n".to_string()
+/// Format a BFD session table.
+///
+/// Columns: Peer (18), LocalDisc (10), RemoteDisc (11), State (7),
+///          TX(ms)/RX(ms) (14), DtMlt (6), PktSent (10), PktRcvd (10)
+pub fn format_bfd_peers(peers: &[BfdPeerState]) -> String {
+    if peers.is_empty() {
+        return "No BFD peers configured.\n".to_string();
+    }
+    let mut out = String::new();
+    out.push_str(&format!(
+        "{:<18} {:>10} {:>11} {:>7} {:>14} {:>6} {:>10} {:>10}\n",
+        "Peer", "LocalDisc", "RemoteDisc", "State", "TX(ms)/RX(ms)", "DtMlt", "PktSent", "PktRcvd"
+    ));
+    out.push_str(&"-".repeat(100));
+    out.push('\n');
+    for p in peers {
+        let tx_rx = format!("{}/{}", p.tx_interval_ms, p.rx_interval_ms);
+        out.push_str(&format!(
+            "{:<18} {:>10} {:>11} {:>7} {:>14} {:>6} {:>10} {:>10}\n",
+            p.peer_address,
+            p.local_discriminator,
+            p.remote_discriminator,
+            p.state,
+            tx_rx,
+            p.detect_mult,
+            p.packets_sent,
+            p.packets_received,
+        ));
+    }
+    out
 }
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
@@ -422,12 +449,35 @@ mod tests {
         assert!(output.contains("remote_as = 65002"), "missing remote_as: {}", output);
     }
 
-    // ── format_bfd_stub ───────────────────────────────────────────────────────
+    // ── format_bfd_peers ─────────────────────────────────────────────────────
 
     #[test]
-    fn test_format_bfd_stub() {
-        let output = format_bfd_stub();
-        assert_eq!(output, "% BFD not configured\n");
+    fn test_format_bfd_peers_empty() {
+        let output = format_bfd_peers(&[]);
+        assert_eq!(output, "No BFD peers configured.\n");
+    }
+
+    #[test]
+    fn test_format_bfd_peers_with_session() {
+        use openrouter::management::server::openrouter_v1::BfdPeerState;
+        let peers = vec![BfdPeerState {
+            peer_address: "10.0.0.1".to_string(),
+            local_discriminator: 1,
+            remote_discriminator: 5,
+            state: "Up".to_string(),
+            tx_interval_ms: 300,
+            rx_interval_ms: 300,
+            detect_mult: 3,
+            packets_sent: 142,
+            packets_received: 141,
+        }];
+        let output = format_bfd_peers(&peers);
+        assert!(output.contains("10.0.0.1"), "missing peer address: {}", output);
+        assert!(output.contains("Up"), "missing state: {}", output);
+        assert!(output.contains("300/300"), "missing tx/rx intervals: {}", output);
+        assert!(output.contains("142"), "missing packets_sent: {}", output);
+        assert!(output.contains("141"), "missing packets_received: {}", output);
+        assert!(output.contains("Peer"), "missing header: {}", output);
     }
 
     // ── strip_port helper ─────────────────────────────────────────────────────

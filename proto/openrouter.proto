@@ -9,6 +9,7 @@ service ManagementService {
   rpc SaveConfig (SaveConfigRequest) returns (SaveConfigResponse);
   rpc ShowDiff (ShowDiffRequest) returns (ShowDiffResponse);
   rpc ReloadConfig (ReloadConfigRequest) returns (ReloadConfigResponse);
+  rpc GetBfdPeers (GetBfdPeersRequest) returns (GetBfdPeersResponse);
 }
 
 // ── Config messages ──────────────────────────────────────────────────────────
@@ -113,4 +114,24 @@ message ReloadConfigRequest {}
 message ReloadConfigResponse {
   bool success = 1;
   string error = 2;
+}
+
+// ── BFD messages ─────────────────────────────────────────────────────────────
+
+message GetBfdPeersRequest {}
+
+message GetBfdPeersResponse {
+  repeated BfdPeerState peers = 1;
+}
+
+message BfdPeerState {
+  string peer_address = 1;
+  uint32 local_discriminator = 2;
+  uint32 remote_discriminator = 3;
+  string state = 4;
+  uint32 tx_interval_ms = 5;
+  uint32 rx_interval_ms = 6;
+  uint32 detect_mult = 7;
+  uint64 packets_sent = 8;
+  uint64 packets_received = 9;
 }

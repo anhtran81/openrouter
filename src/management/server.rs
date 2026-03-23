@@ -13,6 +13,7 @@ use openrouter_v1::{
     SaveConfigRequest, SaveConfigResponse,
     ShowDiffRequest, ShowDiffResponse,
     ReloadConfigRequest, ReloadConfigResponse,
+    GetBfdPeersRequest, GetBfdPeersResponse, BfdPeerState,
 };
 use tonic::{Request, Response, Status};
 use tokio::sync::mpsc;
@@ -122,6 +123,30 @@ impl ManagementService for ManagementServer {
             Ok(()) => Ok(Response::new(ReloadConfigResponse { success: true, error: String::new() })),
             Err(e) => Ok(Response::new(ReloadConfigResponse { success: false, error: e })),
         }
+    }
+
+    async fn get_bfd_peers(
+        &self,
+        _request: Request<GetBfdPeersRequest>,
+    ) -> Result<Response<GetBfdPeersResponse>, Status> {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        self.management_tx
+            .send(ManagementCommand::GetBfdPeers { reply_tx })
+            .await
+            .map_err(|_| Status::internal("management channel closed"))?;
+        let peers: Vec<crate::bfd::manager::BfdPeerInfo> = reply_rx.await.map_err(|_| Status::internal("reply channel closed"))?;
+        let proto_peers = peers.into_iter().map(|p| BfdPeerState {
+            peer_address: p.peer_address.to_string(),
+            local_discriminator: p.local_discriminator,
+            remote_discriminator: p.remote_discriminator,
+            state: p.state,
+            tx_interval_ms: p.tx_interval_ms,
+            rx_interval_ms: p.rx_interval_ms,
+            detect_mult: p.detect_mult as u32,
+            packets_sent: p.packets_sent,
+            packets_received: p.packets_received,
+        }).collect();
+        Ok(Response::new(GetBfdPeersResponse { peers: proto_peers }))
     }
 
     async fn soft_reconfig_in(

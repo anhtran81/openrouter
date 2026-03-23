@@ -21,6 +21,8 @@ use crate::rib::types::{PeerInfo, RouteSource};
 #[derive(Debug)]
 pub enum PeerCommand {
     Shutdown,
+    /// BFD session went down — send NOTIFICATION Cease subcode 10 (BFD Down) and tear down.
+    BfdShutdown,
     /// Send a BGP message (UPDATE or other) to the peer.
     SendUpdate(BgpMessage),
 }
@@ -617,6 +619,21 @@ pub async fn peer_session_task(
                             &mut session_state, connect_retry_interval)
                             .await
                             .ok();
+                        break;
+                    }
+                    Some(PeerCommand::BfdShutdown) => {
+                        // RFC 5880 + RFC 4271: BFD session down — send NOTIFICATION Cease
+                        // error_code=6, subcode=10 (BFD Down), then tear down session.
+                        tracing::warn!(peer = %config.address, "BFD session down — sending NOTIFICATION Cease BFD Down (subcode 10)");
+                        let notif = NotificationMessage::bfd_down();
+                        let _ = framed.send(BgpMessage::Notification(notif)).await;
+                        use tokio::io::AsyncWriteExt;
+                        framed.get_mut().shutdown().await.ok();
+                        let sock_addr = std::net::SocketAddr::new(config.address, 179);
+                        peer_tx.send(PeerEvent::SessionDown {
+                            peer_addr: sock_addr,
+                            reason: crate::bgp::fsm::SessionDownReason::ManualStop,
+                        }).await.ok();
                         break;
                     }
                     Some(PeerCommand::SendUpdate(msg)) => {

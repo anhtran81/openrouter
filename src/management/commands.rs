@@ -1,4 +1,5 @@
 use tokio::sync::oneshot;
+use crate::bfd::manager::BfdPeerInfo;
 use crate::config::types::RouterConfig;
 
 /// Per-peer operational state for gRPC Get response.
@@ -48,5 +49,9 @@ pub enum ManagementCommand {
     },
     ReloadConfig {
         reply_tx: oneshot::Sender<Result<(), String>>,
+    },
+    /// Retrieve current BFD peer session info for CLI/gRPC observability.
+    GetBfdPeers {
+        reply_tx: oneshot::Sender<Vec<BfdPeerInfo>>,
     },
 }

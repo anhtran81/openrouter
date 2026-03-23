@@ -1,6 +1,6 @@
 use openrouter::management::server::openrouter_v1::{
-    management_service_client::ManagementServiceClient, EditConfigRequest, GetConfigRequest,
-    GetRequest, RouterConfigProto, SaveConfigRequest, ShowDiffRequest,
+    management_service_client::ManagementServiceClient, EditConfigRequest, GetBfdPeersRequest,
+    GetConfigRequest, GetRequest, RouterConfigProto, SaveConfigRequest, ShowDiffRequest,
 };
 use std::collections::HashMap;
 use tonic::transport::Channel;
@@ -124,7 +124,13 @@ async fn dispatch_exec(
                 Ok(resp.diff)
             }
         }
-        ["show", "bfd", "peers"] => Ok(display::format_bfd_stub()),
+        ["show", "bfd", "peers"] => {
+            let resp = client
+                .get_bfd_peers(GetBfdPeersRequest {})
+                .await?
+                .into_inner();
+            Ok(display::format_bfd_peers(&resp.peers))
+        }
         ["write"] | ["save"] => {
             let resp = client
                 .save_config(SaveConfigRequest {})
