@@ -52,7 +52,7 @@ Containerlab validation. 18 requirements, 12 plans, 476 tests.
 **Milestone Goal:** Make OpenRouter operationally usable with an interactive CLI, config persistence,
 and BFD for sub-second failure detection. Phases 23-25.
 
-- [ ] **Phase 23: Config Persistence** - Router loads and saves configuration durably; running config survives restarts and diffs are visible
+- [x] **Phase 23: Config Persistence** - Router loads and saves configuration durably; running config survives restarts and diffs are visible (completed 2026-03-23)
 - [ ] **Phase 24: Interactive CLI** - Operator can inspect and control the router interactively from the terminal
 - [ ] **Phase 25: BFD + BGP Integration** - BFD sessions track link liveness and tear down BGP within one detection interval
 
@@ -109,6 +109,6 @@ Plans:
 
 | Phase | Milestone | Plans Complete | Status | Completed |
 |-------|-----------|----------------|--------|-----------|
-| 23. Config Persistence | v2.2 | 1/2 | In Progress|  |
+| 23. Config Persistence | v2.2 | 1/2 | Complete    | 2026-03-23 |
 | 24. Interactive CLI | v2.2 | 0/? | Not started | - |
 | 25. BFD + BGP Integration | v2.2 | 0/? | Not started | - |
