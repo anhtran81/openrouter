@@ -1,24 +1,26 @@
 # Feature Research
 
-**Domain:** CLI, Config Persistence, and BFD — operational tooling and fast failure detection for an existing Rust BGP router
+**Domain:** BGP Security & Path Diversity — RPKI/ROV, Add-Path, BGP Roles/OTC, GTSM, Shutdown Communication (v2.3)
 **Researched:** 2026-03-23
-**Confidence:** HIGH — CLI patterns verified against FRR vtysh documentation and Cisco/Junos design; BFD behavior verified against RFC 5880, RFC 5881, RFC 5882, RFC 9384, and FRR BFD implementation; config persistence verified against FRR, bgpd-rs, and RustyBGP patterns
+**Confidence:** HIGH — all five features grounded in official RFCs, verified against FRR/Juniper deployment notes and APNIC/MANRS operational guidance
 
 ---
 
-## Context: v2.2 Scope Only
+## Context: v2.3 Scope Only
 
-v2.1 shipped IPv6 Unicast MP-BGP. This file covers ONLY what is new in v2.2.
+v2.2 shipped BFD, CLI, and config persistence. This file covers ONLY what is new in v2.3.
 
 **Do not re-implement:**
 
 | Feature | Status |
 |---------|--------|
-| BGP FSM, RIB, policy engine | DONE |
-| gRPC management (GetOperationalState, ApplyConfig) | DONE |
-| FIB sync via netlink (IPv4 + IPv6) | DONE |
-| TCP-MD5 auth, Graceful Restart, MP-BGP | DONE |
-| FRR + BIRD interop via Containerlab | DONE |
+| BGP FSM, RIB, policy engine, decision process | DONE |
+| NOTIFICATION Cease encoder (subcodes 1–9) | DONE |
+| Per-session capability tracking | DONE |
+| TCP listener / socket2 infrastructure | DONE |
+| Unknown optional-transitive attribute forwarding | DONE |
+| MP-BGP per-AFI/SAFI RIBs (IPv4 + IPv6) | DONE |
+| BFD, CLI, config persistence | DONE |
 
 ---
 
@@ -26,213 +28,284 @@ v2.1 shipped IPv6 Unicast MP-BGP. This file covers ONLY what is new in v2.2.
 
 ### Table Stakes (Users Expect These)
 
-Features that anyone evaluating this as a real router will assume exist. Missing these makes the project feel like a toy.
+In the context of a production-adjacent BGP implementation, all five v2.3 features are table stakes. A router without RPKI ROV is considered negligent by current ISP/MANRS standards. GTSM and Shutdown Communication are trivially expected by any operator peering with FRR/BIRD. Route leak prevention via BGP Roles is now required by major IXPs.
 
 | Feature | Why Expected | Complexity | Notes |
 |---------|--------------|------------|-------|
-| **Interactive CLI with tab completion** | Every production router (Cisco IOS, Junos, FRR vtysh) provides an interactive shell. No operator wants to write gRPC stubs to check BGP neighbor state | MEDIUM | Industry standard is Cisco-like modal CLI: user mode → privileged exec → config mode. Tab completion on partial commands. `?` for help. History. `reedline` in Rust is the nushell line editor and handles all of this with a custom `Completer` trait |
-| **`show bgp summary` command** | First command any network engineer types after establishing a BGP session. Shows neighbor state, uptime, and prefix counts at a glance | LOW | Delegates to existing gRPC `GetOperationalState`. Output format mirrors FRR/Cisco: columns for neighbor address, AS, MsgRcvd, MsgSent, State/PfxRcd |
-| **`show bgp neighbors [addr]` command** | Detailed per-neighbor view: FSM state, capabilities negotiated, hold timer, connect-retry, statistics | LOW | Already available in gRPC response; just a formatting task |
-| **`show ip route` / `show bgp rib`** | Operators need to inspect the routing table to verify learned routes | MEDIUM | Must expose both IPv4 and IPv6 RIBs. Format: destination/prefix, next-hop, AS path, local-pref |
-| **`show running-config`** | Shows the full configuration currently active in the router. Standard on every platform | LOW | Serialize current in-memory config to a human-readable format (TOML is natural for Rust; Cisco uses its own DSL) |
-| **Config persistence: save and load** | Router configuration must survive restart. Users expect `write` or `save` to persist and config to reload on startup | MEDIUM | Two files: `startup.toml` (on disk, loaded at boot) and running config (in memory, modified at runtime). FRR uses `/etc/frr/frr.conf`; write with `write file` |
-| **`configure terminal` / config mode** | Making config changes via CLI is expected. No operator wants to call gRPC directly for routine changes | HIGH | Modal CLI transition. Commands under `router bgp`, `neighbor`, `bfd` nodes. Changes go to running config. Must `write`/`save` to make them persistent |
-| **BFD session management** | Any router running BGP in a production-like topology needs sub-second failure detection. BGP hold timer default is 90s; BFD can detect failures in 300ms or less | HIGH | RFC 5880 single-hop asynchronous mode. UDP port 3784. Sessions created per-peer. Three-way handshake (AdminDown → Down → Init → Up) |
-| **BGP-BFD integration: fast session teardown** | When BFD detects a link failure, BGP must tear down the session immediately rather than waiting for hold timer expiry (up to 90 seconds) | MEDIUM | RFC 5882: BFD Down event triggers BGP NOTIFICATION Cease (code 6) with subcode "BFD Down" (RFC 9384 subcode 10). Reduces convergence from 90s to <1s |
-| **`show bfd peers` command** | Operator needs to see BFD session state, timers, and packet counters alongside BGP state | LOW | Shows discriminator, state (AdminDown/Down/Init/Up), TX/RX intervals, detect multiplier, diagnostic code |
+| RPKI/ROV — validation state (Valid/Invalid/NotFound) | MANRS requirement; all production BGP implementations support origin validation; absent = considered insecure by modern ISP standards | HIGH | Requires async RTR client + VRP table + decision-process integration. Three states defined in RFC 6811: Valid (ROA matches), Invalid (covered by ROA but wrong origin AS), NotFound (no ROA covers it) |
+| RTR client (RFC 8210) | Needed to fetch VRP (Validated ROA Payload) data from external RPKI cache (Routinator, Cloudflare, etc.) | HIGH | TCP connection to cache; Reset Query on startup → Cache Response → IPv4/IPv6 Prefix PDUs → End-of-Data. Serial Query for incremental updates. Serial number tracks sync state. IPv4 and IPv6 prefix PDUs carry (prefix, max-len, origin-AS, flags) tuples |
+| BGP Add-Path (RFC 7911) | Expected for iBGP RR deployments to prevent path hiding; FRR, BIRD, Junos, and Cisco all support it; absent = suboptimal convergence in RR topologies | MEDIUM | Capability code 69, per-AFI/SAFI send/receive field (1=receive, 2=send, 3=both). 4-byte Path Identifier prepended to NLRI. Path ID assignment is per-peer. Best path SHOULD always be included in advertised set |
+| BGP Roles / OTC attribute (RFC 9234) | Route leak prevention; increasingly mandated at major IXPs (AMS-IX, LINX, MSK-IX, France-IX already enforce it). Junos 25.2R1, FRR, BIRD all support it | MEDIUM | BGP Role Capability (code 9, 1 octet). Role values: 0=Provider, 1=RS, 2=RS-Client, 3=Customer, 4=Peer. OTC attribute (type 35, transitive). Set on egress to Customer/Peer/RS-Client. Checked on ingress. Role Mismatch triggers NOTIFICATION error code 2, subcode 11 |
+| GTSM TTL Security (RFC 5082) | Single-call protection against off-path CPU exhaustion attacks; on every eBGP hardening checklist; enabled by default on most carrier-grade routers | LOW | Set IP_TTL=255 on outbound TCP. Set IP_MINTTL=255 via `setsockopt` on receive socket (Linux 2.6.34+ / IPv6: IPV6_MINHOPCOUNT on 2.6.35+). Silently drop sub-255 inbound packets. Per-peer opt-in config flag |
+| Shutdown Communication (RFC 9003, obsoletes RFC 8203) | Operators expect a human-readable reason when a BGP peer shuts down; universally supported in FRR/BIRD/Junos/Cisco; absence means operators see silent NOTIFICATION with no context | LOW | Cease NOTIFICATION subcodes 2 (Administrative Shutdown) and 4 (Administrative Reset) only. 8-bit length field, 0–255 octets (RFC 9003 raised limit from RFC 8203's 128). UTF-8 encoded string. Log malformed on receive. RFC 9003 is the current standard |
 
-### Differentiators (Operationally Valuable, Not Required for MVP)
+### Differentiators (Operationally Valuable, Demonstrate Deeper Protocol Mastery)
 
 | Feature | Value Proposition | Complexity | Notes |
 |---------|-------------------|------------|-------|
-| **Config diff: running vs startup** | Engineers need to know what has changed since the last save. Cisco: `show running-config` vs `show startup-config`. FRR: side-by-side diff | MEDIUM | Compare in-memory running config serialization against on-disk startup file. A simple line diff is sufficient; a structured diff is better |
-| **`no shutdown` / `shutdown` per neighbor** | Administratively bring a BGP session up or down via CLI without removing config | LOW | Sets `admin_down` flag on peer. BGP sends NOTIFICATION Cease. BFD session also torn down |
-| **BFD strict mode (draft-ietf-idr-bgp-bfd-strict-mode)** | Prevents BGP from reaching Established until BFD is Up. Guarantees that a BGP session only exists when the forwarding path is verified | MEDIUM | BGP FSM must not transition from OpenConfirm to Established until associated BFD session is Up. If BFD stays Down, HoldTimer expires and BGP closes normally. FRR supports: `neighbor X bfd strict`. This is an IETF draft (revision 16 as of early 2026), not yet an RFC |
-| **BFD per-peer timer profiles** | Lets operators tune detection intervals per peer class (eBGP vs iBGP vs critical peers) without repeating config | LOW | Named profile objects with `desired-min-tx`, `required-min-rx`, and `detect-mult`. Assign to neighbors. FRR calls these "BFD profiles" |
-| **`clear bgp neighbor X soft` via CLI** | Trigger Route Refresh without session teardown. Already exists in gRPC; exposing it in CLI makes it accessible | LOW | Delegates to existing gRPC `SoftReconfigIn` |
-| **Config reload (SIGHUP or CLI command)** | Re-read startup config and apply diff to running config. bgpd-rs supports this via SIGHUP | MEDIUM | Useful for scripted config updates. Applies delta: new peers added, removed peers torn down, changed timers updated. Requires diff engine on structured config |
+| RPKI "invalid = reject" policy | Most implementations default to "prefer valid, tolerate invalid." Actively rejecting invalids is the correct posture per RIPE-800 and MANRS | LOW (policy hook only) | Implement as configurable per-peer policy action: accept/prefer-valid/reject-invalid. Hooks into existing policy engine and decision process |
+| RTR cache reconnection with VRP retention | Production RTR clients must survive cache restarts without losing VRP table — losing VRP data on reconnect would thrash route validation states | MEDIUM | Keep last known VRP table in memory during reconnect window. Exponential backoff on TCP failure. Mark table as "stale" not "empty" |
+| RFC 9003 full length (255 octets) not just RFC 8203 (128) | Operators using CJK/Cyrillic scripts hit the 128-byte limit; RFC 9003 example: "Planned work" = 65 bytes in English, 139 bytes in Russian | LOW (increment over RFC 8203) | Implement RFC 9003 from the start. Remain backward-compatible: messages ≤128 bytes work transparently with RFC 8203 peers; longer messages cause that peer to log an error (acceptable) |
+| Add-Path per-AFI/SAFI independence | Capability is negotiated per (AFI, SAFI) tuple; must work independently for IPv4 Unicast and IPv6 Unicast to support mixed-stack RR deployments | MEDIUM | Separate path ID namespaces per (AFI, SAFI, peer). Extend existing per-AFI/SAFI NLRI encoding path |
+| BGP Roles opportunistic mode (not strict) | RFC 9234 allows operation even if only one side advertises Role capability; strict mode breaks peers not supporting RFC 9234 | LOW (design decision) | Default: proceed if peer doesn't advertise Role capability (opportunistic). Strict mode as per-peer opt-in config. Matches FRR and Junos defaults |
 
-### Anti-Features (Do Not Build in v2.2)
+### Anti-Features (Do Not Build in v2.3)
 
 | Feature | Why Requested | Why Problematic | Alternative |
 |---------|---------------|-----------------|-------------|
-| **BFD echo mode** | Echo mode reduces CPU by letting the peer loop packets back through its forwarding plane, enabling faster detection with less overhead | Requires the forwarding plane to loop packets at hardware speed. In a software router without kernel forwarding path integration, echo mode adds complexity for minimal gain. FRR only enables it when the kernel/dataplane supports it | Asynchronous mode only for v2.2. Echo mode is a v3+ optimization when hardware/kernel dataplane integration is added |
-| **BFD multihop (RFC 5883, port 4784)** | Some topologies need BFD across multiple hops (e.g., iBGP over multiple hops, loopback-addressed BGP) | Multihop adds TTL handling (TTL Security), different UDP port, and different session identification logic. The learning topology uses single-hop eBGP and iBGP over direct links | Single-hop BFD (RFC 5881) only for v2.2. Multihop can be added when multi-hop BGP topologies are tested |
-| **Netconf/YANG CLI** | Some engineers expect YANG-modeled config (like Junos netconf) | Adds XML/YANG parsing, schema validation, and deviation handling. No benefit for a learning project where TOML is already well understood | TOML config files for v2.2. NETCONF/YANG was listed in PROJECT.md as future scope |
-| **BGP BFD strict-mode as a v2.2 requirement** | Strict-mode is a natural extension once basic BFD works | draft-ietf-idr-bgp-bfd-strict-mode is still an IETF draft (not RFC). FRR 8.x had bugs with it (issue #16186). Adds FSM complexity before basic BFD integration is stable | Implement basic BFD (session down → BGP teardown). Strict mode in a follow-up once non-strict integration is tested and stable |
-| **Full transactional config (commit/rollback)** | Junos and some modern NOS platforms support atomic config transactions with rollback | Requires a complete candidate configuration model, diff engine, and rollback history. Enormous scope for a v2.2 milestone | Simple running/startup model: changes take effect immediately on running config; `write` persists. Rollback means reloading startup config |
-| **SSH CLI access** | Production routers are accessed over SSH, not local console | Adds SSH server implementation complexity. The learning project is run locally or in Containerlab where local access is fine | Local binary access for v2.2. SSH binding could use `russh` crate in a future milestone if needed |
-| **`show interface` / interface configuration** | Complete NOS feature set includes interface management | Interface management is kernel territory; OpenRouter delegates to the host OS. FIB sync manages routes, not interfaces directly | Document that interface config happens at the OS level (ip addr, ip link). Out of scope |
+| RPKI inline validation (no external cache) | Avoid external cache dependency | Full RPKI relying party requires fetching/parsing/validating X.509 certificates, CRLs, manifests, and ROAs from IANA/RIR repositories; weeks of work orthogonal to BGP; security-critical correctness burden | RTR client to external validator (Routinator, OctoRPKI, Cloudflare) — the universal industry pattern |
+| BGPsec path validation (RFC 8205) | "While doing RPKI, add per-hop signatures too" | Requires per-hop RPKI Router Key infrastructure; near-zero real-world deployment; massively complex ASN.1/X.509 crypto per UPDATE; well beyond v2.3 scope | RPKI origin validation (RFC 6811) covers 95%+ of real-world route hijack/leak detection benefit |
+| Add-Path with ECMP FIB programming | "If I can see multiple paths, use them all locally" | ECMP FIB programming is a separate unimplemented feature; conflates advertisement diversity (Add-Path's purpose) with local forwarding diversity; scope explosion | Add-Path as advertisement extension only. ECMP FIB is a separate future feature |
+| BGP Roles strict mode as default | "Force role verification on all peers" | Breaking change for any peer not advertising Role capability; RFC 9234 explicitly allows asymmetric operation | Opportunistic mode default; strict mode as per-peer opt-in config option |
+| RTR over SSH/TLS transport | "Secure the RPKI cache connection" | SSH subsystem adds significant setup complexity; TLS cert management adds operational overhead; plaintext TCP to localhost/trusted validator is the universal deployment pattern | TCP to local or private-network cache. TLS deferred to future milestone |
+| Graceful RPKI cache failover with multiple caches | "What if the cache goes down?" | Multi-cache failover requires priority ordering, health tracking, and synchronization across VRP tables; adds significant RTR client complexity beyond v2.3 scope | Single cache connection with stale-table retention during reconnect. Multi-cache is v3+ |
 
 ---
 
 ## Feature Dependencies
 
 ```
-[Config Persistence: TOML load on startup]
-    └──required-by──> [Interactive CLI: show running-config]
-    └──required-by──> [Interactive CLI: write / save command]
-    └──required-by──> [Config diff: running vs startup]
+[RPKI/ROV: decision-process validation state assignment]
+    └──requires──> [VRP table: in-memory (prefix, max-len, origin-AS) store]
+                       └──requires──> [RTR client actor: TCP connection + PDU codec]
+                                          └──requires──> [Tokio async runtime] (already present)
 
-[Interactive CLI (reedline + modal modes)]
-    └──requires──> [command dispatch to gRPC / in-process APIs]
-    └──enables──> [show bgp summary]
-    └──enables──> [show bgp neighbors]
-    └──enables──> [show ip route]
-    └──enables──> [show running-config]
-    └──enables──> [configure terminal → config mode]
-    └──enables──> [show bfd peers]  (once BFD exists)
+[Add-Path: NLRI with prepended 4-byte path ID]
+    └──requires──> [Capability 69 negotiation in OPEN per-AFI/SAFI]
+    └──requires──> [Per-peer path ID allocator (counter per (peer, AFI, SAFI))]
+    └──requires──> [NLRI encoder/decoder that conditionally prepends path ID]
 
-[BFD Session Manager (RFC 5880 state machine)]
-    └──requires──> [UDP socket on port 3784]
-    └──requires──> [per-peer discriminator assignment]
-    └──enables──> [BGP-BFD integration]
-    └──enables──> [show bfd peers]
+[BGP Roles / OTC attribute]
+    └──requires──> [BGP Role Capability (code 9) in OPEN encoder/decoder]
+    └──requires──> [OTC attribute encode/decode (type code 35, 4-byte AS value)]
+    └──requires──> [Ingress hook in UPDATE processing: check OTC on receive]
+    └──requires──> [Egress hook in Adj-RIB-Out: set OTC before advertising downstream]
 
-[BGP-BFD Integration (RFC 5882)]
-    └──requires──> [BFD Session Manager]
-    └──requires──> [existing BGP FSM NOTIFICATION mechanism]
-    └──produces──> [NOTIFICATION Cease / BFD Down subcode (RFC 9384)]
+[GTSM]
+    └──requires──> [Per-peer config flag: ttl-security]
+    └──uses──>     [Existing TCP listener infrastructure (socket2 crate)] (already present)
 
-[neighbor bfd config option]
-    └──requires──> [BFD Session Manager]
-    └──requires──> [Config Persistence: TOML schema extension for BFD]
+[Shutdown Communication]
+    └──requires──> [Existing NOTIFICATION Cease encoder] (already present)
+    └──enhances──> [Cease subcodes 2 and 4 only]
 ```
 
 ### Dependency Notes
 
-- **Config persistence is a prerequisite for everything CLI.** The CLI reads and writes config. Without a persistent config schema, the CLI has no durable state to display or modify.
-- **BFD session manager is independent of CLI.** BFD can be wired up directly via config at startup and managed in-process without any CLI commands. CLI commands for BFD are an enhancement on top.
-- **BGP-BFD integration requires only the existing NOTIFICATION path.** The FSM already sends NOTIFICATION messages. BGP-BFD integration just needs to call `send_notification(Cease, BfdDown)` when the BFD session for a peer goes Down. No BGP FSM refactor required.
-- **BFD strict-mode is explicitly deferred.** It requires BGP FSM to block the OpenConfirm→Established transition, which is a non-trivial FSM change. Basic BFD (session down → teardown) is independent and simpler.
+- **RTR client must be an independent async Tokio task.** VRP data arrives asynchronously on a separate TCP connection from the RPKI cache. Communicate to the decision process via `Arc<RwLock<VrpTable>>` so route validation reads are non-blocking.
+- **RPKI ROV must not hard-drop routes without explicit policy.** RFC 6811 §5 states: "Implementations MUST NOT exclude a route from the Adj-RIB-In or from consideration in the decision process as a side effect of its validation state, unless explicitly configured to do so." Default behavior: NotFound and Invalid routes remain in Adj-RIB-In; policy can filter them.
+- **Add-Path requires extending per-session capability tracking (v1.1 infrastructure).** The existing `PeerCapabilities` struct needs an `add_path: HashMap<(Afi, Safi), AddPathMode>` field. No new capability negotiation infrastructure needed.
+- **OTC attribute (type 35) is handled transparently by peers without RFC 9234 support.** The existing unknown optional-transitive attribute forwarding (v1.1) passes OTC through correctly for non-RFC 9234 speakers. We need explicit encode/check logic only when we implement the Role capability.
+- **GTSM reuses socket2 infrastructure from v2.0 TCP-MD5.** The `socket2` crate already sets socket options on the BGP TCP listener. GTSM adds `setsockopt(IP_MINTTL, 255)` and `setsockopt(IP_TTL, 255)` on the same socket objects.
+- **Shutdown Communication is purely additive.** When sending Cease subcode 2 or 4, optionally append the 1-byte length + UTF-8 string. On receive, parse and log. No new codec infrastructure required.
 
 ---
 
 ## MVP Definition
 
-### Launch With (v2.2)
+### Launch With (v2.3)
 
-Minimum viable set — makes OpenRouter operationally usable with interactive inspection, durable config, and fast failure detection.
+All five features are committed per PROJECT.md. This is not an optional list — it is the full v2.3 scope.
 
-- [ ] **Config persistence: TOML load on startup** — Load `startup.toml` at process start. Config schema extends existing `PeerConfig` to include BFD fields.
-- [ ] **Config persistence: write/save to disk** — CLI command or gRPC call writes running config to `startup.toml`. Changes to running config survive restart.
-- [ ] **Interactive CLI binary** — Separate binary or `openrouter-cli` mode that connects to the running router (via gRPC or in-process) and provides a reedline REPL with tab completion, history, and `?` help.
-- [ ] **`show bgp summary`** — BGP neighbor state table. Neighbor address, AS, uptime, state, prefixes received.
-- [ ] **`show bgp neighbors [addr]`** — Detailed per-neighbor operational state.
-- [ ] **`show ip route`** — Loc-RIB contents for IPv4 and IPv6.
-- [ ] **`show running-config`** — Current config serialized as TOML.
-- [ ] **BFD session manager** — RFC 5880 asynchronous mode. UDP port 3784. AdminDown/Down/Init/Up state machine. Per-peer discriminators. Timer negotiation (desired-min-tx, required-min-rx, detect-mult).
-- [ ] **BGP-BFD integration** — When BFD session for a configured peer goes Down, trigger BGP NOTIFICATION Cease with BFD Down subcode (RFC 9384). Session tears down immediately, not after hold timer expiry.
-- [ ] **`neighbor X bfd` config option** — Per-peer BFD enable in TOML config and via CLI config mode.
-- [ ] **`show bfd peers`** — BFD session state, discriminators, timers, packet counters.
-- [ ] **Containerlab BFD validation** — Verify BFD sessions come Up against FRR. Verify BGP tears down within one detection interval when a link is simulated down.
+- [ ] **RTR client** — TCP connection to external RPKI cache; Reset Query on startup; parse IPv4/IPv6 Prefix PDUs and End-of-Data; build in-memory VRP table; Serial Query for incremental updates; reconnect with stale-table retention on TCP failure
+- [ ] **RPKI/ROV** — Assign Valid/Invalid/NotFound state to each prefix in Adj-RIB-In using VRP table lookup; expose state in decision process (configurable: prefer-valid, reject-invalid); re-validate on VRP table change
+- [ ] **Add-Path** — Capability 69 negotiation per-AFI/SAFI with send/receive field; 4-byte path ID prepended to NLRI on send when peer supports receive; parse path-ID-prefixed NLRI on receive when we support receive; path ID allocator per (peer, AFI, SAFI); always include best path in advertised set
+- [ ] **BGP Roles / OTC** — Capability code 9 with 1-byte role value in OPEN; OTC attribute (type 35) set on egress to Customer/Peer/RS-Client when not already present; OTC checked on ingress per RFC 9234 §4.2; Role Mismatch NOTIFICATION (error 2, subcode 11) on capability conflict; opportunistic mode default
+- [ ] **GTSM** — Per-peer `ttl-security` config flag; set `IP_TTL=255` on outbound TCP; set `IP_MINTTL=255` socket option on receive; silently drop sub-255 inbound packets; IPv6 via `IPV6_MINHOPCOUNT`
+- [ ] **Shutdown Communication** — RFC 9003 wire format: 8-bit length (0–255 octets), UTF-8 string; append to Cease subcode 2 and 4 on send when a reason string is configured; parse on receive and log; log malformed/invalid UTF-8 in hex
 
-### Add After Validation (v2.2.x)
+### Recommended Phase Ordering Within v2.3
 
-- [ ] **Config diff: running vs startup** — Show what has changed since last save. Trigger: useful once config changes via CLI are happening in practice.
-- [ ] **`configure terminal` config mode** — Full modal CLI for making config changes. Trigger: gRPC-only config is proving awkward in lab sessions.
-- [ ] **BFD per-peer timer profiles** — Named profile objects. Trigger: testing different detection intervals for eBGP vs iBGP peers.
-- [ ] **`clear bgp neighbor X soft`** — Route Refresh trigger via CLI. Trigger: already exists in gRPC; CLI exposure is low effort once modal config mode is in place.
+Order by risk and external dependency (lowest-risk first, validate infrastructure before adding complexity):
 
-### Future Consideration (v3+)
+1. **GTSM** — One socket option call + config flag. Zero new data structures. No external dependency.
+2. **Shutdown Communication** — Additive bytes to existing NOTIFICATION encoder. No new infrastructure. Zero risk.
+3. **BGP Roles / OTC** — New capability + new attribute type + ingress/egress hooks. Moderate scope. No external dependency.
+4. **Add-Path** — Capability negotiation + NLRI codec change + path ID allocator. Touches UPDATE encoding/decoding path. Needs comprehensive test coverage including FRR interop.
+5. **RPKI/ROV** — New async actor (RTR client) + VRP table + decision-process integration. Most complex; requires running external RPKI cache in Containerlab topology.
 
-- [ ] **BFD echo mode** — Requires kernel forwarding path integration for loopback.
-- [ ] **BFD multihop (RFC 5883)** — Requires multi-hop BGP topology to test.
-- [ ] **BFD strict-mode (draft-ietf-idr-bgp-bfd-strict-mode)** — IETF draft still in flux; wait for RFC publication and FRR stable support.
-- [ ] **SSH CLI access** — Remote access via russh; useful for production-like topology.
-- [ ] **NETCONF/YANG** — Already in PROJECT.md as v3+ scope.
+### Defer to v2.4+
+
+- BGPsec (RFC 8205) — per-hop path validation with X.509 signatures
+- RTR over TLS — transport security for RPKI cache connection
+- Multi-cache RTR failover
+- ECMP multipath FIB integration with Add-Path paths
+- RPKI inline relying party (no external cache dependency)
+- BFD multihop (RFC 5883) — different UDP port, requires multihop BGP topology
 
 ---
 
 ## Feature Prioritization Matrix
 
-| Feature | Learning Value | Implementation Cost | v2.2 Priority |
+| Feature | Protocol Value | Implementation Cost | v2.3 Priority |
 |---------|----------------|---------------------|---------------|
-| Config persistence (TOML load/save) | HIGH — foundation for all config | LOW | P1 |
-| Interactive CLI (reedline, show commands) | HIGH — makes router feel real | MEDIUM | P1 |
-| show bgp summary / neighbors / route | HIGH — standard operational tool | LOW | P1 |
-| BFD session manager (RFC 5880) | HIGH — new protocol, core of v2.2 | HIGH | P1 |
-| BGP-BFD integration (RFC 5882) | HIGH — demonstrates protocol integration | MEDIUM | P1 |
-| neighbor bfd config option | HIGH — wires BFD into BGP config | LOW | P1 |
-| show bfd peers | MEDIUM — visibility into BFD state | LOW | P1 |
-| Containerlab BFD validation | HIGH — proves end-to-end correctness | MEDIUM | P1 |
-| Config diff: running vs startup | MEDIUM — operational nicety | MEDIUM | P2 |
-| configure terminal / config mode | MEDIUM — removes gRPC dependency | HIGH | P2 |
-| BFD timer profiles | MEDIUM — tuning capability | LOW | P2 |
-| clear bgp neighbor soft (CLI) | LOW — already exists via gRPC | LOW | P2 |
-| BFD echo mode | LOW — learning project has no HW forwarding plane | HIGH | P3 |
-| BFD multihop | LOW — no multi-hop topology yet | HIGH | P3 |
-| BFD strict-mode | MEDIUM — but IETF draft is unstable | HIGH | P3 |
+| GTSM | HIGH — eBGP session hardening | LOW — 1 socket option + config flag | P1 |
+| Shutdown Communication (RFC 9003) | HIGH — operator UX, universal expectation | LOW — additive bytes to existing encoder | P1 |
+| BGP Roles / OTC | HIGH — route leak prevention, IXP mandate | MEDIUM — new cap + attr + ingress/egress hooks | P1 |
+| Add-Path | HIGH — path diversity for RR topologies | MEDIUM — NLRI codec + path ID allocator | P1 |
+| RTR client + RPKI/ROV | VERY HIGH — origin security, MANRS compliance | HIGH — async actor + VRP table + decision-process | P1 |
 
-**Priority key:**
-- P1: Must have for v2.2 launch
-- P2: Should have, add when P1 stable
-- P3: Future consideration
+All five are P1 per PROJECT.md scope. The matrix informs **phase ordering within the milestone**, not inclusion/exclusion.
 
 ---
 
-## Reference Implementations
+## Protocol Behavior Reference
 
-How FRR, Cisco, and BIRD approach each area — informs design decisions.
+### RPKI/ROV (RFC 6811 + RFC 8210)
 
-### CLI Design (FRR vtysh)
+**Validation states:**
+- **Valid**: At least one VRP matches (prefix covered, prefix length ≤ VRP max-length, origin AS matches VRP origin AS)
+- **Invalid**: At least one VRP covers the prefix (prefix address + length match) but no VRP's origin AS matches the route's origin AS
+- **NotFound**: No VRP covers the route prefix at all
 
-FRR vtysh provides a Cisco-like modal CLI organized by modes:
-- User mode (view only) → `enable` → Privileged exec → `configure terminal` → Config mode
-- Config sub-modes: `router bgp [ASN]`, `neighbor X`, `bfd`
-- Tab completion and `?` for context-sensitive help
-- `write` persists config to `/etc/frr/frr.conf`
-- `show running-config` dumps current config
-- BFD show commands: `show bfd peers`, `show bfd peer [addr]`, `show bfd peers counters`
-- BGP-BFD: `neighbor X bfd`, `neighbor X bfd profile [name]`, `neighbor X bfd strict`
+**ROA/VRP matching rule** (all three conditions must hold):
+1. VRP prefix length ≤ route prefix length (VRP is an exact match or less specific)
+2. VRP prefix address bits match the route prefix for the VRP prefix length
+3. Route prefix length ≤ VRP max-length
+4. Route origin AS = VRP origin AS
 
-### Config Persistence (bgpd-rs / RustyBGP)
+**RTR session flow:**
+1. TCP connect to cache
+2. Send Reset Query (version=1, session-id=0)
+3. Receive Cache Response → IPv4 Prefix PDUs → IPv6 Prefix PDUs → End-of-Data (contains serial number)
+4. Store serial number; periodically send Serial Query (serial=last-seen) for incremental updates
+5. Receive announcements (flag=1) and withdrawals (flag=0) since last serial
+6. On TCP failure: retain current VRP table as stale; reconnect with backoff; re-issue Reset Query
 
-bgpd-rs (Rust BGP implementation) uses TOML for peer config with SIGHUP reload. RustyBGP (GoBGP-derived Rust) uses TOML/YAML matching GoBGP format. Both store structured config in a file and deserialize via serde at startup. No transactional commit model — changes are either applied immediately (running) or loaded from file (startup).
+**Decision process integration:**
+- NotFound: neutral (no ROA exists — route proceeds normally)
+- Valid: prefer over NotFound via LOCAL_PREF adjustment or dedicated weight
+- Invalid: configurable — default accept with lower preference; strict mode rejects
 
-### BFD (RFC 5880 specifics)
+### BGP Add-Path (RFC 7911)
 
-- **UDP port:** 3784 for single-hop (RFC 5881), source port 49152–65535
-- **State machine:** AdminDown (0) → Down (1) → Init (2) → Up (3)
-- **Three-way handshake:** Both peers must see each other's discriminator before transitioning to Up
-- **Discriminators:** `My Discriminator` (nonzero, locally assigned) and `Your Discriminator` (reflected from peer; 0 until received). Used for session demultiplexing when multiple BFD sessions exist between the same pair of addresses
-- **Timers negotiated:** `Desired Min TX Interval` and `Required Min RX Interval` — agreed interval is the max of the two sides' values. `Detect Mult` × agreed interval = detection time
-- **Typical values:** 300ms TX/RX, detect-mult=3 → 900ms detection. 100ms TX/RX, detect-mult=3 → 300ms detection
-- **Failure signaling to BGP:** RFC 5882 says BFD Down SHOULD trigger control protocol action. RFC 9384 defines BGP Cease subcode 10 ("BFD Down") for clean session teardown notification
+**Capability code 69.** Each capability instance is a tuple: `(AFI, SAFI, Send/Receive)`. Send/Receive: 1=receive-only, 2=send-only, 3=both.
+
+**NLRI encoding with path ID:**
+```
++--------------------------------+
+| Path Identifier (4 octets)     |
++--------------------------------+
+| Length (1 octet)               |
++--------------------------------+
+| Prefix (variable)              |
++--------------------------------+
+```
+
+**Path ID rules:**
+- Must uniquely identify a path per (prefix, peer) pair
+- Generated fresh per peer — do not re-use upstream path IDs
+- Best path SHOULD always be included in the advertised set (RFC 7911 §4)
+- On withdrawal: if Path Identifier is unknown, silently ignore
+
+**Interaction with decision process:** The decision process selects the best path normally. Add-Path advertises additional paths beyond the best. The path ID is purely a disambiguation key — it carries no routing semantics.
+
+### BGP Roles / OTC (RFC 9234)
+
+**Role values (Capability code 9, 1-octet payload):**
+
+| Value | Role | May advertise to | May receive from |
+|-------|------|------------------|------------------|
+| 0 | Provider | Customer only (after OTC set) | Customer, Peer, RS-Client |
+| 1 | Route Server | RS-Client only | RS-Client |
+| 2 | RS-Client | Route Server | Route Server |
+| 3 | Customer | Provider, Peer, RS-Client | Provider |
+| 4 | Peer (lateral) | Customer only (after OTC set) | Customer, Peer |
+
+**OTC attribute (type code 35, 4-byte AS value):**
+
+Egress rules (when to set OTC):
+- Advertising to a Customer, Peer, or RS-Client: if OTC not present, add OTC with local AS number
+- If OTC already present and local role is Provider/Peer/RS: do NOT send (this would be a route leak)
+
+Ingress rules (when OTC indicates a leak):
+- Received from Customer or RS-Client: if OTC present → leak detected, mark route ineligible
+- Received from Peer: if OTC present and OTC value ≠ peer's AS → leak, mark ineligible
+- Received from Provider, Peer, or RS without OTC: add OTC with remote AS number (fill in for propagation tracking)
+
+**Role Mismatch NOTIFICATION:** Error code 2 (OPEN Message Error), subcode 11. Sent when both peers advertise Role capability but with incompatible pairs. Valid pairs: Provider-Customer, RS-RS-Client, Peer-Peer. Any other combination is a mismatch.
+
+### GTSM (RFC 5082)
+
+**Outbound:** `setsockopt(TCP_SOCKET, IPPROTO_IP, IP_TTL, 255)` — all packets sent with TTL=255.
+
+**Inbound:** `setsockopt(TCP_SOCKET, IPPROTO_IP, IP_MINTTL, 255)` — kernel silently drops any arriving TCP segment with TTL < 255.
+
+For IPv6: `setsockopt(TCP_SOCKET, IPPROTO_IPV6, IPV6_MINHOPCOUNT, 255)` — available on Linux 2.6.35+.
+
+**Why it works:** For directly connected eBGP peers (one hop), a genuine packet arrives with TTL=255 exactly. An off-path attacker's packet traverses at least one router, reducing TTL to ≤254. The kernel drops it before BGP ever processes it.
+
+**What it does NOT protect:** Multi-hop eBGP sessions, iBGP (TTL varies with topology), insider/on-wire spoofing.
+
+### Shutdown Communication (RFC 9003)
+
+**Wire format** (appended to Cease NOTIFICATION data):
+```
++------------------+
+| Length (1 octet) |  0–255 inclusive
++------------------+
+| Shutdown Comm.   |  UTF-8 string, Length octets
+| (variable)       |
++------------------+
+```
+
+**Applies to:** Cease subcode 2 (Administrative Shutdown) and subcode 4 (Administrative Reset) only.
+
+**Encode:** When a per-peer shutdown reason string is configured and subcode is 2 or 4, append length + UTF-8 bytes after the standard Cease NOTIFICATION header.
+
+**Decode:** Read 1-byte length. If 0, no string. If > 0, read that many bytes, validate UTF-8 (log in hex if invalid). Log the message for operator visibility. Do not crash on malformed input.
+
+**Backward compat with RFC 8203:** Messages ≤128 bytes are transparent to RFC 8203 implementations. Messages 129–255 bytes cause RFC 8203 peers to log an error — acceptable behavior, not a session problem.
 
 ---
 
-## RFC References
+## Interaction with Existing Features
 
-| Feature | RFC | Section |
-|---------|-----|---------|
-| BFD core state machine and packet format | RFC 5880 | §6 |
-| BFD single-hop IPv4/IPv6, UDP port 3784 | RFC 5881 | §3–4 |
-| BFD generic application to routing protocols | RFC 5882 | §3 |
-| BGP Cease NOTIFICATION subcode for BFD Down | RFC 9384 | §3 |
-| BGP NOTIFICATION Cease message format | RFC 4271 | §6.7 |
-| BFD strict-mode (IETF draft, not yet RFC) | draft-ietf-idr-bgp-bfd-strict-mode-16 | §3–4 |
+| Existing Feature | New Feature | Interaction |
+|------------------|-------------|-------------|
+| Decision process (9-step, v1.0) | RPKI/ROV | Validation state (Valid/Invalid/NotFound) feeds into step 1 weighting or pre-step filtering. Must not hard-drop without explicit policy per RFC 6811 §5 |
+| Per-session capability tracking (v1.1) | Add-Path, BGP Roles | Extend `PeerCapabilities` struct: add `add_path: HashMap<(Afi, Safi), AddPathMode>` and `bgp_role: Option<BgpRole>` |
+| Unknown optional-transitive forwarding (v1.1) | OTC attribute | Peers without RFC 9234 forward OTC (type 35) transparently via existing unknown-attr logic. We need explicit encode/check only when implementing the role |
+| NOTIFICATION Cease encoder (v1.0+) | Shutdown Communication | Additive: when sending Cease subcode 2 or 4 with a configured reason string, append 1-byte length + UTF-8 bytes to existing NOTIFICATION data field |
+| TCP listener / socket2 (v2.0 TCP-MD5) | GTSM | Reuse socket2 infrastructure; add `IP_MINTTL=255` and `IP_TTL=255` socket options. Both features coexist on same TCP socket |
+| MP-BGP per-AFI/SAFI RIBs (v2.1) | Add-Path, RPKI/ROV | Add-Path path IDs are namespaced per (AFI, SAFI, peer). VRP table covers both IPv4 and IPv6 prefixes (separate PDU types in RTR) |
+| Policy engine (prefix lists, route maps, communities) | RPKI/ROV | Validation state should be matchable in route maps (match rpki valid/invalid/notfound → set local-pref / reject) |
+| BFD fast failure (v2.2) | GTSM | Independent mechanisms at different layers. GTSM operates at IP TTL before TCP; BFD operates at UDP keepalive level. No interaction |
+
+---
+
+## RFC Reference Table
+
+| Feature | Primary RFC | Key Points |
+|---------|-------------|------------|
+| RPKI Origin Validation | RFC 6811 | Three states: Valid/Invalid/NotFound; ROA matching 4-condition rule; must not hard-drop without policy |
+| RTR Protocol | RFC 8210 (v1, obsoletes RFC 6810) | Reset/Serial Query; IPv4/IPv6 Prefix PDUs; End-of-Data with serial; incremental updates via serial diff |
+| Add-Path | RFC 7911 | Capability 69; per-AFI/SAFI send/receive; 4-byte path ID prepended to NLRI; best path always included |
+| BGP Roles / OTC | RFC 9234 | Capability code 9; OTC type 35; Provider/RS/RS-Client/Customer/Peer roles; Role Mismatch error 2/subcode 11 |
+| GTSM | RFC 5082 (obsoletes RFC 3682) | TTL=255 send; IP_MINTTL=255 receive; silently drop sub-255; eBGP single-hop only |
+| Shutdown Communication | RFC 9003 (obsoletes RFC 8203) | Max 255 octets (vs 128 in RFC 8203); 8-bit length; UTF-8; Cease subcodes 2 and 4 only |
 
 ---
 
 ## Sources
 
-- [RFC 5880: Bidirectional Forwarding Detection](https://www.rfc-editor.org/rfc/rfc5880) — state machine, packet format, timer negotiation
-- [RFC 5881: BFD for IPv4 and IPv6 Single Hop](https://www.rfc-editor.org/rfc/rfc5881.html) — UDP port 3784, TTL=255, encapsulation
-- [RFC 5882: Generic Application of BFD](https://www.rfc-editor.org/rfc/rfc5882) — how BFD Down triggers control protocol action
-- [RFC 9384: BGP Cease NOTIFICATION Subcode for BFD](https://datatracker.ietf.org/doc/rfc9384/) — subcode 10 for clean BGP teardown on BFD failure
-- [FRR BFD documentation](https://docs.frrouting.org/en/latest/bfd.html) — show commands, configuration model, profile support, BGP integration commands
-- [FRR Basic Commands documentation](https://docs.frrouting.org/en/latest/basic.html) — vtysh CLI modes, write file, show running-config
-- [FRR CLI developer guide](https://docs.frrouting.org/projects/dev-guide/en/latest/cli.html) — modal CLI design, command grammar
-- [reedline on crates.io](https://crates.io/crates/reedline) — nushell line editor for Rust; custom Completer trait; ColumnarMenu for selection
-- [reedline-repl-rs on crates.io](https://crates.io/crates/reedline-repl-rs) — higher-level REPL wrapper around reedline
-- [bgpd-rs: BGP peering tool in Rust](https://github.com/thepacketgeek/bgpd-rs) — TOML config, SIGHUP reload pattern
-- [RustyBGP](https://github.com/osrg/rustybgp) — TOML/YAML config format in a Rust BGP implementation
-- [BGP BFD strict-mode IETF draft (revision 16)](https://datatracker.ietf.org/doc/draft-ietf-idr-bgp-bfd-strict-mode/) — strict mode behavior and FSM implications
-- [Wikipedia: Bidirectional Forwarding Detection](https://en.wikipedia.org/wiki/Bidirectional_Forwarding_Detection) — overview and mode descriptions
-- [Network World: BFD timer behavior](https://www.networkworld.com/article/2222661/bidirectional-forwarding-detection--bfd----a-little-about-timers.html) — timer negotiation mechanics
+- [RFC 6811 — BGP Prefix Origin Validation](https://www.rfc-editor.org/rfc/rfc6811.html)
+- [RFC 8210 — RPKI to Router Protocol, Version 1](https://datatracker.ietf.org/doc/html/rfc8210)
+- [RFC 7911 — Advertisement of Multiple Paths in BGP](https://www.rfc-editor.org/rfc/rfc7911.html)
+- [RFC 9234 — Route Leak Prevention and Detection Using Roles in UPDATE and OPEN Messages](https://datatracker.ietf.org/doc/html/rfc9234)
+- [RFC 5082 — The Generalized TTL Security Mechanism (GTSM)](https://www.rfc-editor.org/rfc/rfc5082)
+- [RFC 9003 — Extended BGP Administrative Shutdown Communication](https://datatracker.ietf.org/doc/html/rfc9003)
+- [RFC 8203 — BGP Administrative Shutdown Communication](https://www.rfc-editor.org/rfc/rfc8203) (reference for backward compat context)
+- [Cloudflare blog: RPKI and the RTR protocol](https://blog.cloudflare.com/rpki-and-the-rtr-protocol/)
+- [APNIC Blog: RFC 9234 observed in the wild (May 2023)](https://blog.apnic.net/2023/05/16/rfc-9234-observed-in-the-wild/)
+- [MANRS: Preventing and Detecting BGP Route Leaks With RFC 9234](https://manrs.org/2023/01/preventing-and-detecting-bgp-route-leaks-with-the-help-of-rfc-9234/)
+- [APNIC Blog: BGP route leak prevention and detection with RFC 9234](https://blog.apnic.net/2023/05/10/bgp-route-leak-prevention-and-detection-with-the-help-of-rfc-9234/)
+- [ipSpace: Optimal BGP Path Selection with BGP Additional Paths](https://blog.ipspace.net/2021/12/bgp-multipath-addpath/)
+- [NLnet Labs Routinator RTR Service documentation](https://routinator.docs.nlnetlabs.nl/en/stable/rtr-service.html)
+- [Noction: Advertising Multiple Paths in BGP (BGP-Addpath)](https://www.noction.com/blog/bgp-addpath-multipath)
+- [ipSpace: Advantages of Using GTSM with eBGP](https://blog.ipspace.net/2023/03/advantages-bgp-gtsm/)
+- [Linux LWN: IP_MINTTL socket option added in 2.6.34](https://lwn.net/Articles/379070/)
 
 ---
-
-*Feature research for: CLI, Config Persistence, BFD — OpenRouter v2.2 milestone*
+*Feature research for: OpenRouter v2.3 BGP Security & Path Diversity*
 *Researched: 2026-03-23*

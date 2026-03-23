@@ -1,6 +1,6 @@
 # Stack Research
 
-**Domain:** CLI, config persistence, and BFD — additions to existing Rust BGP router
+**Domain:** BGP Security & Path Diversity — RPKI ROV, Add-Path, BGP Roles/OTC, GTSM, Shutdown Communication additions to existing Rust BGP router
 **Researched:** 2026-03-23
 **Confidence:** HIGH
 
@@ -12,25 +12,26 @@ Do not re-add or version-bump anything listed here. These are locked in `Cargo.t
 
 | Existing Crate | Version | Current Use |
 |---------------|---------|-------------|
-| `tokio` | 1 | Async runtime, `TcpListener`, `TcpStream`, timers |
-| `serde` | 1 | Config deserialization |
-| `toml` | 0.8 | TOML config file parsing |
-| `clap` | 4 | CLI argument parsing (startup args) |
-| `tracing` / `tracing-subscriber` | 0.1 / 0.3 | Structured logging |
-| `socket2` | 0.6 | TCP-MD5, raw socket control |
-| `libc` | 0.2 | setsockopt FFI |
+| `tokio` | 1 | Async runtime, `TcpListener`, `TcpStream`, timers, `UdpSocket` |
+| `socket2` | 0.6 | TCP-MD5, raw socket control, TTL setting |
+| `libc` | 0.2 | setsockopt FFI (TCP-MD5 keys, BFD TTL) |
+| `bytes` / `nom` | 1 / 7 | BGP wire codec |
+| `serde` / `toml` | 1 / 0.8 | Config serialization |
 | `tonic` / `prost` | 0.14 | gRPC management interface |
 | `thiserror` / `anyhow` | 2 / 1 | Error types |
-| `bytes` / `nom` | 1 / 7 | BGP wire codec |
-| `ipnetwork` | 0.20 | Prefix types |
+| `ipnetwork` | 0.20 | Prefix types (`IpNetwork`, `Ipv4Network`, `Ipv6Network`) |
 | `rtnetlink` / `netlink-packet-route` | 0.20 / 0.28 | FIB sync |
+| `reedline` | 0.46 | Interactive CLI |
+| `similar` | 2 | Config diff |
+| `tracing` / `tracing-subscriber` | 0.1 / 0.3 | Structured logging |
 | `mockall` | 0.12 | Test mocking (dev-dep) |
 
 ---
 
 ## New Dependencies Required
 
-Three new crates are needed. One existing crate gets a new usage pattern.
+One new crate is needed for v2.3. All other features are implemented using crates already in
+`Cargo.toml`. Details follow in each feature section.
 
 ---
 
@@ -40,125 +41,165 @@ Three new crates are needed. One existing crate gets a new usage pattern.
 
 | Technology | Version | Purpose | Why Recommended |
 |------------|---------|---------|-----------------|
-| `reedline` | 0.46 | Interactive CLI line editor with tab completion | Powers NuShell; actively maintained (Feb 2026 release, ~120K downloads/month). Exposes a `Completer` trait (`fn complete(&mut self, line: &str, pos: usize) -> Vec<Suggestion>`) that maps directly to a Cisco-style hierarchical command tree. Supports `DefaultCompleter`, `ColumnarMenu` for graphical selection, fish-style hinting, history persistence, and Vi/Emacs keybindings. Richer than rustyline for tree-structured network CLI use cases because menus and syntax highlighting are first-class, not bolted on. |
-| `similar` | 2.7 | Config diff (running vs startup) | Purpose-built text diff library by the author of `insta`. `TextDiff::from_lines()` produces unified diff output in ~5 lines. Dependency-free. Used as the diff engine for `show diff` between serialized running and startup TOML strings. 2.4M downloads/month, January 2025 release. |
-| `toml_edit` | 0.25 | Round-trip-safe TOML read/write for config persistence | Unlike `toml` 0.8 (already installed), `toml_edit` preserves comments, key ordering, and whitespace during save. This matters because operators write config files manually and expect their formatting to survive a `save`. The `toml` crate is fine for load-only; `toml_edit` is required for the write path. 37M downloads/month, actively maintained by the cargo-edit team. |
+| `rpki` | 0.19.2 | RTR client for receiving Validated ROA Payloads (VRPs) from RPKI validators | NLnet Labs' authoritative Rust RPKI library — they maintain Routinator (the dominant RPKI validator). The `rtr` feature provides a `Client<Sock, Target>` struct built on tokio that connects to any RTR server (Routinator, StayrTR, OctoRPKI). Generic over transport (`AsyncRead + AsyncWrite + Unpin`) and data consumer (`PayloadTarget` trait). Implements RTR protocol versions 0 and 1 (RFC 8210). Latest release 2026-01-29. No other maintained Rust RTR client crate exists. |
 
-### BFD Implementation Strategy
+### GTSM (RFC 5082) — No New Crate
 
-**No crate exists for RFC 5880 in Rust.** The `bfd` crate on crates.io is a reserved placeholder
-with no code. This means BFD must be implemented from scratch using existing tokio infrastructure.
+`socket2` 0.6 (already installed) provides `set_ttl_v4(255)` for setting outbound TTL. For inbound
+TTL filtering (`IP_MINTTL = 21` on Linux), `socket2` does not expose this option. However, `libc`
+0.2 (already installed) provides `libc::IP_MINTTL` and `libc::setsockopt` for the raw syscall.
+The same FFI pattern used for TCP-MD5 in `tcp_md5.rs` applies directly.
 
-BFD is a well-bounded protocol. The full RFC 5880 control plane for asynchronous mode (the only
-mode required for BGP integration) consists of:
+**No new crate needed — use existing `socket2` + `libc`.**
 
-- A 24-byte fixed control packet (no variable-length parsing complexity)
-- A 4-state machine: Down → Init → Up → AdminDown
-- Two timers per session: TX (send hellos) and detection (miss N hellos = Down)
-- Timer negotiation: actual TX interval = `max(my_desired_min_tx, peer_required_min_rx)`
+### Add-Path (RFC 7911) — No New Crate
 
-The existing tokio stack (`tokio::net::UdpSocket`, `tokio::time::interval`) is sufficient to
-implement this. No additional crate is needed.
+RFC 7911 adds a 4-byte Path Identifier field prepended to each NLRI in IPv4 UPDATE messages, and
+uses `MP_REACH_NLRI`/`MP_UNREACH_NLRI` path ID encoding for IPv6. This is a pure wire format
+change handled entirely in the existing BGP codec (`bytes`/`nom`). The capability negotiation is
+a new capability code (69) in the existing OPEN capability framework. No external crate needed.
 
-**RFC 5881 wire requirements (single-hop BFD for IPv4/IPv6):**
-- Destination UDP port: **3784** (control), 3785 (echo — not needed for BGP)
-- Source UDP port: ephemeral in range 49152–65535, fixed per session
-- TTL/Hop Limit: **255** (set via `socket2::Socket::set_ttl()` before handing off to tokio)
-- Source address: must be local interface address for the peer
+**No new crate needed — extend existing `bgp/wire.rs` codec.**
+
+### BGP Roles / OTC (RFC 9234) — No New Crate
+
+RFC 9234 defines a new capability (code 9) for OPEN negotiation and a new optional-transitive
+path attribute (type code 35, 4-byte ASN payload). Both fit directly into the existing capability
+negotiation and attribute pipeline. OTC attribute parsing follows the same pattern as any
+optional-transitive attribute already handled in `bgp/attributes.rs`.
+
+**No new crate needed — extend existing capability and attribute pipeline.**
+
+### Shutdown Communication (RFC 8203) — No New Crate
+
+RFC 8203 extends the `NOTIFICATION` `Cease` subcode to carry a UTF-8 reason string (max 128
+bytes) in the Data field. The existing NOTIFICATION encode/decode in `bgp/wire.rs` is extended
+with a `shutdown_reason: Option<String>` field. The length prefix is a single byte; the UTF-8
+validation uses Rust's built-in `str::from_utf8()`.
+
+**No new crate needed — extend existing NOTIFICATION codec.**
+
+---
 
 ### Supporting Libraries (existing crates, new usage)
 
 | Library | Version | New Usage | Notes |
 |---------|---------|-----------|-------|
-| `tokio::time::interval` | 1 (installed) | BFD TX timer (send hellos at negotiated interval) | `tokio::time::interval` with `MissedTickBehavior::Delay` — avoids burst catch-up when the async runtime is under load |
-| `tokio::time::timeout` | 1 (installed) | BFD detection timer (miss N × Rx interval = Down) | Simplest pattern: reset a `tokio::time::sleep` future on each received packet; if it fires, transition to Down |
-| `tokio::net::UdpSocket` | 1 (installed) | BFD control packet send/receive | One UdpSocket per BFD session, bound to local interface address, connected to peer address |
-| `socket2::Socket` | 0.6 (installed) | Set TTL=255 on BFD UDP socket before converting to tokio | Required by RFC 5881; `socket2::Socket::set_ttl(255)` then `tokio::net::UdpSocket::from_std()` |
-| `serde` / `toml_edit` | 1 / 0.25 | Config persistence: serialize `RouterConfig` to TOML string, write to disk | `serde::Serialize` on `RouterConfig` already exists; `toml_edit::ser::to_document()` produces an editable `Document` for round-trip-safe save |
+| `rpki` | 0.19.2 (NEW) | RTR client: connect to Routinator/validator, receive VRP stream | Enable `rtr` feature only. `Payload::Origin(RouteOrigin)` carries `MaxLenPrefix` and `Asn`. Implement `PayloadTarget` + `PayloadUpdate` traits to feed an in-memory VRP table. |
+| `tokio` | 1 (installed) | Spawn `RpkiManager` actor as a `tokio::task`; reconnect loop with exponential backoff | RTR client `run()` is `async`. Reconnect on `Err` from `run()` using `tokio::time::sleep` with backoff. |
+| `socket2` | 0.6 (installed) | GTSM: set outbound TTL=255 on eBGP TCP socket via `set_ttl_v4(255)` / `set_unicast_hops_v6(255)` | Already used for TCP-MD5. Per-peer option: only set TTL=255 when `gtsm: true` in peer config. |
+| `libc` | 0.2 (installed) | GTSM: set `IP_MINTTL=254` (discard packets with TTL < 254) on TCP listener socket via `setsockopt(fd, IPPROTO_IP, IP_MINTTL, &254, ...)` | `IP_MINTTL = 21` on Linux (confirmed in `/usr/include/linux/in.h`). RFC 5082 §3 requires accepting TTL ≥ 255 − (allowed-hops − 1) = 254 for single-hop. IPv6 equivalent: `IPV6_MINHOPCOUNT`. BIRD and FRR both use raw setsockopt for this — no abstraction crate exists or is needed. |
+| `ipnetwork` | 0.20 (installed) | VRP table lookup: given a BGP prefix, find best-matching ROA entry for ROV | `IpNetwork` prefix matching already used in the RIB. VRP table can be a `Vec<RouteOrigin>` with a simple `contains()` check, or an `iptrie` (already installed) for longest-match performance. |
+| `iptrie` | 0.11 (installed) | VRP lookup trie for O(log n) prefix matching across full ROA table (>1M entries in production) | Already used for the FIB. At full internet scale (~500K IPv4 ROAs, ~100K IPv6 ROAs), linear scan is too slow for the BGP decision process hot path. |
+
+---
 
 ### Development Tools (no changes)
 
 | Tool | Purpose | Notes |
 |------|---------|-------|
-| Containerlab + FRR | BFD interop test peer | FRR's `bfdd` daemon supports RFC 5880 single-hop. Config: `neighbor <addr> bfd` in `bgpd.conf`. The BFD session status is observable via `show bfd peers`. |
-| BIRD 2.13 | BFD interop validation | BIRD supports BFD natively. Verify with `show bfd sessions` and `show protocols` to confirm BGP uses BFD. |
+| Routinator (Docker) | Local RTR server for integration tests | NLnet Labs Docker image: `nlnetlabs/routinator`. Default RTR port: 3323. Config: `rpki cache 127.0.0.1 3323` in FRR's `bgpd.conf`. Start with `--mode server --rtr 127.0.0.1:3323`. |
+| FRR (Containerlab) | Interop peer for Add-Path, BGP Roles, GTSM | FRR supports Add-Path (`neighbor X addpath-tx-all-paths`), BGP Roles (`neighbor X role provider`), GTSM (`neighbor X ttl-security hops 1`), and RFC 8203 Shutdown Communication. All five v2.3 features have FRR counterparts for interop testing. |
+| BIRD 2.x (Containerlab) | Second interop peer for stricter RFC validation | BIRD supports GTSM (`ttl security` in peer config). Add-Path and BGP Roles support varies by version — use FRR as primary interop target for those features. |
 
 ---
 
 ## Integration Points with Existing Code
 
-### 1. CLI (`src/cli/`) — NEW MODULE
+### 1. RPKI RTR Client (`src/rpki/`) — NEW MODULE
 
-Run the interactive CLI in a dedicated thread via `tokio::task::spawn_blocking`, communicating
-with the async router core via the existing gRPC client (or a direct `mpsc` channel if latency
-matters). The CLI is a consumer of router state, not a source of truth.
+The `rpki::rtr::client::Client<Sock, Target>` struct is the integration point. It requires:
 
 ```rust
-// Wire reedline with a custom completer
-let completer = Box::new(RouterCompleter::new()); // implements reedline::Completer
-let mut engine = Reedline::create().with_completer(completer);
-let prompt = DefaultPrompt::default();
+// Transport: any tokio AsyncRead + AsyncWrite + Unpin
+let stream = tokio::net::TcpStream::connect(addr).await?;
 
-loop {
-    match engine.read_line(&prompt) {
-        Ok(Signal::Success(line)) => dispatch_command(&line, &router_handle).await,
-        Ok(Signal::CtrlC) | Ok(Signal::CtrlD) => break,
-        Err(e) => eprintln!("CLI error: {e}"),
+// Target: implement PayloadTarget + PayloadUpdate
+struct VrpTable { /* HashMap<IpNetwork, Vec<RouteOrigin>> or iptrie */ }
+impl PayloadTarget for VrpTable { type Update = VrpUpdate; }
+impl PayloadUpdate for VrpUpdate { fn apply(self, target: &mut VrpTable) -> Result<(), PayloadError> }
+
+// Run the client
+let mut client = Client::new(stream, vrp_table, None /* initial state */);
+client.run().await?; // returns Err on disconnect; caller reconnects
+```
+
+The `RpkiManager` actor owns the `VrpTable` behind an `Arc<RwLock<>>` shared with the
+`DecisionProcess`. On VRP table update, the decision process re-evaluates ROV status for all
+routes. The `Payload::Origin(RouteOrigin)` variant carries `MaxLenPrefix` (prefix + max_length)
+and `Asn` — exactly what ROV needs.
+
+ROV outcome per route: **Valid** (covering ROA with matching ASN), **Invalid** (covering ROA with
+different ASN), **NotFound** (no covering ROA). RFC 6811 §5 specifies the decision process
+preference: Valid > NotFound > Invalid (invalid routes should be dropped by default).
+
+### 2. GTSM (`src/bgp/session.rs`, `src/bgp/listener.rs`) — EXTEND EXISTING
+
+Two setsockopt calls per GTSM-enabled peer:
+
+```rust
+// Outbound: set TTL=255 on the connecting socket (IPv4)
+let socket = socket2::Socket::new(Domain::IPV4, Type::STREAM, None)?;
+if peer_config.gtsm {
+    socket.set_ttl_v4(255)?;  // IP_TTL — socket2 method, already used for BFD
+}
+// Connect, then hand to tokio...
+
+// Inbound: set IP_MINTTL=254 so kernel drops packets with TTL < 254
+// (must set on the accepted socket, not the listener)
+if peer_config.gtsm {
+    let fd = accepted_stream.as_raw_fd();
+    let minttl: libc::c_int = 254;
+    unsafe {
+        libc::setsockopt(
+            fd, libc::IPPROTO_IP, libc::IP_MINTTL,
+            &minttl as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
     }
 }
 ```
 
-`RouterCompleter` implements `Completer` by parsing the partial line into command tokens and
-returning valid next-token completions from a command tree. This is ~100 lines of tree-walking
-code — no additional framework needed.
+IPv6 equivalent uses `libc::IPV6_MINHOPCOUNT` (same constant value pattern, different level
+`libc::IPPROTO_IPV6`).
 
-### 2. Config Persistence (`src/config/persistence.rs`) — NEW FILE
+### 3. Add-Path (`src/bgp/wire.rs`, `src/bgp/capabilities.rs`) — EXTEND EXISTING
 
-Two functions cover save/load/diff:
+- Capability code 69 (`ADD_PATH`) in OPEN: carries AFI/SAFI + send/receive flags per address family
+- NLRI encoding when negotiated: prepend 4-byte `path_id: u32` before each prefix
+- RIB change: `Adj-RIB-Out` entries need a `path_id` field; path IDs are locally assigned per peer
+
+No changes to `bytes`/`nom` versions — just new parsing branches in the existing codec.
+
+### 4. BGP Roles/OTC (`src/bgp/capabilities.rs`, `src/bgp/attributes.rs`) — EXTEND EXISTING
+
+- Capability code 9 (`BGP_ROLE`) in OPEN: 1-byte role value (Provider=0, RS=1, RSClient=2,
+  Customer=3, Peer=4)
+- Attribute type 35 (`OTC`): optional-transitive, 4-byte ASN payload
+- Decision process: routes with OTC attribute from a provider should not be re-advertised to
+  other providers or peers (route leak prevention)
+
+### 5. Shutdown Communication (`src/bgp/wire.rs`) — EXTEND EXISTING
 
 ```rust
-pub fn save_config(config: &RouterConfig, path: &Path) -> anyhow::Result<()>;
-pub fn load_config(path: &Path) -> anyhow::Result<RouterConfig>;
-pub fn diff_configs(running: &RouterConfig, startup: &RouterConfig) -> String;
+// NOTIFICATION Cease message with optional UTF-8 reason
+pub struct Notification {
+    pub error_code: u8,
+    pub error_subcode: u8,
+    pub shutdown_reason: Option<String>, // RFC 8203: max 128 UTF-8 bytes
+}
+// Encode: data = [len_byte][utf8_bytes] when shutdown_reason is Some
+// Decode: strip len_byte, validate UTF-8, truncate to 128 bytes per RFC
 ```
 
-`save_config`: Serialize `RouterConfig` to TOML string via `toml::to_string_pretty()` (the
-existing `toml` 0.8 crate), then write atomically (write to `.tmp`, rename). `toml_edit` is
-only needed if we want to preserve operator comments during save; for v2.2, `toml::to_string_pretty()`
-is sufficient because config is always machine-generated on save. Defer `toml_edit` to a future
-milestone if comment preservation becomes a requirement.
-
-**Revised assessment:** `toml_edit` is NOT needed for v2.2. The save path generates fresh TOML
-from the in-memory struct — there are no comments to preserve. The `toml` 0.8 crate already in
-`Cargo.toml` handles both load and save. Remove `toml_edit` from new dependencies.
-
-`diff_configs`: Serialize both configs to TOML strings, then use `similar::TextDiff::from_lines()`
-to produce a unified diff string for display.
-
-### 3. BFD (`src/bfd/`) — NEW MODULE
-
-The BFD module contains:
-
-- `packet.rs`: 24-byte control packet encode/decode (hand-written, ~80 lines, mirrors the BGP
-  codec pattern already established in `bgp/wire.rs`)
-- `session.rs`: Per-session state machine (Down/Init/Up/AdminDown) as a `tokio::task`
-- `manager.rs`: `BfdManager` actor managing multiple sessions, receiving `BfdCommand` messages
-  from `PeerManager` via `mpsc`
-
-BGP integration: `PeerManager` creates a BFD session when a peer is configured with `bfd: true`.
-`BfdManager` sends `PeerDown` / `PeerUp` events back to `PeerManager` when session state changes.
-`PeerManager` responds to `PeerDown` by triggering a BGP `NOTIFICATION` + session close (same
-as if TCP dropped), giving sub-second failure detection instead of the 90-second hold timer.
-
-### 4. `Cargo.toml` changes
+### 6. `Cargo.toml` changes
 
 ```toml
-# New additions to [dependencies]
-reedline = "0.46"
-similar = "2.7"
+# Add to [dependencies]
+rpki = { version = "0.19.2", default-features = false, features = ["rtr"] }
 ```
 
-`toml_edit` is not needed (see §2 above — `toml` 0.8 already handles save).
+No version bumps to existing crates. No new dev-dependencies.
 
 ---
 
@@ -166,15 +207,12 @@ similar = "2.7"
 
 | Avoid | Why | Use Instead |
 |-------|-----|-------------|
-| `rustyline` | readline-compatible but designed for REPL-style flat completion. No graphical menu, no structured completion tree. Would need significant wrapping to produce Cisco-style hierarchical `show bgp neighbors <tab>` behavior. Less actively maintained API for this use case (17.0.2, Oct 2025). | `reedline` 0.46 — native tree-complete support via the `Completer` trait |
-| `clap-repl` / `reedline-repl-rs` | Wraps reedline in a REPL framework that assumes clap-defined commands. Adds indirection without value — our command dispatch is stateful (needs live router handle). Better to implement `Completer` directly against our own command tree. | Raw `reedline` with a custom `RouterCompleter` |
-| `config-rs` / `figment` | General-purpose config layering crates. The project already has a working `toml` + `serde` config pipeline. Adding a layering framework would require migrating the entire config load path. | `toml` 0.8 (already installed) + `similar` for diff |
-| `toml_edit` | Not needed for v2.2. Save path generates fresh TOML from struct; operator comments in hand-written config files are not preserved by any save operation anyway. `toml` 0.8 handles round-trip for machine-generated files. | `toml` 0.8 (already installed) |
-| Third-party BFD crate | None exists. The `bfd` crate on crates.io is an empty placeholder. | Implement from scratch with tokio UDP — ~400 lines |
-| Demand mode BFD | RFC 5880 §6.6. Requires the peer to also support demand mode; no production routers default to it. FRR and BIRD both use asynchronous mode. | Asynchronous mode only |
-| BFD Echo mode | Requires the peer to loop back packets through the forwarding plane. Adds complexity, rarely used for BGP sessions. | Control plane BFD only (port 3784) |
-| Multihop BFD (RFC 5883) | Port 4784, TTL < 254. BGP eBGP peers are single-hop in the lab topology. | Single-hop BFD (RFC 5881) — TTL=255, port 3784 |
-| SHA1/MD5 BFD auth (RFC 5880 §6.7) | Adds state machine complexity. FRR/BIRD interop for BGP-facing sessions does not require BFD auth in lab environments. | Skip for v2.2; defer if needed |
+| `rpki` with `repository` / `rrdp` / `softkeys` features | These pull in OpenSSL, large X.509 cert processing, and HTTPS client stacks — none of which are needed for an RTR *client*. The full `rpki` crate with all features is ~80MB of transitive deps. The `rtr`-only build is lean. | `rpki = { version = "0.19.2", default-features = false, features = ["rtr"] }` |
+| `routinator` as a library crate | Routinator is an application binary, not a library API. It embeds the RTR server, RPKI relying party processing, HTTPS UI, and more. Using it as a dep would pull in the full validator stack. | `rpki` crate with `rtr` feature only |
+| `rpki-rtr` (the old standalone crate) | The functionality was merged into the `rpki` crate. `rpki-rtr` is now a thin re-export wrapper. Use the canonical source. | `rpki` crate `rtr` feature |
+| A separate ROV lookup crate | ROV is three lines: find covering prefixes, check ASN, return Valid/Invalid/NotFound. No crate is justified. | Implement 30-line `fn rov_check(prefix, asn, vrp_table) -> RovResult` in `src/rpki/rov.rs` |
+| `nix` crate for GTSM setsockopt | `nix` adds ~300KB of compiled size for socket option abstractions. The project already has `libc` for raw FFI (used in TCP-MD5). The GTSM setsockopt is 6 lines of unsafe code following the exact pattern already in the codebase. | `libc` 0.2 (already installed) + 6-line unsafe block |
+| BGPsec / ASPA from the `rpki` crate | The `rpki` crate's RTR client also receives `RouterKey` (BGPsec) and `Aspa` payloads (RFC 8205, RFC 9582). These are out of scope for v2.3. Filter them at the `PayloadUpdate::apply()` boundary — only process `Payload::Origin` variants. | Ignore non-Origin RTR payloads in `VrpUpdate::apply()` |
 
 ---
 
@@ -182,10 +220,9 @@ similar = "2.7"
 
 | Recommended | Alternative | When to Use Alternative |
 |-------------|-------------|------------------------|
-| `reedline` 0.46 | `rustyline` 17.0.2 | If building a simple REPL with flat command completion (e.g., a Python-style shell). `rustyline` has more downloads (2.4M/month vs 120K) but the extra users are mostly REPL authors, not network CLI authors. For a Cisco-style hierarchical CLI, `reedline`'s native `Completer` trait and selection menus are a better fit. |
-| `similar` 2.7 for text diff | `pretty_assertions` | `pretty_assertions` is for test assertion output only. `similar` produces diff strings you can display to the operator — it's the right tool for `show diff`. |
-| tokio UDP socket for BFD | `tokio-uring` | `tokio-uring` requires Linux 5.1+ io_uring and an unstable Rust feature. BFD's packet rate is low (one packet every 300ms per session); standard epoll-based tokio UDP is more than sufficient. |
-| Implement BFD from scratch | Any BFD crate | Only applicable if a maintained BFD crate ships before v2.2 development starts. As of March 2026, no such crate exists. |
+| `rpki` 0.19.2 with `rtr` feature | Implement RTR wire protocol from scratch using `nom` | Only if you needed to avoid the dependency entirely. RTR has a non-trivial state machine (serial numbers, session reset, incremental vs full updates, version negotiation). The `rpki` crate handles all of this correctly. The from-scratch path is ~800 lines of state machine code with subtle edge cases. The `rpki` crate is the reference Rust RTR implementation — use it. |
+| `libc::IP_MINTTL` via raw setsockopt | `nix` crate's `SockOpt` abstraction | Use `nix` only if the project needs more than 2-3 raw socket options and the `unsafe` ceremony becomes repetitive. For a single GTSM call, the overhead of the `nix` dep is not justified. |
+| `iptrie` for VRP lookup (already installed) | `std::collections::HashMap` or `BTreeMap` | Use `HashMap`/`BTreeMap` only for the initial implementation or if the VRP table stays small (< 50K entries). For production-scale (500K+ IPv4 ROAs), `iptrie` longest-prefix-match is required. Since `iptrie` is already installed for the FIB, use it for the VRP table too. |
 
 ---
 
@@ -193,38 +230,31 @@ similar = "2.7"
 
 | Package | Compatible With | Notes |
 |---------|-----------------|-------|
-| `reedline` 0.46 | `tokio` 1 | reedline's `read_line()` is synchronous; run in `tokio::task::spawn_blocking` to avoid blocking the async runtime |
-| `similar` 2.7 | standalone (no dependencies) | No integration concerns |
-| `tokio::net::UdpSocket` | `socket2` 0.6 | Create socket with `socket2`, set TTL=255 + SO_REUSEADDR, convert to std, then `tokio::net::UdpSocket::from_std()` — this is the same pattern used for TCP-MD5 in `tcp_md5.rs` |
-
----
-
-## Cargo.toml Changes
-
-```toml
-# Add to [dependencies]
-reedline = "0.46"
-similar = "2.7"
-```
-
-No version bumps to existing crates. No new dev-dependencies.
+| `rpki` 0.19.2 | `tokio` ^1.0 | RTR client uses `tokio::io::{AsyncRead, AsyncWrite}` — compatible with `tokio` 1.x already in the project |
+| `rpki` 0.19.2 | `serde` 1 (optional) | `serde-support` feature not needed for RTR client usage |
+| `libc::IP_MINTTL` | Linux kernel ≥ 2.6.34 | `IP_MINTTL` was added in Linux 2.6.34 (2010). Ubuntu 22.04+ / Containerlab hosts are Linux 5.x+. No compatibility concern. |
+| `socket2::set_ttl_v4(255)` | `socket2` 0.6 (installed) | Already used for BFD TTL=255. No change. |
 
 ---
 
 ## Sources
 
-- [reedline 0.46 docs.rs](https://docs.rs/reedline/latest/reedline/) — Completer trait signature, DefaultCompleter, Reedline builder API (HIGH confidence)
-- [reedline lib.rs](https://lib.rs/crates/reedline) — Version 0.46.0 released 2026-02-28 confirmed (HIGH confidence)
-- [rustyline lib.rs](https://lib.rs/crates/rustyline) — Version 17.0.2 released 2025-10-04 confirmed (HIGH confidence)
-- [similar 2.7 docs.rs](https://docs.rs/similar/latest/similar/) — TextDiff::from_lines API confirmed (HIGH confidence)
-- [similar lib.rs](https://lib.rs/crates/similar) — Version 2.7.0 released January 2025 confirmed (HIGH confidence)
-- [toml_edit lib.rs](https://lib.rs/crates/toml_edit) — Version 0.25.5 released 2026-03-17 (HIGH confidence — not added to deps, documented for awareness)
-- [RFC 5880](https://datatracker.ietf.org/doc/html/rfc5880) — BFD packet format, state machine, timer negotiation (HIGH confidence — primary spec)
-- [RFC 5881](https://www.rfc-editor.org/rfc/rfc5881) — UDP port 3784, TTL=255, source port 49152–65535 requirements (HIGH confidence — primary spec)
-- [FRR BFD docs](https://docs.frrouting.org/en/latest/bfd.html) — BGP-BFD integration, `neighbor X bfd` config pattern, detect-multiplier/receive-interval defaults (HIGH confidence)
-- crates.io search for `bfd` — confirmed no usable BFD implementation exists in Rust ecosystem as of March 2026 (HIGH confidence)
+- [rpki 0.19.2 docs.rs — rtr module](https://docs.rs/rpki/0.19.2/rpki/rtr/index.html) — Client struct, PayloadTarget/PayloadUpdate traits confirmed (HIGH confidence)
+- [rpki 0.19.2 docs.rs — rtr client module](https://docs.rs/rpki/0.19.2/rpki/rtr/client/struct.Client.html) — `new()`, `run()`, type parameters, trait bounds confirmed (HIGH confidence)
+- [rpki-rs Changelog](https://github.com/NLnetLabs/rpki-rs/blob/main/Changelog.md) — Version 0.19.2 released 2026-01-29 confirmed (HIGH confidence)
+- [rpki-rs/src/rtr/payload.rs](https://github.com/NLnetLabs/rpki-rs/blob/main/src/rtr/payload.rs) — `RouteOrigin` fields (`MaxLenPrefix`, `Asn`) confirmed (HIGH confidence)
+- [socket2 docs.rs — Socket struct](https://docs.rs/socket2/latest/socket2/struct.Socket.html) — `set_ttl_v4()`, `set_unicast_hops_v6()` present; `IP_MINTTL` absent (HIGH confidence)
+- Linux headers `/usr/include/linux/in.h` — `IP_MINTTL = 21` confirmed on this host (HIGH confidence)
+- [RFC 5082](https://datatracker.ietf.org/doc/html/rfc5082) — GTSM: TTL=255 outbound, accept TTL ≥ 254 inbound for single-hop (HIGH confidence — primary spec)
+- [RFC 7911](https://www.rfc-editor.org/rfc/rfc7911.html) — Add-Path: capability code 69, 4-byte path ID prepended to NLRI (HIGH confidence — primary spec)
+- [RFC 9234](https://datatracker.ietf.org/doc/html/rfc9234) — BGP Roles: capability code 9, OTC attribute type 35 (HIGH confidence — primary spec)
+- [RFC 8203](https://www.rfc-editor.org/rfc/rfc8203.html) — Shutdown Communication: 1-byte len + UTF-8 in Cease NOTIFICATION Data (HIGH confidence — primary spec)
+- [RFC 6811](https://datatracker.ietf.org/doc/html/rfc6811) — ROV: Valid/Invalid/NotFound states, decision process preference (HIGH confidence — primary spec)
+- [Routinator RTR Service docs](https://routinator.docs.nlnetlabs.nl/en/stable/rtr-service.html) — Default port 3323, RTR v1 (RFC 8210) support confirmed (HIGH confidence)
+- [BIRD GTSM discussion](https://bird-users.network.narkive.com/DRXpkPiA/gtsm-ttl-security-rfc-5082-support) — BIRD uses `IP_MINTTL` via `setsockopt(s->fd, IPPROTO_IP, IP_MINTTL, &ttl, ...)` (MEDIUM confidence — mailing list)
+- [FRR BGP docs — GTSM](https://docs.frrouting.org/en/latest/bgp.html) — `neighbor X ttl-security hops 1` config pattern (HIGH confidence)
 
 ---
 
-*Stack research for: v2.2 CLI, config persistence, and BFD additions to OpenRouter*
+*Stack research for: v2.3 BGP Security & Path Diversity additions to OpenRouter*
 *Researched: 2026-03-23*
