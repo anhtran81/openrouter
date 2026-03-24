@@ -4,7 +4,7 @@ milestone: v2.3
 milestone_name: BGP Security & Path Diversity
 status: Ready to execute
 stopped_at: Completed 27-route-leak-prevention-01-PLAN.md
-last_updated: "2026-03-24T02:53:48.192Z"
+last_updated: "2026-03-24T03:04:38.685Z"
 progress:
   total_phases: 4
   completed_phases: 1
@@ -24,7 +24,7 @@ See: .planning/PROJECT.md (updated 2026-03-23)
 ## Current Position
 
 Phase: 27 (Route Leak Prevention) — EXECUTING
-Plan: 2 of 3
+Plan: 3 of 3
 
 ## Performance Metrics
 
@@ -45,6 +45,7 @@ Plan: 2 of 3
 | Phase 26-session-hardening P01 | 10 | 2 tasks | 7 files |
 | Phase 26 P02 | 35 | 2 tasks | 10 files |
 | Phase 27-route-leak-prevention P01 | 11 | 2 tasks | 8 files |
+| Phase 27-route-leak-prevention P01 | 7 | 2 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -65,6 +66,9 @@ Recent decisions affecting v2.3:
 - [Phase 27-route-leak-prevention]: BgpRole enum in config::types imported by bgp::capabilities — avoids circular dependency
 - [Phase 27-route-leak-prevention]: OTC match arm placed BEFORE _ fallthrough in parse_update — critical correctness constraint from RFC 9234
 - [Phase 27-route-leak-prevention]: OnlyToCustomer encodes with flags=0xC0 (OPTIONAL|TRANSITIVE) per RFC 9234 §4
+- [Phase 27-route-leak-prevention]: BgpRole enum in config::types imported by bgp::capabilities — avoids circular dependency
+- [Phase 27-route-leak-prevention]: OTC match arm placed BEFORE _ fallthrough in parse_update — type 35 must not flow through unknown-transitive path
+- [Phase 27-route-leak-prevention]: OnlyToCustomer encodes with flags=0xC0 (OPTIONAL|TRANSITIVE) per RFC 9234 §4
 
 ### Pending Todos
 
@@ -77,6 +81,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-24T02:53:48.183Z
+Last session: 2026-03-24T03:04:38.678Z
 Stopped at: Completed 27-route-leak-prevention-01-PLAN.md
 Resume file: None
