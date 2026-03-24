@@ -115,6 +115,11 @@ pub struct PeerConfig {
     /// When true, the router creates a BFD session to monitor link liveness.
     #[serde(default)]
     pub bfd: bool,
+    /// GTSM TTL security (RFC 5082). When true, sets IP_TTL=255 outbound and
+    /// IP_MINTTL=255 inbound on TCP sockets for this peer. IPv6 peers use
+    /// IPV6_MINHOPCOUNT=255 instead. Default false.
+    #[serde(default)]
+    pub ttl_security: bool,
 }
 
 fn default_connect_retry_interval() -> u64 { 30 }
@@ -699,6 +704,40 @@ addr = "2001:db8::1"
             }
             _ => panic!("unexpected variant"),
         }
+    }
+
+    // ── GTSM ttl_security config tests ──────────────────────────────────────
+
+    #[test]
+    fn ttl_security_defaults_to_false() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert!(!c.peers[0].ttl_security, "ttl_security should default to false");
+    }
+
+    #[test]
+    fn ttl_security_deserializes_true() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001\nttl_security=true";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert!(c.peers[0].ttl_security, "ttl_security should be true");
+    }
+
+    #[test]
+    fn ttl_security_round_trips_through_toml() {
+        let toml_str = r#"
+router_id = "10.0.0.1"
+local_as = 65000
+
+[[peers]]
+address = "10.0.0.2"
+remote_as = 65001
+ttl_security = true
+"#;
+        let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize");
+        assert!(config.peers[0].ttl_security);
+        let serialized = toml::to_string_pretty(&config).expect("should serialize");
+        let config2: RouterConfig = toml::from_str(&serialized).expect("round-trip deserialize");
+        assert!(config2.peers[0].ttl_security, "ttl_security should survive round-trip");
     }
 
     // ── IpAddr dual-stack PeerConfig tests ──────────────────────────────────

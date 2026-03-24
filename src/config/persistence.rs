@@ -200,6 +200,7 @@ mod tests {
             interface_index: None,
             admin_down: false,
             bfd: false,
+            ttl_security: false,
         });
         let diff = config_diff(&old, &new).unwrap();
         assert!(!diff.is_empty(), "diff should not be empty when peer is added");
