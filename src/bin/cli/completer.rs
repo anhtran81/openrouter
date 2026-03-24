@@ -26,10 +26,17 @@ impl RouterCompleter {
 
     /// Compute completions for exec mode.
     fn exec_completions(&self, tokens: &[&str], partial: &str) -> Vec<String> {
+        let peers = self
+            .peer_addrs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let peer_refs: Vec<&str> = peers.iter().map(|s| s.as_str()).collect();
+
         match tokens {
             // Root level
             [] => filter_candidates(
-                &["configure", "exit", "show", "write"],
+                &["clear", "configure", "exit", "show", "write"],
                 partial,
             ),
             ["show"] => filter_candidates(
@@ -40,6 +47,12 @@ impl RouterCompleter {
             ["show", "ip"] => filter_candidates(&["route"], partial),
             ["show", "ipv6"] => filter_candidates(&["route"], partial),
             ["show", "bfd"] => filter_candidates(&["peers"], partial),
+            // clear bgp peer completion
+            ["clear"] => filter_candidates(&["bgp"], partial),
+            ["clear", "bgp"] => filter_candidates(&["peer"], partial),
+            ["clear", "bgp", "peer"] => filter_candidates(&peer_refs, partial),
+            ["clear", "bgp", "peer", _] => filter_candidates(&["shutdown"], partial),
+            ["clear", "bgp", "peer", _, "shutdown"] => filter_candidates(&["reason"], partial),
             // Already fully specified or unknown path
             _ => vec![],
         }
@@ -159,7 +172,7 @@ mod tests {
         let suggestions = suggestion_values(c.complete("", 0));
         let mut sorted = suggestions.clone();
         sorted.sort();
-        assert_eq!(sorted, vec!["configure", "exit", "show", "write"]);
+        assert_eq!(sorted, vec!["clear", "configure", "exit", "show", "write"]);
     }
 
     #[test]

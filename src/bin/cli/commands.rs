@@ -1,6 +1,7 @@
 use openrouter::management::server::openrouter_v1::{
-    management_service_client::ManagementServiceClient, EditConfigRequest, GetBfdPeersRequest,
-    GetConfigRequest, GetRequest, RouterConfigProto, SaveConfigRequest, ShowDiffRequest,
+    management_service_client::ManagementServiceClient, ClearPeerRequest, EditConfigRequest,
+    GetBfdPeersRequest, GetConfigRequest, GetRequest, RouterConfigProto, SaveConfigRequest,
+    ShowDiffRequest,
 };
 use std::collections::HashMap;
 use tonic::transport::Channel;
@@ -142,6 +143,31 @@ async fn dispatch_exec(
                 Err(anyhow::anyhow!("% Save failed: {}", resp.error))
             }
         }
+        ["clear", "bgp", "peer", addr, "shutdown", "reason", rest @ ..] if !rest.is_empty() => {
+            let reason = rest.join(" ").trim_matches('"').to_string();
+            let peer_str = if addr.contains(':') { addr.to_string() } else { format!("{addr}:179") };
+            let resp = client.clear_peer(ClearPeerRequest {
+                peer_address: peer_str,
+                shutdown_reason: reason,
+            }).await?.into_inner();
+            if resp.success {
+                Ok(format!("Peer {} shutdown with reason sent.\n", addr))
+            } else {
+                Err(anyhow::anyhow!("% {}", resp.error))
+            }
+        }
+        ["clear", "bgp", "peer", addr, "shutdown"] => {
+            let peer_str = if addr.contains(':') { addr.to_string() } else { format!("{addr}:179") };
+            let resp = client.clear_peer(ClearPeerRequest {
+                peer_address: peer_str,
+                shutdown_reason: String::new(),
+            }).await?.into_inner();
+            if resp.success {
+                Ok(format!("Peer {} shutdown sent.\n", addr))
+            } else {
+                Err(anyhow::anyhow!("% {}", resp.error))
+            }
+        }
         ["configure", "terminal"] | ["conf", "t"] => {
             *mode = CliMode::Config;
             Ok("Entering configuration mode.\n".to_string())
@@ -239,6 +265,7 @@ pub fn help_for_context(tokens: &[&str], mode: CliMode) -> String {
         CliMode::Exec => match tokens {
             [] => &[
                 ("show", "Display system information"),
+                ("clear", "Clear BGP peer sessions (RFC 9003 shutdown communication)"),
                 ("configure", "Enter configuration mode (configure terminal)"),
                 ("write", "Save running config to disk"),
                 ("exit", "Exit the CLI"),
@@ -259,6 +286,15 @@ pub fn help_for_context(tokens: &[&str], mode: CliMode) -> String {
             ["show", "ip"] => &[("route", "IPv4 routing table")],
             ["show", "ipv6"] => &[("route", "IPv6 routing table")],
             ["show", "bfd"] => &[("peers", "BFD peer sessions")],
+            ["clear"] => &[("bgp", "BGP operations")],
+            ["clear", "bgp"] => &[("peer", "Clear a BGP peer session")],
+            ["clear", "bgp", "peer"] => &[("<address>", "IP address of the peer")],
+            ["clear", "bgp", "peer", _] => &[("shutdown", "Send Cease NOTIFICATION to peer")],
+            ["clear", "bgp", "peer", _, "shutdown"] => &[
+                ("reason", "Include RFC 9003 shutdown reason"),
+                ("<enter>", "Send Cease without reason"),
+            ],
+            ["clear", "bgp", "peer", _, "shutdown", "reason"] => &[("<text>", "Shutdown reason (e.g. \"maintenance window\")")],
             _ => &[],
         },
         CliMode::Config => match tokens {
@@ -336,6 +372,52 @@ mod tests {
             "expected no-completions: {}",
             output
         );
+    }
+
+    #[test]
+    fn test_clear_bgp_peer_token_parsing() {
+        // Verify "clear bgp peer 10.0.0.1 shutdown reason maintenance window" splits correctly
+        let line = "clear bgp peer 10.0.0.1 shutdown reason maintenance window";
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        assert_eq!(tokens[0], "clear");
+        assert_eq!(tokens[1], "bgp");
+        assert_eq!(tokens[2], "peer");
+        assert_eq!(tokens[3], "10.0.0.1");
+        assert_eq!(tokens[4], "shutdown");
+        assert_eq!(tokens[5], "reason");
+        // rest @ .. captures remaining tokens
+        let rest = &tokens[6..];
+        assert_eq!(rest.join(" "), "maintenance window");
+    }
+
+    #[test]
+    fn test_clear_bgp_peer_addr_formatting() {
+        // Verify IPv4 addr gets :179 appended, IPv6 with port stays as-is
+        let addr_v4 = "10.0.0.1";
+        let peer_str = if addr_v4.contains(':') { addr_v4.to_string() } else { format!("{addr_v4}:179") };
+        assert_eq!(peer_str, "10.0.0.1:179");
+
+        let addr_v6 = "[::1]:179";
+        let peer_str_v6 = if addr_v6.contains(':') { addr_v6.to_string() } else { format!("{addr_v6}:179") };
+        assert_eq!(peer_str_v6, "[::1]:179");
+    }
+
+    #[test]
+    fn test_help_clear_bgp() {
+        let output = help_for_context(&["clear", "bgp"], CliMode::Exec);
+        assert!(output.contains("peer"), "missing peer: {}", output);
+    }
+
+    #[test]
+    fn test_help_clear_root() {
+        let output = help_for_context(&["clear"], CliMode::Exec);
+        assert!(output.contains("bgp"), "missing bgp: {}", output);
+    }
+
+    #[test]
+    fn test_help_root_includes_clear() {
+        let output = help_for_context(&[], CliMode::Exec);
+        assert!(output.contains("clear"), "missing clear: {}", output);
     }
 
     #[test]

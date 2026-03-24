@@ -56,4 +56,10 @@ pub enum ManagementCommand {
     GetBfdPeers {
         reply_tx: oneshot::Sender<Vec<BfdPeerInfo>>,
     },
+    /// RFC 9003: Administratively shut down a peer with an optional shutdown reason.
+    ShutdownPeerWithReason {
+        peer_addr: std::net::SocketAddr,
+        reason: String,
+        reply_tx: oneshot::Sender<Result<(), String>>,
+    },
 }

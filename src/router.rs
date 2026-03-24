@@ -297,6 +297,23 @@ impl Router {
                                 }
                             });
                         }
+                        ManagementCommand::ShutdownPeerWithReason { peer_addr, reason, reply_tx } => {
+                            // Find the peer's active session command sender and send ShutdownWithReason
+                            if let Some(cmd_tx) = peer_cmd_txs.get(&peer_addr.ip()) {
+                                match cmd_tx.try_send(PeerCommand::ShutdownWithReason(reason)) {
+                                    Ok(()) => { let _ = reply_tx.send(Ok(())); }
+                                    Err(e) => {
+                                        let msg = format!("failed to send shutdown to peer {}: {}", peer_addr, e);
+                                        tracing::error!(%msg);
+                                        let _ = reply_tx.send(Err(msg));
+                                    }
+                                }
+                            } else {
+                                let msg = format!("peer {} has no active session", peer_addr);
+                                tracing::warn!(%msg);
+                                let _ = reply_tx.send(Err(msg));
+                            }
+                        }
                         ManagementCommand::GetOperationalState { reply_tx } => {
                             // Query Loc-RIB from RibManager via oneshot
                             let (loc_rib_tx, loc_rib_rx) = tokio::sync::oneshot::channel();
