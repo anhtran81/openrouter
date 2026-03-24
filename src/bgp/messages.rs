@@ -227,6 +227,13 @@ impl NotificationMessage {
         Self { error_code: 6, error_subcode: 10, data: vec![] }
     }
 
+    /// RFC 9234 §5: Role Mismatch — error code 2 (OPEN Message Error), subcode 11.
+    /// Sent when the received BGP Role capability value is incompatible with the local role.
+    /// Only used when strict_mode = true on either end.
+    pub fn role_mismatch() -> Self {
+        Self { error_code: 2, error_subcode: 11, data: vec![] }
+    }
+
     /// RFC 9003: Administrative Shutdown with optional UTF-8 reason.
     /// Wire: error_code=6, error_subcode=2, data = [reason_len (1 byte)] ++ reason_bytes.
     /// Reason is truncated to 255 bytes at a valid UTF-8 character boundary.
@@ -553,5 +560,25 @@ mod tests {
         data.extend_from_slice(&[0xFF, 0xFE, 0xFD]); // invalid UTF-8
         let msg = NotificationMessage { error_code: 6, error_subcode: 2, data };
         assert_eq!(msg.shutdown_reason(), None);
+    }
+
+    // ── Role Mismatch NOTIFICATION tests (RFC 9234) ───────────────────────────
+
+    #[test]
+    fn role_mismatch_has_error_code_2_subcode_11() {
+        let notif = NotificationMessage::role_mismatch();
+        assert_eq!(notif.error_code, 2, "role_mismatch should have error_code=2 (OPEN Message Error)");
+        assert_eq!(notif.error_subcode, 11, "role_mismatch should have error_subcode=11 (Role Mismatch)");
+        assert!(notif.data.is_empty(), "role_mismatch should have empty data");
+    }
+
+    #[test]
+    fn role_mismatch_round_trips_through_encode_decode() {
+        let notif = NotificationMessage::role_mismatch();
+        let encoded = notif.encode();
+        let decoded = NotificationMessage::decode(&encoded).expect("should decode role_mismatch");
+        assert_eq!(decoded.error_code, 2);
+        assert_eq!(decoded.error_subcode, 11);
+        assert!(decoded.data.is_empty());
     }
 }

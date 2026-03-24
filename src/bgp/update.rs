@@ -452,6 +452,16 @@ pub fn parse_update(payload: &[u8], _peer_is_ibgp: bool) -> Result<ParsedUpdate,
                     .collect();
                 Some(PathAttribute::ClusterList(ids))
             }
+            // RFC 9234 §4: OTC (Only To Customer) — MUST be caught here, never fall through to Unknown.
+            // This is the critical correctness constraint: OTC with type=35 and OPTIONAL|TRANSITIVE flags
+            // would otherwise be forwarded via Unknown passthrough, violating RFC 9234.
+            attr_type::OTC => {
+                if value.len() != 4 {
+                    return Err(UpdateParseError::AttributeDiscard);
+                }
+                let asn = u32::from_be_bytes([value[0], value[1], value[2], value[3]]);
+                Some(PathAttribute::OnlyToCustomer(asn))
+            }
             _ => {
                 // Unknown attribute: RFC 4271 §5.1.8 / RFC 7606 §3 rules
                 let is_optional   = flags.contains(AttrFlags::OPTIONAL);
@@ -1122,6 +1132,75 @@ mod tests {
             if value == &[0xDE, 0xAD]
         ));
         assert!(found, "Unknown attr should survive round-trip with same type_code, value, and PARTIAL bit");
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // OTC attribute (type 35) tests — RFC 9234 §4
+    // ─────────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn otc_parse_produces_only_to_customer() {
+        // flags=0xC0 (OPTIONAL|TRANSITIVE), type=35, len=4, ASN=65001
+        let value = 65001u32.to_be_bytes();
+        let otc = attr_tlv(0xC0, 35, &value);
+        let body = build_update_body(&[&otc], &[]);
+        let result = parse_update(&body, false).expect("OTC should parse successfully");
+        assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(asn) if *asn == 65001)),
+            "OTC should produce PathAttribute::OnlyToCustomer(65001)");
+    }
+
+    #[test]
+    fn otc_parse_does_not_produce_unknown() {
+        // OTC (type 35) with OPTIONAL|TRANSITIVE flags must NOT produce Unknown
+        let value = 65001u32.to_be_bytes();
+        let otc = attr_tlv(0xC0, 35, &value);
+        let body = build_update_body(&[&otc], &[]);
+        let result = parse_update(&body, false).expect("OTC should parse");
+        assert!(!result.attributes.iter().any(|a| matches!(a, PathAttribute::Unknown { type_code: 35, .. })),
+            "OTC type 35 must NOT produce PathAttribute::Unknown");
+    }
+
+    #[test]
+    fn otc_wrong_length_returns_attribute_discard() {
+        // OTC with 3-byte value (not 4 bytes) should return AttributeDiscard
+        let otc = attr_tlv(0xC0, 35, &[0x00, 0x00, 0xFF]); // 3 bytes, not 4
+        let body = build_update_body(&[&otc], &[]);
+        let result = parse_update(&body, false);
+        assert_eq!(result, Err(UpdateParseError::AttributeDiscard),
+            "OTC with wrong length should return AttributeDiscard");
+    }
+
+    #[test]
+    fn otc_encode_produces_correct_tlv() {
+        // OnlyToCustomer(65001) should encode to [0xC0, 35, 4, 0, 0, 253, 233]
+        // 65001 = 0x0000FDE9 = [0, 0, 253, 233]
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::OnlyToCustomer(65001)],
+            nlri: vec![],
+        };
+        let encoded = encode_update(&update);
+        // The attribute TLV starts after the 4-byte withdrawn/attr-len header
+        // Find the OTC bytes in the encoding:
+        // withdrawn_len(2) + attr_total_len(2) + flags(1) + type(1) + len(1) + value(4)
+        // We look for the pattern [0xC0, 35, 4] in the encoded bytes
+        let found = encoded.windows(3).any(|w| w == [0xC0, 35, 4]);
+        assert!(found, "OTC should encode with flags=0xC0, type=35, len=4; got: {:?}", encoded);
+    }
+
+    #[test]
+    fn otc_round_trip_preserves_asn() {
+        // OTC round-trip: encode OnlyToCustomer(200000) then parse back
+        let asn = 200000u32;
+        let original = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![PathAttribute::OnlyToCustomer(asn)],
+            nlri: vec![],
+        };
+        let encoded = encode_update(&original);
+        let parsed = parse_update(&encoded, false).expect("OTC round-trip should parse");
+        assert!(parsed.attributes.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(v) if *v == asn)),
+            "OTC ASN should survive round-trip");
     }
 
     // ─────────────────────────────────────────────────────────────────────
