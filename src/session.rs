@@ -186,6 +186,11 @@ async fn execute_actions(
                     .any(|c| matches!(c, Capability::EnhancedRouteRefresh));
                 let peer_supports_ipv6_unicast = peer_open.capabilities.iter()
                     .any(|c| matches!(c, Capability::MultiprotocolExtensions { afi: 2, safi: 1 }));
+                // RFC 9234: extract BGP Role the peer advertised in OPEN
+                let peer_bgp_role = peer_open.capabilities.iter().find_map(|c| match c {
+                    Capability::BgpRole(r) => Some(*r),
+                    _ => None,
+                });
                 // RFC 8538: record whether the established peer supports GR, for
                 // NOTIFICATION classification on session down.
                 session_state.peer_supports_gr = peer_supports_gr;
@@ -199,6 +204,7 @@ async fn execute_actions(
                     peer_supports_gr,
                     peer_supports_enhanced_route_refresh,
                     peer_supports_ipv6_unicast,
+                    peer_bgp_role,
                 });
                 session_state.remote_as = remote_as;
 
@@ -327,6 +333,8 @@ pub async fn peer_session_task(
         peer_socket,
         router_config.is_restarting,
         config.enable_ipv6,
+        config.bgp_role,
+        config.strict_mode,
     );
 
     let connect_retry_interval = Duration::from_secs(config.connect_retry_interval);

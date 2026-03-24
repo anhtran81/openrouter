@@ -137,6 +137,7 @@ mod tests {
             peer_supports_gr: false,
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: false,
+            peer_bgp_role: None,
         }
     }
 
@@ -360,6 +361,7 @@ mod tests {
                 peer_supports_gr: false,
                 peer_supports_enhanced_route_refresh: false,
                 peer_supports_ipv6_unicast: true,
+                peer_bgp_role: None,
             },
             received_at: Instant::now(),
             is_stale: false,
@@ -384,6 +386,7 @@ mod tests {
                 peer_supports_gr: false,
                 peer_supports_enhanced_route_refresh: false,
                 peer_supports_ipv6_unicast: true,
+                peer_bgp_role: None,
             },
             received_at: Instant::now(),
             is_stale: false,

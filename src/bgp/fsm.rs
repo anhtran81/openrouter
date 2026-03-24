@@ -82,6 +82,23 @@ pub enum Action {
     ReportSessionDown(SessionDownReason),
 }
 
+/// RFC 9234: Returns true if (local_role, peer_role) is a valid BGP Role pair.
+/// Valid pairs: Provider-Customer, Peer-Peer, RS-RSClient (and their reverses).
+pub fn is_compatible_role_pair(
+    local: crate::config::types::BgpRole,
+    peer: crate::config::types::BgpRole,
+) -> bool {
+    use crate::config::types::BgpRole;
+    matches!(
+        (local, peer),
+        (BgpRole::Provider, BgpRole::Customer)
+        | (BgpRole::Customer, BgpRole::Provider)
+        | (BgpRole::Peer, BgpRole::Peer)
+        | (BgpRole::Rs, BgpRole::RsClient)
+        | (BgpRole::RsClient, BgpRole::Rs)
+    )
+}
+
 /// Pure BGP FSM — no I/O, returns Vec<Action> for every event.
 pub struct Fsm {
     pub state: State,
@@ -96,6 +113,10 @@ pub struct Fsm {
     is_restarting: bool,
     /// Whether to advertise IPv6 unicast capability (AFI=2, SAFI=1) in OPEN.
     advertise_ipv6: bool,
+    /// RFC 9234: local BGP Role for role capability negotiation. None = no role advertised.
+    bgp_role: Option<crate::config::types::BgpRole>,
+    /// RFC 9234: strict mode. When true, reject peers that don't send a Role capability.
+    strict_mode: bool,
 }
 
 impl Fsm {
@@ -106,6 +127,8 @@ impl Fsm {
         peer_addr: SocketAddr,
         is_restarting: bool,
         advertise_ipv6: bool,
+        bgp_role: Option<crate::config::types::BgpRole>,
+        strict_mode: bool,
     ) -> Self {
         Self {
             state: State::Idle,
@@ -118,6 +141,8 @@ impl Fsm {
             peer_open: None,
             is_restarting,
             advertise_ipv6,
+            bgp_role,
+            strict_mode,
         }
     }
 
@@ -507,6 +532,10 @@ impl Fsm {
         });
         // RFC 7313: Enhanced Route Refresh
         caps.push(Capability::EnhancedRouteRefresh);
+        // RFC 9234: BGP Role capability (code 9) — included only when configured
+        if let Some(role) = self.bgp_role {
+            caps.push(Capability::BgpRole(role));
+        }
 
         OpenMessage::new(
             self.local_as,
@@ -537,6 +566,27 @@ impl Fsm {
                 data: vec![],
             });
         }
+        // RFC 9234: BGP Role capability validation
+        if let Some(local_role) = self.bgp_role {
+            use crate::bgp::capabilities::Capability;
+            let peer_role = msg.capabilities.iter().find_map(|c| match c {
+                Capability::BgpRole(r) => Some(*r),
+                _ => None,
+            });
+            match peer_role {
+                Some(pr) => {
+                    if !is_compatible_role_pair(local_role, pr) {
+                        return Err(crate::bgp::messages::NotificationMessage::role_mismatch());
+                    }
+                }
+                None => {
+                    if self.strict_mode {
+                        return Err(crate::bgp::messages::NotificationMessage::role_mismatch());
+                    }
+                    // Opportunistic: proceed without role enforcement
+                }
+            }
+        }
         Ok(())
     }
 
@@ -565,6 +615,8 @@ mod tests {
             "10.0.0.1:179".parse().unwrap(),
             false,
             false, // advertise_ipv6
+            None,  // bgp_role
+            false, // strict_mode
         )
     }
 
@@ -576,6 +628,8 @@ mod tests {
             "10.0.0.1:179".parse().unwrap(),
             false,
             false, // advertise_ipv6
+            None,  // bgp_role
+            false, // strict_mode
         )
     }
 
@@ -937,6 +991,8 @@ mod tests {
             "10.0.0.1:179".parse().unwrap(),
             true,  // is_restarting
             false, // advertise_ipv6
+            None,  // bgp_role
+            false, // strict_mode
         );
         let open = fsm.build_open();
         let gr = open.capabilities.iter().find_map(|c| {
@@ -959,6 +1015,8 @@ mod tests {
             "10.0.0.1:179".parse().unwrap(),
             false, // is_restarting
             false, // advertise_ipv6
+            None,  // bgp_role
+            false, // strict_mode
         );
         let open = fsm.build_open();
         let gr = open.capabilities.iter().find_map(|c| {
@@ -1012,7 +1070,9 @@ mod tests {
             Duration::from_secs(90),
             "10.0.0.1:179".parse().unwrap(),
             false,
-            true, // advertise_ipv6
+            true,  // advertise_ipv6
+            None,  // bgp_role
+            false, // strict_mode
         )
     }
 
@@ -1125,6 +1185,7 @@ mod tests {
             peer_supports_gr: false,
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: false,
+            peer_bgp_role: None,
         };
         assert!(!info.peer_supports_gr);
         assert!(!info.peer_supports_enhanced_route_refresh);
@@ -1157,5 +1218,168 @@ mod tests {
         ];
         let has_ipv6 = caps.iter().any(|c| matches!(c, Capability::MultiprotocolExtensions { afi: 2, safi: 1 }));
         assert!(!has_ipv6);
+    }
+
+    // ── BGP Role capability tests (RFC 9234) ──────────────────────────────────
+
+    fn make_fsm_with_role(role: crate::config::types::BgpRole) -> Fsm {
+        Fsm::new(
+            65000,
+            Ipv4Addr::new(10, 0, 0, 2),
+            Duration::from_secs(90),
+            "10.0.0.1:179".parse().unwrap(),
+            false,
+            false,
+            Some(role),
+            false,
+        )
+    }
+
+    fn make_fsm_with_role_strict(role: crate::config::types::BgpRole) -> Fsm {
+        Fsm::new(
+            65000,
+            Ipv4Addr::new(10, 0, 0, 2),
+            Duration::from_secs(90),
+            "10.0.0.1:179".parse().unwrap(),
+            false,
+            false,
+            Some(role),
+            true,
+        )
+    }
+
+    fn peer_open_with_role(hold_time: u16, role: crate::config::types::BgpRole) -> crate::bgp::messages::OpenMessage {
+        use crate::bgp::capabilities::Capability;
+        crate::bgp::messages::OpenMessage {
+            version: 4,
+            my_as: 65001,
+            hold_time,
+            bgp_id: Ipv4Addr::new(10, 0, 0, 1),
+            capabilities: vec![
+                Capability::FourOctetAsn(65001),
+                Capability::BgpRole(role),
+            ],
+        }
+    }
+
+    fn peer_open_no_role(hold_time: u16) -> crate::bgp::messages::OpenMessage {
+        use crate::bgp::capabilities::Capability;
+        crate::bgp::messages::OpenMessage {
+            version: 4,
+            my_as: 65001,
+            hold_time,
+            bgp_id: Ipv4Addr::new(10, 0, 0, 1),
+            capabilities: vec![Capability::FourOctetAsn(65001)],
+        }
+    }
+
+    #[test]
+    fn build_open_includes_bgp_role_when_configured() {
+        use crate::bgp::capabilities::Capability;
+        use crate::config::types::BgpRole;
+        let fsm = make_fsm_with_role(BgpRole::Provider);
+        let open = fsm.build_open();
+        let role_cap = open.capabilities.iter().find_map(|c| {
+            if let Capability::BgpRole(r) = c { Some(*r) } else { None }
+        });
+        assert_eq!(role_cap, Some(BgpRole::Provider), "build_open must include BgpRole(Provider) when configured");
+    }
+
+    #[test]
+    fn build_open_omits_bgp_role_when_not_configured() {
+        use crate::bgp::capabilities::Capability;
+        let fsm = make_fsm(); // bgp_role = None
+        let open = fsm.build_open();
+        let has_role = open.capabilities.iter().any(|c| matches!(c, Capability::BgpRole(_)));
+        assert!(!has_role, "build_open must NOT include BgpRole when bgp_role=None");
+    }
+
+    #[test]
+    fn compatible_role_provider_customer() {
+        use crate::config::types::BgpRole;
+        assert!(is_compatible_role_pair(BgpRole::Provider, BgpRole::Customer));
+        assert!(is_compatible_role_pair(BgpRole::Customer, BgpRole::Provider));
+    }
+
+    #[test]
+    fn compatible_role_peer_peer() {
+        use crate::config::types::BgpRole;
+        assert!(is_compatible_role_pair(BgpRole::Peer, BgpRole::Peer));
+    }
+
+    #[test]
+    fn compatible_role_rs_rs_client() {
+        use crate::config::types::BgpRole;
+        assert!(is_compatible_role_pair(BgpRole::Rs, BgpRole::RsClient));
+        assert!(is_compatible_role_pair(BgpRole::RsClient, BgpRole::Rs));
+    }
+
+    #[test]
+    fn incompatible_role_provider_provider() {
+        use crate::config::types::BgpRole;
+        assert!(!is_compatible_role_pair(BgpRole::Provider, BgpRole::Provider));
+    }
+
+    #[test]
+    fn incompatible_role_customer_customer() {
+        use crate::config::types::BgpRole;
+        assert!(!is_compatible_role_pair(BgpRole::Customer, BgpRole::Customer));
+    }
+
+    #[test]
+    fn incompatible_role_provider_peer() {
+        use crate::config::types::BgpRole;
+        assert!(!is_compatible_role_pair(BgpRole::Provider, BgpRole::Peer));
+        assert!(!is_compatible_role_pair(BgpRole::Peer, BgpRole::Provider));
+    }
+
+    #[test]
+    fn validate_open_role_mismatch_returns_err() {
+        use crate::config::types::BgpRole;
+        // Provider-Provider is incompatible
+        let fsm = make_fsm_with_role(BgpRole::Provider);
+        let result = fsm.validate_open(&peer_open_with_role(90, BgpRole::Provider));
+        assert!(result.is_err(), "Provider-Provider must return Err(role_mismatch)");
+        let notif = result.unwrap_err();
+        assert_eq!(notif.error_code, 2, "role_mismatch error_code must be 2");
+        assert_eq!(notif.error_subcode, 11, "role_mismatch error_subcode must be 11");
+    }
+
+    #[test]
+    fn validate_open_compatible_role_returns_ok() {
+        use crate::config::types::BgpRole;
+        // Provider-Customer is compatible
+        let fsm = make_fsm_with_role(BgpRole::Provider);
+        let result = fsm.validate_open(&peer_open_with_role(90, BgpRole::Customer));
+        assert!(result.is_ok(), "Provider-Customer must return Ok");
+    }
+
+    #[test]
+    fn validate_open_opportunistic_no_role_returns_ok() {
+        use crate::config::types::BgpRole;
+        // Local has role, peer has no Role capability → opportunistic mode → Ok
+        let fsm = make_fsm_with_role(BgpRole::Provider);
+        let result = fsm.validate_open(&peer_open_no_role(90));
+        assert!(result.is_ok(), "Opportunistic mode: peer without Role cap must be Ok (strict_mode=false)");
+    }
+
+    #[test]
+    fn validate_open_strict_mode_no_role_returns_err() {
+        use crate::config::types::BgpRole;
+        // Local has role + strict_mode, peer has no Role capability → Err
+        let fsm = make_fsm_with_role_strict(BgpRole::Provider);
+        let result = fsm.validate_open(&peer_open_no_role(90));
+        assert!(result.is_err(), "Strict mode: peer without Role cap must return Err");
+        let notif = result.unwrap_err();
+        assert_eq!(notif.error_code, 2);
+        assert_eq!(notif.error_subcode, 11);
+    }
+
+    #[test]
+    fn validate_open_no_local_role_skips_role_check() {
+        // Local has no role → no role checking at all → Ok regardless
+        let fsm = make_fsm(); // bgp_role=None
+        let result = fsm.validate_open(&peer_open_no_role(90));
+        assert!(result.is_ok(), "No local role → no role checking → Ok");
     }
 }

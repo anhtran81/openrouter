@@ -32,6 +32,8 @@ pub struct PeerInfo {
     pub peer_supports_enhanced_route_refresh: bool,
     /// Whether the peer advertised MultiprotocolExtensions (AFI=2, SAFI=1) in its OPEN.
     pub peer_supports_ipv6_unicast: bool,
+    /// RFC 9234: BGP Role the peer advertised in its OPEN (None if not advertised).
+    pub peer_bgp_role: Option<crate::config::types::BgpRole>,
 }
 
 /// A BGP route stored in one of the RIB tables.
@@ -227,6 +229,7 @@ mod tests {
             peer_supports_gr: false,
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: false,
+            peer_bgp_role: None,
         }
     }
 
@@ -353,6 +356,7 @@ mod tests {
             peer_supports_gr: false,
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: true,
+            peer_bgp_role: None,
         }
     }
 

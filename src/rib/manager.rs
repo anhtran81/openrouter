@@ -1712,6 +1712,7 @@ mod tests {
             peer_supports_gr: false,
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: false,
+            peer_bgp_role: None,
         }
     }
 
@@ -3943,6 +3944,7 @@ mod soft_reconfig_tests {
                 peer_supports_gr: false,
                 peer_supports_enhanced_route_refresh: false,
                 peer_supports_ipv6_unicast: false,
+                peer_bgp_role: None,
             },
             received_at: Instant::now(),
                 is_stale: false,
@@ -4053,6 +4055,7 @@ mod route_refresh_tests {
             peer_supports_gr: false,
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: false,
+            peer_bgp_role: None,
         };
         mgr.peer_senders.insert(rr_peer(), peer_tx);
         mgr.peer_capabilities.insert(rr_peer(), info);
@@ -4076,6 +4079,7 @@ mod route_refresh_tests {
                 peer_supports_gr: false,
                 peer_supports_enhanced_route_refresh: false,
                 peer_supports_ipv6_unicast: false,
+                peer_bgp_role: None,
             },
             received_at: Instant::now(),
                 is_stale: false,
@@ -4221,6 +4225,7 @@ mod mrai_tests {
             peer_supports_gr: false,
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: false,
+            peer_bgp_role: None,
         }
     }
 
@@ -4722,6 +4727,7 @@ mod gr_tests {
             peer_supports_gr: true,
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: false,
+            peer_bgp_role: None,
         }
     }
 
@@ -5214,6 +5220,7 @@ mod gr_tests {
             peer_supports_gr: true,
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: true,
+            peer_bgp_role: None,
         }
     }
 
@@ -5441,6 +5448,7 @@ mod ipv6_pipeline_tests {
             peer_supports_gr: false,
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: ipv6,
+            peer_bgp_role: None,
         }
     }
 
@@ -5618,6 +5626,7 @@ mod ipv6_pipeline_tests {
                 peer_supports_gr: false,
                 peer_supports_enhanced_route_refresh: false,
                 peer_supports_ipv6_unicast: true,
+                peer_bgp_role: None,
             },
             received_at: Instant::now(),
             is_stale: false,
@@ -5868,6 +5877,7 @@ mod ipv6_pipeline_tests {
             peer_supports_gr: false,
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: true,
+            peer_bgp_role: None,
         };
         let bird_info = PeerInfo {
             peer_addr: peer_bird,
@@ -5878,6 +5888,7 @@ mod ipv6_pipeline_tests {
             peer_supports_gr: false,
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: true,
+            peer_bgp_role: None,
         };
         mgr.peer_capabilities.insert(peer_bird, bird_info);
         mgr.peer_capabilities.insert(peer_frr, frr_info.clone());
@@ -6084,6 +6095,7 @@ mod ipv6_pipeline_tests {
             peer_supports_gr: false,
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: true,
+            peer_bgp_role: None,
         });
         mgr.mrai_last_flush.insert(peer_xrd,
             tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
@@ -6113,6 +6125,7 @@ mod ipv6_pipeline_tests {
                 peer_supports_gr: false,
                 peer_supports_enhanced_route_refresh: false,
                 peer_supports_ipv6_unicast: true,
+                peer_bgp_role: None,
             },
             received_at: Instant::now(),
             is_stale: false,
@@ -6216,6 +6229,7 @@ mod get_gr_state_tests {
             peer_supports_gr: true,
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: false,
+            peer_bgp_role: None,
         }
     }
 
@@ -6329,6 +6343,7 @@ mod v6_fib_tests {
             peer_supports_gr: false,
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: true,
+            peer_bgp_role: None,
         }
     }
 
