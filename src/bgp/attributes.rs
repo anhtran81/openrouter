@@ -30,6 +30,8 @@ pub mod attr_type {
     pub const LARGE_COMMUNITY: u8 = 32;
     pub const MP_REACH_NLRI: u8   = 14;
     pub const MP_UNREACH_NLRI: u8 = 15;
+    /// RFC 9234 §4: Only To Customer attribute type code.
+    pub const OTC: u8             = 35;
 }
 
 pub mod community {
@@ -117,6 +119,10 @@ pub enum PathAttribute {
         safi: u8,
         withdrawn: Vec<Ipv6Network>,
     },
+    /// RFC 9234 §4: Only To Customer — carries the ASN of the last AS that set this attribute.
+    /// Flags: OPTIONAL | TRANSITIVE (0xC0). Type code: 35.
+    /// Prevents route leaks by marking routes that have been sent to a customer.
+    OnlyToCustomer(u32),
     /// Unknown attribute — preserved for optional-transitive forwarding.
     Unknown { flags: u8, type_code: u8, value: Vec<u8> },
 }

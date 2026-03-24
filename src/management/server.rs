@@ -257,6 +257,8 @@ pub fn router_config_from_proto(proto: openrouter_v1::RouterConfigProto) -> Resu
             interface_index: None,       // not in proto — TOML-only config, default None
             bfd: false,                  // not in proto — TOML-only config, default false
             ttl_security: false,         // not in proto — TOML-only config, default false
+            bgp_role: None,              // not in proto — TOML-only config, default None
+            strict_mode: false,          // not in proto — TOML-only config, default false
         })
     }).collect::<Result<Vec<_>, _>>()?;
     Ok(crate::config::types::RouterConfig {

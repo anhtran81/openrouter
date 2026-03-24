@@ -716,6 +716,14 @@ fn encode_attribute(attr: &PathAttribute) -> Vec<u8> {
                 &value,
             )
         }
+        PathAttribute::OnlyToCustomer(asn) => {
+            // RFC 9234 §4: OTC is OPTIONAL | TRANSITIVE (0xC0), type code 35, 4-byte BE ASN
+            encode_attr_tlv(
+                (AttrFlags::OPTIONAL | AttrFlags::TRANSITIVE).bits(),
+                attr_type::OTC,
+                &asn.to_be_bytes(),
+            )
+        }
         PathAttribute::Unknown { flags, type_code, value } => {
             encode_attr_tlv(*flags, *type_code, value)
         }

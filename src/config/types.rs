@@ -6,6 +6,19 @@ use std::net::Ipv6Addr;
 use ipnetwork::Ipv4Network;
 use ipnetwork::Ipv6Network;
 
+/// RFC 9234 §2 — BGP Role values for route leak prevention.
+/// Used in the BGP Role capability (code 9) and OTC attribute enforcement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BgpRole {
+    Provider  = 0,
+    Rs        = 1,
+    #[serde(rename = "rs_client")]
+    RsClient  = 2,
+    Customer  = 3,
+    Peer      = 4,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RouterConfig {
     pub router_id: Ipv4Addr,
@@ -120,6 +133,13 @@ pub struct PeerConfig {
     /// IPV6_MINHOPCOUNT=255 instead. Default false.
     #[serde(default)]
     pub ttl_security: bool,
+    /// RFC 9234 BGP Role for this peer session. None = no role capability advertised.
+    #[serde(default)]
+    pub bgp_role: Option<BgpRole>,
+    /// RFC 9234 strict mode. When true, session is torn down on role mismatch.
+    /// Requires bgp_role to be set. Default false.
+    #[serde(default)]
+    pub strict_mode: bool,
 }
 
 fn default_connect_retry_interval() -> u64 { 30 }
@@ -704,6 +724,50 @@ addr = "2001:db8::1"
             }
             _ => panic!("unexpected variant"),
         }
+    }
+
+    // ── BGP Role config tests (RFC 9234) ─────────────────────────────────────
+
+    #[test]
+    fn bgp_role_defaults_to_none() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert_eq!(c.peers[0].bgp_role, None, "bgp_role should default to None");
+    }
+
+    #[test]
+    fn strict_mode_defaults_to_false() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert!(!c.peers[0].strict_mode, "strict_mode should default to false");
+    }
+
+    #[test]
+    fn bgp_role_customer_deserializes() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001\nbgp_role=\"customer\"";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert_eq!(c.peers[0].bgp_role, Some(BgpRole::Customer));
+    }
+
+    #[test]
+    fn bgp_role_provider_deserializes() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001\nbgp_role=\"provider\"";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert_eq!(c.peers[0].bgp_role, Some(BgpRole::Provider));
+    }
+
+    #[test]
+    fn bgp_role_rs_client_deserializes() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001\nbgp_role=\"rs_client\"";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert_eq!(c.peers[0].bgp_role, Some(BgpRole::RsClient));
+    }
+
+    #[test]
+    fn strict_mode_true_deserializes() {
+        let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001\nstrict_mode=true";
+        let c: RouterConfig = toml::from_str(toml).unwrap();
+        assert!(c.peers[0].strict_mode, "strict_mode should be true");
     }
 
     // ── GTSM ttl_security config tests ──────────────────────────────────────

@@ -1,4 +1,5 @@
 use thiserror::Error;
+use crate::config::types::BgpRole;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Capability {
@@ -16,6 +17,8 @@ pub enum Capability {
     },
     /// RFC 7313 Enhanced Route Refresh capability (code 70), zero-length value.
     EnhancedRouteRefresh,
+    /// RFC 9234 BGP Role capability (code 9), 1-byte value: 0=Provider, 1=RS, 2=RS-Client, 3=Customer, 4=Peer.
+    BgpRole(BgpRole),
     // Unknown codes are silently skipped -- not stored
 }
 
@@ -88,6 +91,25 @@ pub fn parse_capabilities(mut data: &[u8]) -> Result<Vec<Capability>, Capability
                             caps.push(Capability::FourOctetAsn(asn));
                         }
                     }
+                    9 => {
+                        // RFC 9234: BGP Role capability, 1-byte value
+                        if cap_len == 1 {
+                            let role = match cap_value[0] {
+                                0 => Some(BgpRole::Provider),
+                                1 => Some(BgpRole::Rs),
+                                2 => Some(BgpRole::RsClient),
+                                3 => Some(BgpRole::Customer),
+                                4 => Some(BgpRole::Peer),
+                                _ => {
+                                    tracing::debug!(value = cap_value[0], "ignoring unknown BGP Role value");
+                                    None
+                                }
+                            };
+                            if let Some(r) = role {
+                                caps.push(Capability::BgpRole(r));
+                            }
+                        }
+                    }
                     70 => {
                         // RFC 7313: Enhanced Route Refresh, zero-length
                         caps.push(Capability::EnhancedRouteRefresh);
@@ -144,6 +166,11 @@ pub fn encode_capabilities(caps: &[Capability]) -> Vec<u8> {
             Capability::EnhancedRouteRefresh => {
                 inner.push(70u8);
                 inner.push(0u8);
+            }
+            Capability::BgpRole(role) => {
+                inner.push(9u8);  // code
+                inner.push(1u8);  // length: 1 byte
+                inner.push(*role as u8);
             }
         }
     }
@@ -339,6 +366,71 @@ mod tests {
                 && afis.contains(&(1, 1, false))
                 && afis.contains(&(2, 1, false))
         ));
+    }
+
+    // ── BGP Role capability (code 9) tests (RFC 9234) ────────────────────────
+
+    #[test]
+    fn bgp_role_provider_encodes_to_0() {
+        // Capability::BgpRole(Provider) encodes as [2, 3, 9, 1, 0]
+        // param_type=2, param_len=3, cap_code=9, cap_len=1, role=0
+        let result = encode_capabilities(&[Capability::BgpRole(BgpRole::Provider)]);
+        assert_eq!(result, vec![2u8, 3, 9, 1, 0]);
+    }
+
+    #[test]
+    fn bgp_role_customer_encodes_to_3() {
+        // Capability::BgpRole(Customer) encodes as [2, 3, 9, 1, 3]
+        let result = encode_capabilities(&[Capability::BgpRole(BgpRole::Customer)]);
+        assert_eq!(result, vec![2u8, 3, 9, 1, 3]);
+    }
+
+    #[test]
+    fn bgp_role_all_values_round_trip() {
+        let roles = [
+            BgpRole::Provider,
+            BgpRole::Rs,
+            BgpRole::RsClient,
+            BgpRole::Customer,
+            BgpRole::Peer,
+        ];
+        for role in &roles {
+            let encoded = encode_capabilities(&[Capability::BgpRole(*role)]);
+            let decoded = parse_capabilities(&encoded).expect("should parse");
+            assert_eq!(decoded, vec![Capability::BgpRole(*role)], "round-trip failed for {:?}", role);
+        }
+    }
+
+    #[test]
+    fn bgp_role_unknown_value_is_skipped() {
+        // code=9, len=1, value=5 (unknown role)
+        let data = [
+            2u8, // param type = Capabilities
+            3u8, // param len = 3
+            9u8, // cap code = BgpRole
+            1u8, // cap len = 1
+            5u8, // unknown role value
+        ];
+        let result = parse_capabilities(&data).expect("should not error");
+        assert!(result.is_empty(), "unknown role value should be silently skipped");
+    }
+
+    #[test]
+    fn bgp_role_rs_encodes_to_1() {
+        let result = encode_capabilities(&[Capability::BgpRole(BgpRole::Rs)]);
+        assert_eq!(result, vec![2u8, 3, 9, 1, 1]);
+    }
+
+    #[test]
+    fn bgp_role_rs_client_encodes_to_2() {
+        let result = encode_capabilities(&[Capability::BgpRole(BgpRole::RsClient)]);
+        assert_eq!(result, vec![2u8, 3, 9, 1, 2]);
+    }
+
+    #[test]
+    fn bgp_role_peer_encodes_to_4() {
+        let result = encode_capabilities(&[Capability::BgpRole(BgpRole::Peer)]);
+        assert_eq!(result, vec![2u8, 3, 9, 1, 4]);
     }
 
     // ── Hard Reset (RFC 8538 N bit) tests ────────────────────────────────────
