@@ -111,9 +111,11 @@ impl Router {
         struct PeerRuntimeState {
             session_state: String,
             negotiated_hold_time_secs: u32,
+            /// RFC 9003: last received shutdown reason from peer Cease NOTIFICATION.
+            last_shutdown_reason: Option<String>,
         }
         let mut peer_states: HashMap<IpAddr, PeerRuntimeState> = current_config.peers.iter()
-            .map(|p| (p.address, PeerRuntimeState { session_state: "Idle".to_string(), negotiated_hold_time_secs: 0 }))
+            .map(|p| (p.address, PeerRuntimeState { session_state: "Idle".to_string(), negotiated_hold_time_secs: 0, last_shutdown_reason: None }))
             .collect();
 
         // Track active peer session command senders for BFD-triggered teardowns.
@@ -130,14 +132,19 @@ impl Router {
                             peer_states.insert(peer_addr.ip(), PeerRuntimeState {
                                 session_state: "Established".to_string(),
                                 negotiated_hold_time_secs: negotiated_hold_time.as_secs() as u32,
+                                last_shutdown_reason: None,
                             });
                             peer_cmd_txs.insert(peer_addr.ip(), cmd_tx);
                         }
-                        PeerEvent::SessionDown { peer_addr, reason } => {
+                        PeerEvent::SessionDown { peer_addr, reason, shutdown_reason } => {
                             tracing::info!(?peer_addr, ?reason, "session down (Router coordinator)");
+                            // Preserve last_shutdown_reason from previous session if new one is None
+                            let prev_shutdown_reason = peer_states.get(&peer_addr.ip())
+                                .and_then(|s| s.last_shutdown_reason.clone());
                             peer_states.insert(peer_addr.ip(), PeerRuntimeState {
                                 session_state: "Idle".to_string(),
                                 negotiated_hold_time_secs: 0,
+                                last_shutdown_reason: shutdown_reason.or(prev_shutdown_reason),
                             });
                             peer_cmd_txs.remove(&peer_addr.ip());
                             let _ = rib_tx.try_send(RibCommand::PeerDown { peer: peer_addr, reason });
@@ -290,6 +297,23 @@ impl Router {
                                 }
                             });
                         }
+                        ManagementCommand::ShutdownPeerWithReason { peer_addr, reason, reply_tx } => {
+                            // Find the peer's active session command sender and send ShutdownWithReason
+                            if let Some(cmd_tx) = peer_cmd_txs.get(&peer_addr.ip()) {
+                                match cmd_tx.try_send(PeerCommand::ShutdownWithReason(reason)) {
+                                    Ok(()) => { let _ = reply_tx.send(Ok(())); }
+                                    Err(e) => {
+                                        let msg = format!("failed to send shutdown to peer {}: {}", peer_addr, e);
+                                        tracing::error!(%msg);
+                                        let _ = reply_tx.send(Err(msg));
+                                    }
+                                }
+                            } else {
+                                let msg = format!("peer {} has no active session", peer_addr);
+                                tracing::warn!(%msg);
+                                let _ = reply_tx.send(Err(msg));
+                            }
+                        }
                         ManagementCommand::GetOperationalState { reply_tx } => {
                             // Query Loc-RIB from RibManager via oneshot
                             let (loc_rib_tx, loc_rib_rx) = tokio::sync::oneshot::channel();
@@ -334,6 +358,7 @@ impl Router {
                                         stalepath_timer_remaining: stalepath_remaining,
                                         gr_state,
                                         tcp_md5_enabled: p.password.is_some(),
+                                        last_shutdown_reason: runtime.and_then(|r| r.last_shutdown_reason.clone()),
                                     }
                                 }).collect(),
                                 loc_rib: loc_rib_entries.into_iter().map(|(prefix, route)| {

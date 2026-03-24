@@ -227,6 +227,46 @@ impl NotificationMessage {
         Self { error_code: 6, error_subcode: 10, data: vec![] }
     }
 
+    /// RFC 9003: Administrative Shutdown with optional UTF-8 reason.
+    /// Wire: error_code=6, error_subcode=2, data = [reason_len (1 byte)] ++ reason_bytes.
+    /// Reason is truncated to 255 bytes at a valid UTF-8 character boundary.
+    pub fn administrative_shutdown_with_reason(reason: &str) -> Self {
+        let bytes = reason.as_bytes();
+        let len = if bytes.len() <= 255 {
+            bytes.len()
+        } else {
+            let mut end = 255;
+            while end > 0 && !reason.is_char_boundary(end) {
+                end -= 1;
+            }
+            end
+        };
+        let mut data = Vec::with_capacity(1 + len);
+        data.push(len as u8);
+        data.extend_from_slice(&bytes[..len]);
+        Self { error_code: 6, error_subcode: 2, data }
+    }
+
+    /// RFC 9003: Administrative Reset with optional UTF-8 reason (subcode 4).
+    pub fn administrative_reset_with_reason(reason: &str) -> Self {
+        let mut msg = Self::administrative_shutdown_with_reason(reason);
+        msg.error_subcode = 4;
+        msg
+    }
+
+    /// RFC 9003: Decode shutdown reason from Cease NOTIFICATION data.
+    /// Returns Some(reason) if error_code=6, subcode in {2,4}, data has valid length+UTF-8.
+    pub fn shutdown_reason(&self) -> Option<String> {
+        if self.error_code != 6 { return None; }
+        if self.error_subcode != 2 && self.error_subcode != 4 { return None; }
+        if self.data.is_empty() { return None; }
+        let reason_len = self.data[0] as usize;
+        if self.data.len() < 1 + reason_len { return None; }
+        std::str::from_utf8(&self.data[1..1 + reason_len])
+            .ok()
+            .map(|s| s.to_string())
+    }
+
     /// Encode to bytes (payload after header).
     /// Wire format: 1 byte error_code, 1 byte error_subcode, N bytes data
     pub fn encode(&self) -> Vec<u8> {
@@ -435,5 +475,83 @@ mod tests {
         assert!(NotificationMessage { error_code: 6, error_subcode: 6, data: vec![] }.is_hard_reset());
         assert!(!NotificationMessage { error_code: 6, error_subcode: 5, data: vec![] }.is_hard_reset());
         assert!(!NotificationMessage { error_code: 5, error_subcode: 6, data: vec![] }.is_hard_reset());
+    }
+
+    // ── RFC 9003 Shutdown Communication tests ─────────────────────────────────
+
+    #[test]
+    fn test_shutdown_with_reason_encode_decode() {
+        let msg = NotificationMessage::administrative_shutdown_with_reason("maintenance window");
+        assert_eq!(msg.error_code, 6);
+        assert_eq!(msg.error_subcode, 2);
+        // data[0] = length byte = 18, followed by "maintenance window" bytes
+        assert_eq!(msg.data[0], 18u8);
+        assert_eq!(&msg.data[1..], b"maintenance window");
+        assert_eq!(msg.shutdown_reason(), Some("maintenance window".to_string()));
+    }
+
+    #[test]
+    fn test_administrative_reset_with_reason() {
+        let msg = NotificationMessage::administrative_reset_with_reason("reconfig");
+        assert_eq!(msg.error_code, 6);
+        assert_eq!(msg.error_subcode, 4);
+        assert_eq!(msg.shutdown_reason(), Some("reconfig".to_string()));
+    }
+
+    #[test]
+    fn test_shutdown_reason_empty_data() {
+        // cease() has error_subcode=4 but empty data — should return None
+        let msg = NotificationMessage::cease();
+        assert_eq!(msg.shutdown_reason(), None);
+    }
+
+    #[test]
+    fn test_shutdown_reason_non_cease() {
+        // hold_timer_expired (error_code=4) should return None
+        let msg = NotificationMessage::hold_timer_expired();
+        assert_eq!(msg.shutdown_reason(), None);
+    }
+
+    #[test]
+    fn test_shutdown_reason_malformed() {
+        // data claims reason_len=10 but only 1 byte present — return None
+        let msg = NotificationMessage { error_code: 6, error_subcode: 2, data: vec![10] };
+        assert_eq!(msg.shutdown_reason(), None);
+    }
+
+    #[test]
+    fn test_shutdown_reason_truncation() {
+        // 300-byte ASCII reason — must truncate to 255 bytes
+        let long_reason = "x".repeat(300);
+        let msg = NotificationMessage::administrative_shutdown_with_reason(&long_reason);
+        assert_eq!(msg.data[0], 255u8);
+        assert_eq!(msg.data.len(), 256); // 1 length byte + 255 data bytes
+        assert_eq!(msg.shutdown_reason(), Some("x".repeat(255)));
+    }
+
+    #[test]
+    fn test_shutdown_reason_utf8_truncation() {
+        // Each '€' is 3 bytes. 85 × 3 = 255 exactly, 86 × 3 = 258 > 255.
+        // So 300 bytes of '€' (100 chars) must truncate at char boundary to 255 bytes = 85 chars.
+        let euro_reason = "€".repeat(100); // 100 × 3 = 300 bytes
+        let msg = NotificationMessage::administrative_shutdown_with_reason(&euro_reason);
+        let len = msg.data[0] as usize;
+        // Must be a valid char boundary (multiple of 3)
+        assert_eq!(len % 3, 0, "truncated length must be at char boundary");
+        assert!(len <= 255, "truncated length must be <= 255");
+        let decoded = msg.shutdown_reason().expect("must decode");
+        assert!(decoded.is_ascii() || !decoded.is_empty());
+        // Verify it's valid UTF-8 and chars match expected count
+        let char_count = decoded.chars().count();
+        assert_eq!(char_count, len / 3);
+    }
+
+    #[test]
+    fn test_shutdown_reason_invalid_utf8() {
+        // data with invalid UTF-8 after length byte — should return None
+        let mut data = vec![3u8]; // claims 3 bytes
+        data.extend_from_slice(&[0xFF, 0xFE, 0xFD]); // invalid UTF-8
+        let msg = NotificationMessage { error_code: 6, error_subcode: 2, data };
+        assert_eq!(msg.shutdown_reason(), None);
     }
 }

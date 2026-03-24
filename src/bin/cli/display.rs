@@ -81,6 +81,9 @@ pub fn format_neighbor_detail(
             ));
             out.push_str(&format!("  {:<24} {}\n", "GR State:", n.gr_state));
             out.push_str(&format!("  {:<24} {}\n", "TCP-MD5:", md5));
+            if !n.last_shutdown_reason.is_empty() {
+                out.push_str(&format!("  {:<24} {}\n", "Last Shutdown Reason:", n.last_shutdown_reason));
+            }
             out
         }
     }
@@ -237,6 +240,7 @@ mod tests {
             stalepath_timer_remaining: 0,
             gr_state: gr.to_string(),
             tcp_md5_enabled: false,
+            last_shutdown_reason: String::new(),
         }
     }
 
@@ -326,6 +330,7 @@ mod tests {
             stalepath_timer_remaining: 0,
             gr_state: "normal".to_string(),
             tcp_md5_enabled: true,
+            last_shutdown_reason: String::new(),
         }];
         let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
         let output = format_neighbor_detail(&neighbors, "10.0.0.1", &peer_as_map);
@@ -357,6 +362,33 @@ mod tests {
         let output = format_neighbor_detail(&neighbors, "10.0.0.1:179", &peer_as_map);
         assert!(!output.contains("not found"), "should match with port: {}", output);
         assert!(output.contains("Established"), "wrong output: {}", output);
+    }
+
+    #[test]
+    fn test_format_neighbor_detail_shows_shutdown_reason() {
+        let neighbors = vec![BgpNeighborSummary {
+            peer_address: "10.0.0.1:179".to_string(),
+            state: "Idle".to_string(),
+            prefixes_received: 0,
+            negotiated_hold_time: 0,
+            stale_route_count: 0,
+            stalepath_timer_remaining: 0,
+            gr_state: "not_capable".to_string(),
+            tcp_md5_enabled: false,
+            last_shutdown_reason: "maintenance window".to_string(),
+        }];
+        let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
+        let output = format_neighbor_detail(&neighbors, "10.0.0.1", &peer_as_map);
+        assert!(output.contains("maintenance window"), "missing shutdown reason: {}", output);
+        assert!(output.contains("Last Shutdown Reason"), "missing label: {}", output);
+    }
+
+    #[test]
+    fn test_format_neighbor_detail_no_shutdown_reason_hidden() {
+        let neighbors = vec![make_neighbor("10.0.0.1:179", "Established", 0, 90, "normal")];
+        let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
+        let output = format_neighbor_detail(&neighbors, "10.0.0.1", &peer_as_map);
+        assert!(!output.contains("Last Shutdown Reason"), "should not show label when no reason: {}", output);
     }
 
     // ── format_rib_table ──────────────────────────────────────────────────────

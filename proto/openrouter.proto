@@ -10,6 +10,7 @@ service ManagementService {
   rpc ShowDiff (ShowDiffRequest) returns (ShowDiffResponse);
   rpc ReloadConfig (ReloadConfigRequest) returns (ReloadConfigResponse);
   rpc GetBfdPeers (GetBfdPeersRequest) returns (GetBfdPeersResponse);
+  rpc ClearPeer (ClearPeerRequest) returns (ClearPeerResponse);
 }
 
 // ── Config messages ──────────────────────────────────────────────────────────
@@ -67,6 +68,7 @@ message BgpNeighborSummary {
   uint32 stalepath_timer_remaining = 6;  // seconds until stalepath timer expires, 0 if not active
   string gr_state = 7;              // one of: "not_capable", "normal", "stale_retention", "converged"
   bool tcp_md5_enabled = 8;         // true if TCP-MD5 password is configured for this peer
+  string last_shutdown_reason = 9;  // RFC 9003: last received Cease NOTIFICATION shutdown reason (empty = none)
 }
 
 message RibEntry {
@@ -112,6 +114,18 @@ message ShowDiffResponse {
 message ReloadConfigRequest {}
 
 message ReloadConfigResponse {
+  bool success = 1;
+  string error = 2;
+}
+
+// ── ClearPeer messages ───────────────────────────────────────────────────────
+
+message ClearPeerRequest {
+  string peer_address = 1;
+  string shutdown_reason = 2;  // RFC 9003 reason (empty = no reason, plain Cease)
+}
+
+message ClearPeerResponse {
   bool success = 1;
   string error = 2;
 }

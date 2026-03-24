@@ -13,6 +13,8 @@ pub struct NeighborState {
     pub stalepath_timer_remaining: u32,
     pub gr_state: String,
     pub tcp_md5_enabled: bool,
+    /// RFC 9003: last received shutdown reason from Cease NOTIFICATION.
+    pub last_shutdown_reason: Option<String>,
 }
 
 /// Operational state snapshot for gRPC Get response.
@@ -53,5 +55,11 @@ pub enum ManagementCommand {
     /// Retrieve current BFD peer session info for CLI/gRPC observability.
     GetBfdPeers {
         reply_tx: oneshot::Sender<Vec<BfdPeerInfo>>,
+    },
+    /// RFC 9003: Administratively shut down a peer with an optional shutdown reason.
+    ShutdownPeerWithReason {
+        peer_addr: std::net::SocketAddr,
+        reason: String,
+        reply_tx: oneshot::Sender<Result<(), String>>,
     },
 }

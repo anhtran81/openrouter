@@ -14,6 +14,7 @@ use openrouter_v1::{
     ShowDiffRequest, ShowDiffResponse,
     ReloadConfigRequest, ReloadConfigResponse,
     GetBfdPeersRequest, GetBfdPeersResponse, BfdPeerState,
+    ClearPeerRequest, ClearPeerResponse,
 };
 use tonic::{Request, Response, Status};
 use tokio::sync::mpsc;
@@ -149,6 +150,34 @@ impl ManagementService for ManagementServer {
         Ok(Response::new(GetBfdPeersResponse { peers: proto_peers }))
     }
 
+    async fn clear_peer(
+        &self,
+        request: Request<ClearPeerRequest>,
+    ) -> Result<Response<ClearPeerResponse>, Status> {
+        let req = request.into_inner();
+        let peer_str = req.peer_address;
+        let reason = req.shutdown_reason;
+        // Append :179 if no port specified
+        let addr_str = if peer_str.contains(':') {
+            peer_str.clone()
+        } else {
+            format!("{}:179", peer_str)
+        };
+        let peer_addr: std::net::SocketAddr = addr_str
+            .parse()
+            .map_err(|e| Status::invalid_argument(format!("invalid peer_address '{}': {}", peer_str, e)))?;
+
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        self.management_tx
+            .send(ManagementCommand::ShutdownPeerWithReason { peer_addr, reason, reply_tx })
+            .await
+            .map_err(|_| Status::internal("management channel closed"))?;
+        match reply_rx.await.map_err(|_| Status::internal("no response from router"))? {
+            Ok(()) => Ok(Response::new(ClearPeerResponse { success: true, error: String::new() })),
+            Err(e) => Ok(Response::new(ClearPeerResponse { success: false, error: e })),
+        }
+    }
+
     async fn soft_reconfig_in(
         &self,
         request: Request<SoftReconfigInRequest>,
@@ -262,6 +291,7 @@ fn ops_state_to_proto_response(ops: OpsState) -> GetResponse {
                     stalepath_timer_remaining: n.stalepath_timer_remaining,
                     gr_state: n.gr_state,
                     tcp_md5_enabled: n.tcp_md5_enabled,
+                    last_shutdown_reason: n.last_shutdown_reason.unwrap_or_default(),
                 }
             }).collect(),
             loc_rib: ops.loc_rib.into_iter().map(|(prefix, next_hop, as_path, local_pref)| {
