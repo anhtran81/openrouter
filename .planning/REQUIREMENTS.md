@@ -9,10 +9,10 @@ Requirements for milestone v2.3: BGP Security & Path Diversity. Each maps to roa
 
 ### GTSM / TTL Security (RFC 5082)
 
-- [ ] **GTSM-01**: Router sets IP_TTL=255 on outbound TCP for GTSM-enabled eBGP peers
-- [ ] **GTSM-02**: Router sets IP_MINTTL=255 on listener socket for GTSM-enabled peers, dropping sub-255 TTL packets
-- [ ] **GTSM-03**: Router supports IPv6 GTSM via IPV6_MINHOPCOUNT socket option
-- [ ] **GTSM-04**: GTSM is configurable per-peer via `ttl_security` config flag (default off)
+- [x] **GTSM-01**: Router sets IP_TTL=255 on outbound TCP for GTSM-enabled eBGP peers
+- [x] **GTSM-02**: Router sets IP_MINTTL=255 on listener socket for GTSM-enabled peers, dropping sub-255 TTL packets
+- [x] **GTSM-03**: Router supports IPv6 GTSM via IPV6_MINHOPCOUNT socket option
+- [x] **GTSM-04**: GTSM is configurable per-peer via `ttl_security` config flag (default off)
 
 ### Shutdown Communication (RFC 9003)
 
@@ -74,10 +74,10 @@ Requirements for milestone v2.3: BGP Security & Path Diversity. Each maps to roa
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| GTSM-01 | Phase 26 | Pending |
-| GTSM-02 | Phase 26 | Pending |
-| GTSM-03 | Phase 26 | Pending |
-| GTSM-04 | Phase 26 | Pending |
+| GTSM-01 | Phase 26 | Complete |
+| GTSM-02 | Phase 26 | Complete |
+| GTSM-03 | Phase 26 | Complete |
+| GTSM-04 | Phase 26 | Complete |
 | SHUT-01 | Phase 26 | Pending |
 | SHUT-02 | Phase 26 | Pending |
 | SHUT-03 | Phase 26 | Pending |

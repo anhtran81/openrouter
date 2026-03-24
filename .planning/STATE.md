@@ -2,14 +2,14 @@
 gsd_state_version: 1.0
 milestone: v2.3
 milestone_name: BGP Security & Path Diversity
-status: Ready to plan
-stopped_at: null
-last_updated: "2026-03-23T12:00:00.000Z"
+status: Ready to execute
+stopped_at: Completed 26-01-PLAN.md (GTSM TTL Security)
+last_updated: "2026-03-24T02:19:10.485Z"
 progress:
   total_phases: 4
   completed_phases: 0
-  total_plans: 11
-  completed_plans: 0
+  total_plans: 2
+  completed_plans: 1
 ---
 
 # Project State: OpenRouter
@@ -19,20 +19,17 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-23)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Phase 26 — Session Hardening (GTSM + Shutdown Communication)
+**Current focus:** Phase 26 — Session Hardening
 
 ## Current Position
 
-Phase: 26 of 29 (Session Hardening)
-Plan: 0 of 2 in current phase
-Status: Ready to plan
-Last activity: 2026-03-23 — v2.3 roadmap created; 27 requirements mapped across 4 phases
-
-Progress: [░░░░░░░░░░] 0% (v2.3 not started; phases 1-25 complete across prior milestones)
+Phase: 26 (Session Hardening) — EXECUTING
+Plan: 2 of 2
 
 ## Performance Metrics
 
 **Velocity (v2.2 reference):**
+
 - Total plans completed: 61 (across v1.0–v2.2)
 - Average duration: ~45 min/plan
 - v2.2: 7 plans, ~1 day total
@@ -45,6 +42,7 @@ Progress: [░░░░░░░░░░] 0% (v2.3 not started; phases 1-25 com
 | 27 | 3 | - | - |
 | 28 | 3 | - | - |
 | 29 | 3 | - | - |
+| Phase 26-session-hardening P01 | 10 | 2 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -58,6 +56,8 @@ Recent decisions affecting v2.3:
 - [v2.3 roadmap]: Define ValidationState + Route::rpki_validity + decision-process tiebreaker BEFORE implementing RTR client
 - [v2.3 roadmap]: RPKI VRP table lifetime independent of RTR connection state (stale retention per RFC 8210)
 - [v2.3 roadmap]: OTC attribute (type 35) must NOT flow through unknown-transitive passthrough path
+- [Phase 26-session-hardening]: GTSM branch placed before non-GTSM connect branches; socket2 required for setsockopt before connect()
+- [Phase 26-session-hardening]: mod gtsm added to main.rs separately (binary crate needs explicit module declarations like mod tcp_md5 and mod bfd)
 
 ### Pending Todos
 
@@ -70,6 +70,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-23
-Stopped at: Roadmap created for v2.3; 4 phases defined, 27/27 requirements mapped
+Last session: 2026-03-24T02:19:10.478Z
+Stopped at: Completed 26-01-PLAN.md (GTSM TTL Security)
 Resume file: None

@@ -82,7 +82,7 @@ failure detection (RFC 5880 async mode, timer negotiation, BGP teardown via RFC 
 **Plans**: 2 plans
 
 Plans:
-- [ ] 26-01: GTSM socket options (IP_TTL=255 outbound + IP_MINTTL inbound, IPv4 and IPv6)
+- [x] 26-01: GTSM socket options (IP_TTL=255 outbound + IP_MINTTL inbound, IPv4 and IPv6)
 - [ ] 26-02: Shutdown Communication encoder/decoder and CLI/gRPC integration
 
 ### Phase 27: Route Leak Prevention
@@ -147,7 +147,7 @@ Plans:
 | 13-16. GR & Auth | v2.0 | 9/9 | Complete | 2026-03-22 |
 | 17-22. IPv6 MP-BGP | v2.1 | 12/12 | Complete | 2026-03-22 |
 | 23-25. CLI & BFD | v2.2 | 7/7 | Complete | 2026-03-23 |
-| 26. Session Hardening | v2.3 | 0/2 | Not started | - |
+| 26. Session Hardening | v2.3 | 1/2 | In Progress|  |
 | 27. Route Leak Prevention | v2.3 | 0/3 | Not started | - |
 | 28. Origin Security | v2.3 | 0/3 | Not started | - |
 | 29. Path Diversity | v2.3 | 0/3 | Not started | - |
