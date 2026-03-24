@@ -518,7 +518,7 @@ impl RibManager {
                     }
                 }
                 if let Some(out_route) = policy::apply_outbound(best_route, &peer_policy, &self.policy_db) {
-                    let out_route = if peer_policy.is_ebgp {
+                    let mut out_route = if peer_policy.is_ebgp {
                         let local_address = self.local_address_for_peer(peer_addr);
                         let outbound_peer_is_4byte = self.peer_capabilities
                             .get(&peer_addr)
@@ -533,6 +533,11 @@ impl RibManager {
                         let local_address = self.local_address_for_peer(peer_addr);
                         apply_ibgp_outbound_attrs(out_route, local_address)
                     };
+                    // RFC 9234 §5: OTC egress insertion for eBGP peers
+                    if peer_policy.is_ebgp {
+                        let local_role = self.local_bgp_role_for_peer(peer_addr);
+                        apply_otc_egress(&mut out_route, self.config.local_as, local_role);
+                    }
                     peer_routes.push(out_route);
                 }
             }
@@ -570,11 +575,16 @@ impl RibManager {
                 // Apply outbound policy (RFC 8212: eBGP requires explicit policy, iBGP passes through)
                 if let Some(out_route) = policy::apply_outbound_v6(best_route, &peer_policy, &self.policy_db) {
                     // Apply eBGP outbound attribute transformations (AS_PATH prepend, strip LOCAL_PREF, etc.)
-                    let out_route = if peer_policy.is_ebgp {
+                    let mut out_route = if peer_policy.is_ebgp {
                         apply_ebgp_outbound_attrs_v6(out_route, self.config.local_as, outbound_peer_is_4byte)
                     } else {
                         out_route
                     };
+                    // RFC 9234 §5: OTC egress insertion for eBGP peers
+                    if peer_policy.is_ebgp {
+                        let local_role = self.local_bgp_role_for_peer(peer_addr);
+                        apply_otc_egress_v6(&mut out_route, self.config.local_as, local_role);
+                    }
                     peer_routes.push(out_route);
                 }
             }
@@ -653,6 +663,26 @@ impl RibManager {
         }
         // 2. Process NLRI announcements
         let peer_policy = self.peer_policy_config(peer);
+        // RFC 9234 §5: OTC ingress check — look up local bgp_role for this peer
+        let local_bgp_role = self.local_bgp_role_for_peer(peer);
+        // If route carries OTC and peer is a downlink (Customer/RS-Client from local perspective)
+        // reject ALL nlri in this update.
+        if should_reject_otc_ingress(&update.attributes, local_bgp_role) {
+            tracing::warn!(
+                %peer,
+                "RFC 9234: route leak detected — rejecting UPDATE with OTC attribute from Customer/RS-Client"
+            );
+            // Skip all NLRI in this update (the entire IPv4 NLRI block is a route leak)
+            // Still process withdrawals (done above) and IPv6 NLRI (done below).
+            // Jump to FIB sync at the end.
+            let prev_prefixes = self.snapshot_adj_rib_out_prefixes();
+            self.populate_adj_rib_out();
+            self.populate_adj_rib_out_v6();
+            self.send_outbound_updates(&prev_prefixes);
+            self.trigger_fib_sync();
+            self.trigger_fib_sync_v6();
+            return;
+        }
         for prefix in &update.nlri {
             let route = Route {
                 prefix: *prefix,
@@ -702,9 +732,17 @@ impl RibManager {
             }
         }
         // 3. Process IPv6 NLRI from MP_REACH_NLRI attributes (AFI=2, SAFI=1)
+        // RFC 9234 §5: OTC ingress check also applies to IPv6 paths
         for attr in &update.attributes {
             if let PathAttribute::MpReachNlri { afi, safi, nlri, next_hop_global, next_hop_link_local } = attr {
                 if *afi == 2 && *safi == 1 {
+                    if should_reject_otc_ingress(&update.attributes, local_bgp_role) {
+                        tracing::warn!(
+                            %peer,
+                            "RFC 9234: route leak detected — rejecting V6 UPDATE with OTC attribute from Customer/RS-Client"
+                        );
+                        continue; // skip all NLRI in this AFI block
+                    }
                     for v6_prefix in nlri {
                         let v6_route = crate::rib::types::RouteV6 {
                             prefix: *v6_prefix,
@@ -765,6 +803,14 @@ impl RibManager {
         // Sync FIB with updated Loc-RIB
         self.trigger_fib_sync();
         self.trigger_fib_sync_v6();
+    }
+
+    /// RFC 9234: Look up local bgp_role configured for this peer session.
+    fn local_bgp_role_for_peer(&self, peer: SocketAddr) -> Option<crate::config::types::BgpRole> {
+        let peer_ip = peer.ip();
+        self.config.peers.iter()
+            .find(|p| p.address == peer_ip)
+            .and_then(|p| p.bgp_role)
     }
 
     /// Resolve stalepath timer duration for a peer: uses peer config if set, else default.
@@ -1676,6 +1722,56 @@ fn apply_rr_outbound_attrs(
         route.attributes.push(PathAttribute::ClusterList(vec![own_cluster_id]));
     }
     route
+}
+
+/// RFC 9234 §5: Ingress OTC check.
+/// Returns true if the route should be REJECTED because it carries OTC and the
+/// local role indicates the peer is a Customer or RS-Client (i.e., a downlink sending upstream).
+///
+/// Specifically:
+/// - local=Provider means peer is Customer → reject OTC (route leak)
+/// - local=Rs means peer is RS-Client → reject OTC (route leak)
+/// All other local roles: accept.
+pub fn should_reject_otc_ingress(attrs: &[PathAttribute], local_role: Option<crate::config::types::BgpRole>) -> bool {
+    use crate::config::types::BgpRole;
+    let has_otc = attrs.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(_)));
+    if !has_otc {
+        return false;
+    }
+    matches!(local_role, Some(BgpRole::Provider) | Some(BgpRole::Rs))
+}
+
+/// RFC 9234 §5: Egress OTC insertion.
+/// Adds OTC=local_as to the route's attributes when:
+/// - local_role is Provider (sending to Customer)
+/// - local_role is Peer (sending to Peer)
+/// - local_role is Rs (sending to RS-Client)
+/// Does NOT add OTC when local_role is Customer, RS-Client, or None.
+/// Does NOT duplicate OTC if already present.
+pub fn apply_otc_egress(route: &mut Route, local_as: u32, local_role: Option<crate::config::types::BgpRole>) {
+    use crate::config::types::BgpRole;
+    let should_add = matches!(local_role, Some(BgpRole::Provider) | Some(BgpRole::Peer) | Some(BgpRole::Rs));
+    if !should_add {
+        return;
+    }
+    // Only add if OTC not already present
+    let already_has_otc = route.attributes.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(_)));
+    if !already_has_otc {
+        route.attributes.push(PathAttribute::OnlyToCustomer(local_as));
+    }
+}
+
+/// RFC 9234 §5: Same as apply_otc_egress but for V6 routes.
+pub fn apply_otc_egress_v6(route: &mut crate::rib::types::RouteV6, local_as: u32, local_role: Option<crate::config::types::BgpRole>) {
+    use crate::config::types::BgpRole;
+    let should_add = matches!(local_role, Some(BgpRole::Provider) | Some(BgpRole::Peer) | Some(BgpRole::Rs));
+    if !should_add {
+        return;
+    }
+    let already_has_otc = route.attributes.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(_)));
+    if !already_has_otc {
+        route.attributes.push(PathAttribute::OnlyToCustomer(local_as));
+    }
 }
 
 #[cfg(test)]
@@ -6543,6 +6639,341 @@ mod v6_fib_tests {
 
         // Must not panic when no fib_tx_v6 wired
         mgr.trigger_fib_sync_v6();
+    }
+
+} // end mod v6_fib_tests
+
+// ── OTC ingress/egress tests (RFC 9234) ──────────────────────────────────────
+
+#[cfg(test)]
+mod otc_tests {
+    use super::*;
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::time::Instant;
+    use ipnetwork::Ipv4Network;
+    use tokio::sync::mpsc;
+    use crate::bgp::attributes::{PathAttribute, Origin};
+    use crate::rib::types::{PeerInfo, Route, RouteSource};
+    use crate::config::types::{PeerConfig, PolicyAction, RouteMap, RouteMapEntry};
+
+    use crate::config::types::BgpRole;
+
+    fn peer_a() -> SocketAddr {
+        "10.0.0.1:179".parse().unwrap()
+    }
+
+    fn prefix_10_24() -> Ipv4Network {
+        Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap()
+    }
+
+    fn base_config_simple() -> RouterConfig {
+        RouterConfig {
+            router_id: "10.0.0.2".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![],
+            prefix_lists: vec![],
+            prefix_lists_v6: vec![],
+            route_maps: vec![],
+            connected_prefixes: vec![],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+            restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
+        }
+    }
+
+    /// Build a PeerConfig with bgp_role set.
+    fn peer_config_with_role(peer_ip: std::net::IpAddr, remote_as: u32, role: BgpRole) -> PeerConfig {
+        PeerConfig {
+            address: peer_ip,
+            remote_as,
+            hold_time: 90,
+            inbound_route_map: Some("PERMIT-ALL".to_string()),
+            outbound_route_map: None,
+            local_address: Some(std::net::IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2))),
+            rr_client: false,
+            connect_retry_interval: 30,
+            mrai_interval: None,
+            password: None,
+            stalepath_time: None,
+            enable_ipv6: false,
+            interface_index: None,
+            admin_down: false,
+            bfd: false,
+            ttl_security: false,
+            bgp_role: Some(role),
+            strict_mode: false,
+        }
+    }
+
+    /// Build a RouterConfig for OTC tests with a single peer.
+    fn otc_config(local_role: BgpRole) -> RouterConfig {
+        let peer_ip: std::net::IpAddr = "10.0.0.1".parse().unwrap();
+        RouterConfig {
+            router_id: "10.0.0.2".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![peer_config_with_role(peer_ip, 65001, local_role)],
+            prefix_lists: vec![],
+            prefix_lists_v6: vec![],
+            route_maps: vec![
+                RouteMap {
+                    name: "PERMIT-ALL".to_string(),
+                    entries: vec![RouteMapEntry {
+                        seq: 10,
+                        action: PolicyAction::Permit,
+                        match_clauses: vec![],  // empty = match everything
+                        set_actions: vec![],
+                    }],
+                },
+            ],
+            connected_prefixes: vec![],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+            restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
+        }
+    }
+
+    fn make_peer_info_with_role(peer: SocketAddr, role: Option<BgpRole>) -> PeerInfo {
+        let ip = match peer.ip() {
+            std::net::IpAddr::V4(ip) => ip,
+            _ => panic!("expected IPv4"),
+        };
+        PeerInfo {
+            peer_addr: peer,
+            bgp_id: ip,
+            remote_as: 65001,
+            peer_is_4byte: true,
+            peer_supports_route_refresh: true,
+            peer_supports_gr: false,
+            peer_supports_enhanced_route_refresh: false,
+            peer_supports_ipv6_unicast: false,
+            peer_bgp_role: role,
+        }
+    }
+
+    fn make_route_with_otc(peer: SocketAddr, prefix: Ipv4Network, otc_asn: u32) -> Route {
+        Route {
+            prefix,
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::NextHop(Ipv4Addr::new(10, 0, 0, 1)),
+                PathAttribute::OnlyToCustomer(otc_asn),
+            ],
+            source: RouteSource::Ebgp { remote_as: 65001 },
+            peer_info: make_peer_info_with_role(peer, None),
+            received_at: Instant::now(),
+            is_stale: false,
+        }
+    }
+
+    fn make_route_without_otc(peer: SocketAddr, prefix: Ipv4Network) -> Route {
+        Route {
+            prefix,
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::NextHop(Ipv4Addr::new(10, 0, 0, 1)),
+            ],
+            source: RouteSource::Ebgp { remote_as: 65001 },
+            peer_info: make_peer_info_with_role(peer, None),
+            received_at: Instant::now(),
+            is_stale: false,
+        }
+    }
+
+    fn make_update_with_otc(prefix: Ipv4Network, otc_asn: u32) -> crate::bgp::update::ParsedUpdate {
+        crate::bgp::update::ParsedUpdate {
+            withdrawn: vec![],
+            nlri: vec![prefix],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::NextHop(Ipv4Addr::new(10, 0, 0, 1)),
+                PathAttribute::OnlyToCustomer(otc_asn),
+            ],
+        }
+    }
+
+    fn make_update_without_otc(prefix: Ipv4Network) -> crate::bgp::update::ParsedUpdate {
+        crate::bgp::update::ParsedUpdate {
+            withdrawn: vec![],
+            nlri: vec![prefix],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::NextHop(Ipv4Addr::new(10, 0, 0, 1)),
+            ],
+        }
+    }
+
+    // ── OTC ingress rejection tests ───────────────────────────────────────────
+
+    /// RFC 9234 §5: route with OTC from Customer (local=Provider) is rejected at ingress.
+    #[test]
+    fn otc_ingress_rejected_from_customer_local_provider() {
+        let (_tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, otc_config(BgpRole::Provider));
+        let peer = peer_a();
+        let prefix = prefix_10_24();
+        let update = make_update_with_otc(prefix, 65001);
+        mgr.handle_update(peer, update, make_peer_info_with_role(peer, None), RouteSource::Ebgp { remote_as: 65001 });
+        // Route must NOT be stored in adj_rib_in
+        let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
+        assert!(routes.is_empty(), "OTC route from Customer must be rejected at ingress when local=Provider");
+    }
+
+    /// RFC 9234 §5: route with OTC from RS-Client (local=Rs) is rejected at ingress.
+    #[test]
+    fn otc_ingress_rejected_from_rs_client_local_rs() {
+        let (_tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, otc_config(BgpRole::Rs));
+        let peer = peer_a();
+        let prefix = prefix_10_24();
+        let update = make_update_with_otc(prefix, 65001);
+        mgr.handle_update(peer, update, make_peer_info_with_role(peer, None), RouteSource::Ebgp { remote_as: 65001 });
+        let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
+        assert!(routes.is_empty(), "OTC route from RS-Client must be rejected at ingress when local=Rs");
+    }
+
+    /// RFC 9234 §5: route with OTC from Provider (local=Customer) is ACCEPTED.
+    #[test]
+    fn otc_ingress_accepted_from_provider_local_customer() {
+        let (_tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, otc_config(BgpRole::Customer));
+        let peer = peer_a();
+        let prefix = prefix_10_24();
+        let update = make_update_with_otc(prefix, 65001);
+        mgr.handle_update(peer, update, make_peer_info_with_role(peer, None), RouteSource::Ebgp { remote_as: 65001 });
+        let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
+        assert!(!routes.is_empty(), "OTC route from Provider must be ACCEPTED at ingress when local=Customer");
+    }
+
+    /// RFC 9234 §5: route with OTC from Peer (local=Peer) is ACCEPTED.
+    #[test]
+    fn otc_ingress_accepted_from_peer_local_peer() {
+        let (_tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, otc_config(BgpRole::Peer));
+        let peer = peer_a();
+        let prefix = prefix_10_24();
+        let update = make_update_with_otc(prefix, 65001);
+        mgr.handle_update(peer, update, make_peer_info_with_role(peer, None), RouteSource::Ebgp { remote_as: 65001 });
+        let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
+        assert!(!routes.is_empty(), "OTC route from Peer must be ACCEPTED at ingress when local=Peer");
+    }
+
+    /// No false positives: route WITHOUT OTC is always accepted regardless of role.
+    #[test]
+    fn otc_ingress_not_triggered_without_otc() {
+        let (_tx, rx) = mpsc::channel(16);
+        let mut mgr = RibManager::new(rx, otc_config(BgpRole::Provider));
+        let peer = peer_a();
+        let prefix = prefix_10_24();
+        let update = make_update_without_otc(prefix);
+        mgr.handle_update(peer, update, make_peer_info_with_role(peer, None), RouteSource::Ebgp { remote_as: 65001 });
+        let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
+        assert!(!routes.is_empty(), "Route without OTC must be accepted");
+    }
+
+    /// Peer with no role configured has no OTC enforcement.
+    #[test]
+    fn otc_ingress_not_triggered_when_no_role_configured() {
+        let (_tx, rx) = mpsc::channel(16);
+        // Base config: no peers, so peer lookup returns None -> no role -> no enforcement
+        let mut mgr = RibManager::new(rx, base_config_simple());
+        let peer = peer_a();
+        let prefix = prefix_10_24();
+        // We can't use handle_update with RFC 8212 on base_config (no inbound policy)
+        // Instead, directly check should_reject_otc_ingress with None role
+        let attrs = vec![PathAttribute::OnlyToCustomer(65001)];
+        assert!(!should_reject_otc_ingress(&attrs, None), "No role configured: must not reject OTC");
+    }
+
+    // ── OTC egress insertion tests ────────────────────────────────────────────
+
+    /// RFC 9234 §5: sending to Customer (local=Provider) adds OTC=local_as.
+    #[test]
+    fn otc_egress_added_when_sending_to_customer() {
+        let attrs = vec![PathAttribute::Origin(Origin::Igp)];
+        let result = apply_otc_egress_test(attrs, 65000, Some(BgpRole::Provider));
+        assert!(result.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(asn) if *asn == 65000)),
+            "Egress to Customer (local=Provider) must add OTC=65000");
+    }
+
+    /// RFC 9234 §5: sending to Peer (local=Peer) adds OTC=local_as.
+    #[test]
+    fn otc_egress_added_when_sending_to_peer() {
+        let attrs = vec![PathAttribute::Origin(Origin::Igp)];
+        let result = apply_otc_egress_test(attrs, 65000, Some(BgpRole::Peer));
+        assert!(result.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(asn) if *asn == 65000)),
+            "Egress to Peer (local=Peer) must add OTC=65000");
+    }
+
+    /// RFC 9234 §5: sending to RS-Client (local=Rs) adds OTC=local_as.
+    #[test]
+    fn otc_egress_added_when_sending_to_rs_client() {
+        let attrs = vec![PathAttribute::Origin(Origin::Igp)];
+        let result = apply_otc_egress_test(attrs, 65000, Some(BgpRole::Rs));
+        assert!(result.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(asn) if *asn == 65000)),
+            "Egress to RS-Client (local=Rs) must add OTC=65000");
+    }
+
+    /// RFC 9234 §5: sending to Provider (local=Customer) does NOT add OTC.
+    #[test]
+    fn otc_egress_not_added_when_sending_to_provider() {
+        let attrs = vec![PathAttribute::Origin(Origin::Igp)];
+        let result = apply_otc_egress_test(attrs, 65000, Some(BgpRole::Customer));
+        assert!(!result.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(_))),
+            "Egress to Provider (local=Customer) must NOT add OTC");
+    }
+
+    /// RFC 9234 §5: sending to RS (local=RS-Client) does NOT add OTC.
+    #[test]
+    fn otc_egress_not_added_when_sending_to_rs() {
+        let attrs = vec![PathAttribute::Origin(Origin::Igp)];
+        let result = apply_otc_egress_test(attrs, 65000, Some(BgpRole::RsClient));
+        assert!(!result.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(_))),
+            "Egress to RS (local=RS-Client) must NOT add OTC");
+    }
+
+    /// OTC is not duplicated if already present on route.
+    #[test]
+    fn otc_egress_not_duplicated_when_already_present() {
+        let attrs = vec![
+            PathAttribute::Origin(Origin::Igp),
+            PathAttribute::OnlyToCustomer(65001), // already present
+        ];
+        let result = apply_otc_egress_test(attrs, 65000, Some(BgpRole::Provider));
+        let otc_count = result.iter().filter(|a| matches!(a, PathAttribute::OnlyToCustomer(_))).count();
+        assert_eq!(otc_count, 1, "OTC must not be duplicated when already present");
+    }
+
+    /// Peer with no role: no OTC added.
+    #[test]
+    fn otc_egress_not_added_when_no_role() {
+        let attrs = vec![PathAttribute::Origin(Origin::Igp)];
+        let result = apply_otc_egress_test(attrs, 65000, None);
+        assert!(!result.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(_))),
+            "No role configured: must not add OTC on egress");
+    }
+
+    /// Helper: call apply_otc_egress on attrs and return the resulting attributes.
+    fn apply_otc_egress_test(attrs: Vec<PathAttribute>, local_as: u32, local_role: Option<BgpRole>) -> Vec<PathAttribute> {
+        let prefix = prefix_10_24();
+        let peer = peer_a();
+        let mut route = Route {
+            prefix,
+            attributes: attrs,
+            source: RouteSource::Ebgp { remote_as: 65001 },
+            peer_info: make_peer_info_with_role(peer, None),
+            received_at: Instant::now(),
+            is_stale: false,
+        };
+        apply_otc_egress(&mut route, local_as, local_role);
+        route.attributes
     }
 
 }
