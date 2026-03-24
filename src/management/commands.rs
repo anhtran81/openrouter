@@ -15,6 +15,10 @@ pub struct NeighborState {
     pub tcp_md5_enabled: bool,
     /// RFC 9003: last received shutdown reason from Cease NOTIFICATION.
     pub last_shutdown_reason: Option<String>,
+    /// RFC 9234: locally configured BGP Role for this peer (empty string = not configured).
+    pub bgp_role: String,
+    /// RFC 9234: BGP Role the peer advertised in its OPEN message (empty string = not advertised).
+    pub peer_bgp_role: String,
 }
 
 /// Operational state snapshot for gRPC Get response.

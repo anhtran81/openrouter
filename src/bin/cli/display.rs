@@ -241,6 +241,8 @@ mod tests {
             gr_state: gr.to_string(),
             tcp_md5_enabled: false,
             last_shutdown_reason: String::new(),
+            bgp_role: String::new(),
+            peer_bgp_role: String::new(),
         }
     }
 
@@ -331,6 +333,8 @@ mod tests {
             gr_state: "normal".to_string(),
             tcp_md5_enabled: true,
             last_shutdown_reason: String::new(),
+            bgp_role: String::new(),
+            peer_bgp_role: String::new(),
         }];
         let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
         let output = format_neighbor_detail(&neighbors, "10.0.0.1", &peer_as_map);
@@ -376,6 +380,8 @@ mod tests {
             gr_state: "not_capable".to_string(),
             tcp_md5_enabled: false,
             last_shutdown_reason: "maintenance window".to_string(),
+            bgp_role: String::new(),
+            peer_bgp_role: String::new(),
         }];
         let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
         let output = format_neighbor_detail(&neighbors, "10.0.0.1", &peer_as_map);

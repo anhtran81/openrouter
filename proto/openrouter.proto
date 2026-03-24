@@ -69,6 +69,8 @@ message BgpNeighborSummary {
   string gr_state = 7;              // one of: "not_capable", "normal", "stale_retention", "converged"
   bool tcp_md5_enabled = 8;         // true if TCP-MD5 password is configured for this peer
   string last_shutdown_reason = 9;  // RFC 9003: last received Cease NOTIFICATION shutdown reason (empty = none)
+  string bgp_role = 10;             // RFC 9234: locally configured BGP Role (e.g. "provider", "customer", "peer", "rs", "rs_client"; empty = not configured)
+  string peer_bgp_role = 11;        // RFC 9234: BGP Role the peer advertised in OPEN (empty = peer did not advertise)
 }
 
 message RibEntry {

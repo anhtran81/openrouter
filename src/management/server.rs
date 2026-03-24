@@ -294,6 +294,8 @@ fn ops_state_to_proto_response(ops: OpsState) -> GetResponse {
                     gr_state: n.gr_state,
                     tcp_md5_enabled: n.tcp_md5_enabled,
                     last_shutdown_reason: n.last_shutdown_reason.unwrap_or_default(),
+                    bgp_role: n.bgp_role,
+                    peer_bgp_role: n.peer_bgp_role,
                 }
             }).collect(),
             loc_rib: ops.loc_rib.into_iter().map(|(prefix, next_hop, as_path, local_pref)| {
@@ -308,10 +310,65 @@ fn ops_state_to_proto_response(ops: OpsState) -> GetResponse {
 mod tests {
     use super::*;
     use tokio::sync::mpsc;
+    use crate::management::commands::{NeighborState, OperationalState as OpsState};
 
     #[test]
     fn management_server_constructs_without_panic() {
         let (tx, _rx) = mpsc::channel(8);
         let _server = ManagementServer::new(tx);
+    }
+
+    /// TDD: NeighborState with bgp_role and peer_bgp_role round-trips through gRPC proto.
+    #[test]
+    fn neighbor_state_bgp_role_round_trips_through_proto() {
+        let ops = OpsState {
+            neighbors: vec![NeighborState {
+                peer_address: "10.0.0.1:179".to_string(),
+                session_state: "Established".to_string(),
+                prefixes_received: 5,
+                negotiated_hold_time: 90,
+                stale_route_count: 0,
+                stalepath_timer_remaining: 0,
+                gr_state: "normal".to_string(),
+                tcp_md5_enabled: false,
+                last_shutdown_reason: None,
+                bgp_role: "provider".to_string(),
+                peer_bgp_role: "customer".to_string(),
+            }],
+            loc_rib: vec![],
+            selection_deferral_time: 0,
+        };
+        let response = ops_state_to_proto_response(ops);
+        let neighbors = response.state.unwrap().neighbors;
+        assert_eq!(neighbors.len(), 1);
+        assert_eq!(neighbors[0].bgp_role, "provider");
+        assert_eq!(neighbors[0].peer_bgp_role, "customer");
+    }
+
+    /// TDD: NeighborState with no role configured shows empty strings in proto.
+    #[test]
+    fn neighbor_state_no_role_shows_empty_strings_in_proto() {
+        let ops = OpsState {
+            neighbors: vec![NeighborState {
+                peer_address: "10.0.0.2:179".to_string(),
+                session_state: "Idle".to_string(),
+                prefixes_received: 0,
+                negotiated_hold_time: 0,
+                stale_route_count: 0,
+                stalepath_timer_remaining: 0,
+                gr_state: "not_capable".to_string(),
+                tcp_md5_enabled: false,
+                last_shutdown_reason: None,
+                bgp_role: String::new(),
+                peer_bgp_role: String::new(),
+            }],
+            loc_rib: vec![],
+            selection_deferral_time: 0,
+        };
+        let response = ops_state_to_proto_response(ops);
+        let neighbors = response.state.unwrap().neighbors;
+        assert_eq!(neighbors.len(), 1);
+        assert_eq!(neighbors[0].bgp_role, "");
+        assert_eq!(neighbors[0].peer_bgp_role, "");
     }
 }

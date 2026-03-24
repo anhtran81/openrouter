@@ -113,9 +113,16 @@ impl Router {
             negotiated_hold_time_secs: u32,
             /// RFC 9003: last received shutdown reason from peer Cease NOTIFICATION.
             last_shutdown_reason: Option<String>,
+            /// RFC 9234: BGP Role the peer advertised in its OPEN message (None if not advertised).
+            peer_bgp_role: Option<crate::config::types::BgpRole>,
         }
         let mut peer_states: HashMap<IpAddr, PeerRuntimeState> = current_config.peers.iter()
-            .map(|p| (p.address, PeerRuntimeState { session_state: "Idle".to_string(), negotiated_hold_time_secs: 0, last_shutdown_reason: None }))
+            .map(|p| (p.address, PeerRuntimeState {
+                session_state: "Idle".to_string(),
+                negotiated_hold_time_secs: 0,
+                last_shutdown_reason: None,
+                peer_bgp_role: None,
+            }))
             .collect();
 
         // Track active peer session command senders for BFD-triggered teardowns.
@@ -127,12 +134,18 @@ impl Router {
             tokio::select! {
                 Some(event) = peer_rx.recv() => {
                     match event {
-                        PeerEvent::SessionEstablished { peer_addr, negotiated_hold_time, cmd_tx, .. } => {
+                        PeerEvent::SessionEstablished { peer_addr, negotiated_hold_time, peer_open, cmd_tx } => {
                             tracing::info!(?peer_addr, "session established (Router coordinator)");
+                            // RFC 9234: extract the BGP Role the peer advertised in its OPEN capabilities.
+                            let peer_bgp_role = peer_open.capabilities.iter().find_map(|c| match c {
+                                crate::bgp::capabilities::Capability::BgpRole(r) => Some(*r),
+                                _ => None,
+                            });
                             peer_states.insert(peer_addr.ip(), PeerRuntimeState {
                                 session_state: "Established".to_string(),
                                 negotiated_hold_time_secs: negotiated_hold_time.as_secs() as u32,
                                 last_shutdown_reason: None,
+                                peer_bgp_role,
                             });
                             peer_cmd_txs.insert(peer_addr.ip(), cmd_tx);
                         }
@@ -145,6 +158,7 @@ impl Router {
                                 session_state: "Idle".to_string(),
                                 negotiated_hold_time_secs: 0,
                                 last_shutdown_reason: shutdown_reason.or(prev_shutdown_reason),
+                                peer_bgp_role: None, // cleared on session down
                             });
                             peer_cmd_txs.remove(&peer_addr.ip());
                             let _ = rib_tx.try_send(RibCommand::PeerDown { peer: peer_addr, reason });
@@ -349,6 +363,15 @@ impl Router {
                                         .get(&peer_sock)
                                         .cloned()
                                         .unwrap_or_else(|| ("not_capable".to_string(), 0, 0));
+                                    // RFC 9234: locally configured BGP Role for this peer.
+                                    let bgp_role_str = p.bgp_role
+                                        .map(|r| format!("{:?}", r).to_lowercase())
+                                        .unwrap_or_default();
+                                    // RFC 9234: BGP Role the peer advertised in its OPEN (from runtime state).
+                                    let peer_bgp_role_str = runtime
+                                        .and_then(|r| r.peer_bgp_role)
+                                        .map(|r| format!("{:?}", r).to_lowercase())
+                                        .unwrap_or_default();
                                     NeighborState {
                                         peer_address: p.address.to_string(),
                                         session_state: state,
@@ -359,6 +382,8 @@ impl Router {
                                         gr_state,
                                         tcp_md5_enabled: p.password.is_some(),
                                         last_shutdown_reason: runtime.and_then(|r| r.last_shutdown_reason.clone()),
+                                        bgp_role: bgp_role_str,
+                                        peer_bgp_role: peer_bgp_role_str,
                                     }
                                 }).collect(),
                                 loc_rib: loc_rib_entries.into_iter().map(|(prefix, route)| {
