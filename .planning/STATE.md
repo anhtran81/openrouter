@@ -2,14 +2,14 @@
 gsd_state_version: 1.0
 milestone: v2.3
 milestone_name: BGP Security & Path Diversity
-status: Ready to execute
-stopped_at: Completed 26-01-PLAN.md (GTSM TTL Security)
-last_updated: "2026-03-24T02:19:10.485Z"
+status: Phase complete — ready for verification
+stopped_at: Completed 26-02-PLAN.md
+last_updated: "2026-03-24T02:19:54.179Z"
 progress:
   total_phases: 4
-  completed_phases: 0
+  completed_phases: 1
   total_plans: 2
-  completed_plans: 1
+  completed_plans: 2
 ---
 
 # Project State: OpenRouter
@@ -43,6 +43,7 @@ Plan: 2 of 2
 | 28 | 3 | - | - |
 | 29 | 3 | - | - |
 | Phase 26-session-hardening P01 | 10 | 2 tasks | 7 files |
+| Phase 26 P02 | 35 | 2 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -58,6 +59,8 @@ Recent decisions affecting v2.3:
 - [v2.3 roadmap]: OTC attribute (type 35) must NOT flow through unknown-transitive passthrough path
 - [Phase 26-session-hardening]: GTSM branch placed before non-GTSM connect branches; socket2 required for setsockopt before connect()
 - [Phase 26-session-hardening]: mod gtsm added to main.rs separately (binary crate needs explicit module declarations like mod tcp_md5 and mod bfd)
+- [Phase 26]: RFC 9003 shutdown reason carried in PeerEvent::SessionDown field (not separate event) for minimal change to existing propagation path
+- [Phase 26]: BgpNeighborSummary last_shutdown_reason as empty string (not proto optional) — consistent with other nullable string fields in this codebase
 
 ### Pending Todos
 
@@ -70,6 +73,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-24T02:19:10.478Z
-Stopped at: Completed 26-01-PLAN.md (GTSM TTL Security)
+Last session: 2026-03-24T02:19:54.172Z
+Stopped at: Completed 26-02-PLAN.md
 Resume file: None

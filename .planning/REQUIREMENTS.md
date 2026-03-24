@@ -16,9 +16,9 @@ Requirements for milestone v2.3: BGP Security & Path Diversity. Each maps to roa
 
 ### Shutdown Communication (RFC 9003)
 
-- [ ] **SHUT-01**: Router encodes shutdown reason (0-255 octets UTF-8) in Cease NOTIFICATION subcodes 2 and 4
-- [ ] **SHUT-02**: Router decodes and logs shutdown reason from received Cease NOTIFICATION subcodes 2 and 4
-- [ ] **SHUT-03**: Operator can specify shutdown reason via CLI and gRPC when administratively shutting down a peer
+- [x] **SHUT-01**: Router encodes shutdown reason (0-255 octets UTF-8) in Cease NOTIFICATION subcodes 2 and 4
+- [x] **SHUT-02**: Router decodes and logs shutdown reason from received Cease NOTIFICATION subcodes 2 and 4
+- [x] **SHUT-03**: Operator can specify shutdown reason via CLI and gRPC when administratively shutting down a peer
 
 ### BGP Roles / OTC (RFC 9234)
 
@@ -78,9 +78,9 @@ Requirements for milestone v2.3: BGP Security & Path Diversity. Each maps to roa
 | GTSM-02 | Phase 26 | Complete |
 | GTSM-03 | Phase 26 | Complete |
 | GTSM-04 | Phase 26 | Complete |
-| SHUT-01 | Phase 26 | Pending |
-| SHUT-02 | Phase 26 | Pending |
-| SHUT-03 | Phase 26 | Pending |
+| SHUT-01 | Phase 26 | Complete |
+| SHUT-02 | Phase 26 | Complete |
+| SHUT-03 | Phase 26 | Complete |
 | ROLE-01 | Phase 27 | Pending |
 | ROLE-02 | Phase 27 | Pending |
 | ROLE-03 | Phase 27 | Pending |
