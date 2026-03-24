@@ -63,7 +63,7 @@ failure detection (RFC 5880 async mode, timer negotiation, BGP teardown via RFC 
 **Milestone Goal:** Close the highest-value gaps between OpenRouter and production BGP implementations — RPKI origin validation, multi-path advertisement, route leak prevention, and session hardening.
 
 - [x] **Phase 26: Session Hardening** - GTSM TTL security and operator shutdown communication (completed 2026-03-24)
-- [ ] **Phase 27: Route Leak Prevention** - BGP Roles capability and OTC attribute enforcement
+- [x] **Phase 27: Route Leak Prevention** - BGP Roles capability and OTC attribute enforcement (completed 2026-03-24)
 - [ ] **Phase 28: Origin Security** - RPKI/ROV with RTR client and VRP-driven decision process
 - [ ] **Phase 29: Path Diversity** - Add-Path multi-path advertisement and RIB storage
 
@@ -100,7 +100,7 @@ Plans:
 Plans:
 - [x] 27-01: BgpRole enum, Capability::BgpRole codec, OTC attribute type, PeerConfig fields, and wire codec
 - [x] 27-02: FSM role negotiation (build_open/validate_open) and OTC ingress/egress enforcement in RibManager
-- [ ] 27-03: gRPC/CLI observability for BGP Roles and FRR interop validation
+- [x] 27-03: gRPC/CLI observability for BGP Roles and FRR interop validation
 
 ### Phase 28: Origin Security
 **Goal**: Routes are annotated with RPKI validation state (Valid/Invalid/NotFound) derived from a live RTR cache connection, and configurable per-peer policy acts on that state
@@ -148,6 +148,6 @@ Plans:
 | 17-22. IPv6 MP-BGP | v2.1 | 12/12 | Complete | 2026-03-22 |
 | 23-25. CLI & BFD | v2.2 | 7/7 | Complete | 2026-03-23 |
 | 26. Session Hardening | v2.3 | 2/2 | Complete    | 2026-03-24 |
-| 27. Route Leak Prevention | v2.3 | 2/3 | In Progress|  |
+| 27. Route Leak Prevention | v2.3 | 3/3 | Complete   | 2026-03-24 |
 | 28. Origin Security | v2.3 | 0/3 | Not started | - |
 | 29. Path Diversity | v2.3 | 0/3 | Not started | - |

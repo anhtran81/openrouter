@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.3
 milestone_name: BGP Security & Path Diversity
 status: Phase complete — ready for verification
-stopped_at: Completed 27-route-leak-prevention-02-PLAN.md
-last_updated: "2026-03-24T03:19:51.019Z"
+stopped_at: Completed 27-route-leak-prevention-03-PLAN.md
+last_updated: "2026-03-24T03:27:31.363Z"
 progress:
   total_phases: 4
-  completed_phases: 1
+  completed_phases: 2
   total_plans: 5
-  completed_plans: 4
+  completed_plans: 5
 ---
 
 # Project State: OpenRouter
@@ -47,6 +47,7 @@ Plan: 3 of 3
 | Phase 27-route-leak-prevention P01 | 11 | 2 tasks | 8 files |
 | Phase 27-route-leak-prevention P01 | 7 | 2 tasks | 8 files |
 | Phase 27-route-leak-prevention P02 | 13 | 2 tasks | 15 files |
+| Phase 27-route-leak-prevention P03 | 5 | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -73,6 +74,8 @@ Recent decisions affecting v2.3:
 - [Phase Phase 27-02]: OTC ingress check fires on entire UPDATE: if any NLRI carries OTC from downlink peer, reject all NLRI and skip IPv6 MP_REACH_NLRI block
 - [Phase Phase 27-02]: apply_otc_egress called only for eBGP peers — iBGP path does not add OTC per RFC 9234
 - [Phase Phase 27-02]: PeerInfo::peer_bgp_role populated in both session.rs and peer_manager.rs for RibManager PeerUp consistency
+- [Phase Phase 27-03]: BGP Role stored as lowercase string in NeighborState and proto (not enum) — format!("{:?}", r).to_lowercase() matches RFC 9234 role names
+- [Phase Phase 27-03]: peer_bgp_role cleared to None on SessionDown — role is negotiated per session, not persisted across reconnects
 
 ### Pending Todos
 
@@ -85,6 +88,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-24T03:19:51.012Z
-Stopped at: Completed 27-route-leak-prevention-02-PLAN.md
+Last session: 2026-03-24T03:27:31.355Z
+Stopped at: Completed 27-route-leak-prevention-03-PLAN.md
 Resume file: None
