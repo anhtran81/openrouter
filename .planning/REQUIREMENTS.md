@@ -23,11 +23,11 @@ Requirements for milestone v2.3: BGP Security & Path Diversity. Each maps to roa
 ### BGP Roles / OTC (RFC 9234)
 
 - [x] **ROLE-01**: Router negotiates BGP Role capability (code 9) in OPEN with Provider/Customer/Peer/RS/RS-Client values
-- [ ] **ROLE-02**: Router sets OTC attribute (type 35) on egress to Customer/Peer/RS-Client when not already present
-- [ ] **ROLE-03**: Router rejects routes with OTC on ingress from Customer/RS-Client (leak detection)
+- [x] **ROLE-02**: Router sets OTC attribute (type 35) on egress to Customer/Peer/RS-Client when not already present
+- [x] **ROLE-03**: Router rejects routes with OTC on ingress from Customer/RS-Client (leak detection)
 - [x] **ROLE-04**: Router sends Role Mismatch NOTIFICATION (error 2, subcode 11) on incompatible role pairs
-- [ ] **ROLE-05**: Router operates in opportunistic mode by default (proceeds if peer lacks Role capability)
-- [ ] **ROLE-06**: Router supports per-peer strict mode that requires Role capability from peer
+- [x] **ROLE-05**: Router operates in opportunistic mode by default (proceeds if peer lacks Role capability)
+- [x] **ROLE-06**: Router supports per-peer strict mode that requires Role capability from peer
 
 ### Add-Path (RFC 7911)
 
@@ -82,11 +82,11 @@ Requirements for milestone v2.3: BGP Security & Path Diversity. Each maps to roa
 | SHUT-02 | Phase 26 | Complete |
 | SHUT-03 | Phase 26 | Complete |
 | ROLE-01 | Phase 27 | Complete |
-| ROLE-02 | Phase 27 | Pending |
-| ROLE-03 | Phase 27 | Pending |
+| ROLE-02 | Phase 27 | Complete |
+| ROLE-03 | Phase 27 | Complete |
 | ROLE-04 | Phase 27 | Complete |
-| ROLE-05 | Phase 27 | Pending |
-| ROLE-06 | Phase 27 | Pending |
+| ROLE-05 | Phase 27 | Complete |
+| ROLE-06 | Phase 27 | Complete |
 | APATH-01 | Phase 29 | Pending |
 | APATH-02 | Phase 29 | Pending |
 | APATH-03 | Phase 29 | Pending |

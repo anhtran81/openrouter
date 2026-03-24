@@ -2,14 +2,14 @@
 gsd_state_version: 1.0
 milestone: v2.3
 milestone_name: BGP Security & Path Diversity
-status: Ready to execute
-stopped_at: Completed 27-route-leak-prevention-01-PLAN.md
-last_updated: "2026-03-24T03:04:38.685Z"
+status: Phase complete — ready for verification
+stopped_at: Completed 27-route-leak-prevention-02-PLAN.md
+last_updated: "2026-03-24T03:19:51.019Z"
 progress:
   total_phases: 4
   completed_phases: 1
   total_plans: 5
-  completed_plans: 3
+  completed_plans: 4
 ---
 
 # Project State: OpenRouter
@@ -46,6 +46,7 @@ Plan: 3 of 3
 | Phase 26 P02 | 35 | 2 tasks | 10 files |
 | Phase 27-route-leak-prevention P01 | 11 | 2 tasks | 8 files |
 | Phase 27-route-leak-prevention P01 | 7 | 2 tasks | 8 files |
+| Phase 27-route-leak-prevention P02 | 13 | 2 tasks | 15 files |
 
 ## Accumulated Context
 
@@ -69,6 +70,9 @@ Recent decisions affecting v2.3:
 - [Phase 27-route-leak-prevention]: BgpRole enum in config::types imported by bgp::capabilities — avoids circular dependency
 - [Phase 27-route-leak-prevention]: OTC match arm placed BEFORE _ fallthrough in parse_update — type 35 must not flow through unknown-transitive path
 - [Phase 27-route-leak-prevention]: OnlyToCustomer encodes with flags=0xC0 (OPTIONAL|TRANSITIVE) per RFC 9234 §4
+- [Phase Phase 27-02]: OTC ingress check fires on entire UPDATE: if any NLRI carries OTC from downlink peer, reject all NLRI and skip IPv6 MP_REACH_NLRI block
+- [Phase Phase 27-02]: apply_otc_egress called only for eBGP peers — iBGP path does not add OTC per RFC 9234
+- [Phase Phase 27-02]: PeerInfo::peer_bgp_role populated in both session.rs and peer_manager.rs for RibManager PeerUp consistency
 
 ### Pending Todos
 
@@ -81,6 +85,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-24T03:04:38.678Z
-Stopped at: Completed 27-route-leak-prevention-01-PLAN.md
+Last session: 2026-03-24T03:19:51.012Z
+Stopped at: Completed 27-route-leak-prevention-02-PLAN.md
 Resume file: None
