@@ -95,12 +95,12 @@ Plans:
   3. Routes sent to Customer, Peer, or RS-Client peers have the OTC attribute set on egress when not already present
   4. Mismatched role pairs (e.g., Provider-to-Provider) produce a Role Mismatch NOTIFICATION (error 2, subcode 11) and tear down the session
   5. Peers without BGP Role capability proceed normally in opportunistic mode; strict-mode peers that require the capability reject uncapable peers
-**Plans**: TBD
+**Plans**: 3 plans
 
 Plans:
-- [ ] 27-01: BGP Role capability (code 9) and OTC attribute (type 35) wire codec
-- [ ] 27-02: OTC ingress enforcement and egress insertion in RibManager
-- [ ] 27-03: Role Mismatch NOTIFICATION, opportunistic/strict mode, and FRR interop validation
+- [ ] 27-01: BgpRole enum, Capability::BgpRole codec, OTC attribute type, PeerConfig fields, and wire codec
+- [ ] 27-02: FSM role negotiation (build_open/validate_open) and OTC ingress/egress enforcement in RibManager
+- [ ] 27-03: gRPC/CLI observability for BGP Roles and FRR interop validation
 
 ### Phase 28: Origin Security
 **Goal**: Routes are annotated with RPKI validation state (Valid/Invalid/NotFound) derived from a live RTR cache connection, and configurable per-peer policy acts on that state
