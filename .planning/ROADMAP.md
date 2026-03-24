@@ -79,7 +79,7 @@ failure detection (RFC 5880 async mode, timer negotiation, BGP teardown via RFC 
   3. A peer without `ttl_security` configured behaves identically to v2.2 (default off, no regression)
   4. `clear bgp peer X shutdown reason "maintenance window"` sends a Cease NOTIFICATION with the UTF-8 reason encoded per RFC 9003
   5. Received Cease NOTIFICATION shutdown reasons are decoded and visible in logs and `show bgp peer` output
-**Plans**: TBD
+**Plans**: 2 plans
 
 Plans:
 - [ ] 26-01: GTSM socket options (IP_TTL=255 outbound + IP_MINTTL inbound, IPv4 and IPv6)
