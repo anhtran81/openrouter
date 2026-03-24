@@ -1788,6 +1788,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -1826,6 +1827,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -1874,6 +1876,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2086,6 +2089,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with outbound permit-all
@@ -2103,6 +2107,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2170,6 +2175,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP (route source, permit-all in)
@@ -2187,6 +2193,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2262,6 +2269,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP, no outbound policy
@@ -2279,6 +2287,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2383,6 +2392,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -2400,6 +2410,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2466,6 +2477,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2561,6 +2573,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2624,6 +2637,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3137,6 +3151,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -3154,6 +3169,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3224,6 +3240,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with permit-all out
@@ -3241,6 +3258,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3317,6 +3335,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP (outbound target)
@@ -3334,6 +3353,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3414,6 +3434,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP non-client
@@ -3431,6 +3452,7 @@ mod tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3788,6 +3810,7 @@ mod soft_reconfig_tests {
                 interface_index: None,
                 admin_down: false,
             bfd: false,
+            ttl_security: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -3831,6 +3854,7 @@ mod soft_reconfig_tests {
                 interface_index: None,
                 admin_down: false,
             bfd: false,
+            ttl_security: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -4179,6 +4203,7 @@ mod mrai_tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -4217,6 +4242,7 @@ mod mrai_tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -4298,6 +4324,7 @@ mod mrai_tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -4386,6 +4413,7 @@ mod mrai_tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -4475,6 +4503,7 @@ mod mrai_tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -4666,6 +4695,7 @@ mod gr_tests {
             interface_index: None,
             admin_down: false,
             bfd: false,
+            ttl_security: false,
         });
         let mut mgr = RibManager::new(rx, config);
         // Simulate PeerUp: set gr_state=Normal and peer_capabilities
@@ -5171,6 +5201,7 @@ mod gr_tests {
                 interface_index: None,
                 admin_down: false,
             bfd: false,
+            ttl_security: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -5368,6 +5399,7 @@ mod ipv6_pipeline_tests {
             interface_index: None,
             admin_down: false,
             bfd: false,
+            ttl_security: false,
         }
     }
 
@@ -5611,6 +5643,7 @@ mod ipv6_pipeline_tests {
                 interface_index: None,
                 admin_down: false,
             bfd: false,
+            ttl_security: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -5701,6 +5734,7 @@ mod ipv6_pipeline_tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
                 crate::config::types::PeerConfig {
                     address: peer_bird_ip,
@@ -5718,6 +5752,7 @@ mod ipv6_pipeline_tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -5937,6 +5972,7 @@ mod ipv6_pipeline_tests {
                     interface_index: None,
                     admin_down: false,
             bfd: false,
+            ttl_security: false,
                 },
             ],
             prefix_lists: vec![],
@@ -6076,6 +6112,7 @@ mod get_gr_state_tests {
                 interface_index: None,
                 admin_down: false,
             bfd: false,
+            ttl_security: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -6273,6 +6310,7 @@ mod v6_fib_tests {
                 interface_index,
                 admin_down: false,
             bfd: false,
+            ttl_security: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],

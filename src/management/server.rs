@@ -227,6 +227,7 @@ pub fn router_config_from_proto(proto: openrouter_v1::RouterConfigProto) -> Resu
             enable_ipv6: false,          // not in proto — TOML-only config, default IPv4-only
             interface_index: None,       // not in proto — TOML-only config, default None
             bfd: false,                  // not in proto — TOML-only config, default false
+            ttl_security: false,         // not in proto — TOML-only config, default false
         })
     }).collect::<Result<Vec<_>, _>>()?;
     Ok(crate::config::types::RouterConfig {
