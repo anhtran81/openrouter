@@ -13,6 +13,8 @@ pub struct NeighborState {
     pub stalepath_timer_remaining: u32,
     pub gr_state: String,
     pub tcp_md5_enabled: bool,
+    /// RFC 9003: last received shutdown reason from Cease NOTIFICATION.
+    pub last_shutdown_reason: Option<String>,
 }
 
 /// Operational state snapshot for gRPC Get response.

@@ -444,9 +444,9 @@ impl PeerManager {
                     cmd_tx,
                 }).await;
             }
-            PeerEvent::SessionDown { peer_addr, reason } => {
+            PeerEvent::SessionDown { peer_addr, reason, shutdown_reason } => {
                 tracing::info!(?peer_addr, ?reason, "BGP session down");
-                let _ = self.peer_tx.send(PeerEvent::SessionDown { peer_addr, reason }).await;
+                let _ = self.peer_tx.send(PeerEvent::SessionDown { peer_addr, reason, shutdown_reason }).await;
             }
             PeerEvent::UpdateReceived { peer_addr, update } => {
                 // Router coordinator observes UpdateReceived; RIB is updated directly by peer_session_task

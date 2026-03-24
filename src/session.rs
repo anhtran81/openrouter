@@ -21,6 +21,8 @@ use crate::rib::types::{PeerInfo, RouteSource};
 #[derive(Debug)]
 pub enum PeerCommand {
     Shutdown,
+    /// RFC 9003: Send Cease NOTIFICATION with shutdown reason, then tear down.
+    ShutdownWithReason(String),
     /// BFD session went down — send NOTIFICATION Cease subcode 10 (BFD Down) and tear down.
     BfdShutdown,
     /// Send a BGP message (UPDATE or other) to the peer.
@@ -38,6 +40,8 @@ pub enum PeerEvent {
     SessionDown {
         peer_addr: SocketAddr,
         reason: crate::bgp::fsm::SessionDownReason,
+        /// RFC 9003: shutdown reason from received Cease NOTIFICATION, if any.
+        shutdown_reason: Option<String>,
     },
     /// Carries the parsed UPDATE (announcements and/or withdrawals).
     UpdateReceived {
@@ -230,6 +234,7 @@ async fn execute_actions(
                     .send(PeerEvent::SessionDown {
                         peer_addr: sock_addr,
                         reason: effective_reason,
+                        shutdown_reason: session_state.last_shutdown_reason.clone(),
                     })
                     .await
                     .ok();
@@ -257,6 +262,8 @@ struct SessionState {
     remote_as: u32,
     /// Last NOTIFICATION received from the peer (used for GR NOTIFICATION classification).
     last_notification: Option<NotificationMessage>,
+    /// RFC 9003: last received shutdown reason from Cease NOTIFICATION.
+    pub last_shutdown_reason: Option<String>,
     /// True once we receive ReportSessionEstablished with GR capability in peer OPEN.
     peer_supports_gr: bool,
     /// True once peer OPEN contains MultiprotocolExtensions { afi: 2, safi: 1 }.
@@ -271,6 +278,7 @@ impl SessionState {
             peer_info: None,
             remote_as: 0,
             last_notification: None,
+            last_shutdown_reason: None,
             peer_supports_gr: false,
             peer_supports_ipv6_unicast: false,
         }
@@ -505,6 +513,10 @@ pub async fn peer_session_task(
                             // ReportSessionDown enrichment can inspect it.
                             if let BgpMessage::Notification(ref notif) = msg {
                                 session_state.last_notification = Some(notif.clone());
+                                session_state.last_shutdown_reason = notif.shutdown_reason();
+                                if let Some(ref reason) = session_state.last_shutdown_reason {
+                                    tracing::info!(peer = %config.address, %reason, "received Cease NOTIFICATION with shutdown reason (RFC 9003)");
+                                }
                             }
                             let event = msg_to_event(msg);
                             let actions = fsm.handle(event);
@@ -621,6 +633,20 @@ pub async fn peer_session_task(
                             .ok();
                         break;
                     }
+                    Some(PeerCommand::ShutdownWithReason(reason)) => {
+                        let notif = NotificationMessage::administrative_shutdown_with_reason(&reason);
+                        tracing::info!(peer = %config.address, %reason, "sending Cease NOTIFICATION with shutdown reason (RFC 9003)");
+                        let _ = framed.send(BgpMessage::Notification(notif)).await;
+                        use tokio::io::AsyncWriteExt;
+                        framed.get_mut().shutdown().await.ok();
+                        let sock_addr = std::net::SocketAddr::new(config.address, 179);
+                        peer_tx.send(PeerEvent::SessionDown {
+                            peer_addr: sock_addr,
+                            reason: crate::bgp::fsm::SessionDownReason::ManualStop,
+                            shutdown_reason: None,
+                        }).await.ok();
+                        break;
+                    }
                     Some(PeerCommand::BfdShutdown) => {
                         // RFC 5880 + RFC 4271: BFD session down — send NOTIFICATION Cease
                         // error_code=6, subcode=10 (BFD Down), then tear down session.
@@ -633,6 +659,7 @@ pub async fn peer_session_task(
                         peer_tx.send(PeerEvent::SessionDown {
                             peer_addr: sock_addr,
                             reason: crate::bgp::fsm::SessionDownReason::ManualStop,
+                            shutdown_reason: None,
                         }).await.ok();
                         break;
                     }
