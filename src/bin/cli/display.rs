@@ -84,6 +84,12 @@ pub fn format_neighbor_detail(
             if !n.last_shutdown_reason.is_empty() {
                 out.push_str(&format!("  {:<24} {}\n", "Last Shutdown Reason:", n.last_shutdown_reason));
             }
+            if !n.bgp_role.is_empty() {
+                out.push_str(&format!("  BGP Role: {}\n", n.bgp_role));
+            }
+            if !n.peer_bgp_role.is_empty() {
+                out.push_str(&format!("  Peer BGP Role: {}\n", n.peer_bgp_role));
+            }
             out
         }
     }
@@ -395,6 +401,62 @@ mod tests {
         let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
         let output = format_neighbor_detail(&neighbors, "10.0.0.1", &peer_as_map);
         assert!(!output.contains("Last Shutdown Reason"), "should not show label when no reason: {}", output);
+    }
+
+    // ── BGP Role display ─────────────────────────────────────────────────────
+
+    /// TDD: format_neighbor_detail shows BGP Role and Peer BGP Role when roles are configured.
+    #[test]
+    fn test_format_neighbor_detail_shows_bgp_roles() {
+        let neighbors = vec![BgpNeighborSummary {
+            peer_address: "10.0.0.1:179".to_string(),
+            state: "Established".to_string(),
+            prefixes_received: 10,
+            negotiated_hold_time: 90,
+            stale_route_count: 0,
+            stalepath_timer_remaining: 0,
+            gr_state: "normal".to_string(),
+            tcp_md5_enabled: false,
+            last_shutdown_reason: String::new(),
+            bgp_role: "provider".to_string(),
+            peer_bgp_role: "customer".to_string(),
+        }];
+        let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
+        let output = format_neighbor_detail(&neighbors, "10.0.0.1", &peer_as_map);
+        assert!(output.contains("BGP Role: provider"), "missing BGP Role: {}", output);
+        assert!(output.contains("Peer BGP Role: customer"), "missing Peer BGP Role: {}", output);
+    }
+
+    /// TDD: format_neighbor_detail omits BGP Role line when no role configured.
+    #[test]
+    fn test_format_neighbor_detail_omits_bgp_role_when_empty() {
+        let neighbors = vec![make_neighbor("10.0.0.1:179", "Established", 10, 90, "normal")];
+        let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
+        let output = format_neighbor_detail(&neighbors, "10.0.0.1", &peer_as_map);
+        assert!(!output.contains("BGP Role:"), "should not show BGP Role when empty: {}", output);
+        assert!(!output.contains("Peer BGP Role:"), "should not show Peer BGP Role when empty: {}", output);
+    }
+
+    /// TDD: format_neighbor_detail shows BGP Role but omits Peer BGP Role when only local role set.
+    #[test]
+    fn test_format_neighbor_detail_shows_local_role_only() {
+        let neighbors = vec![BgpNeighborSummary {
+            peer_address: "10.0.0.1:179".to_string(),
+            state: "Established".to_string(),
+            prefixes_received: 0,
+            negotiated_hold_time: 90,
+            stale_route_count: 0,
+            stalepath_timer_remaining: 0,
+            gr_state: "normal".to_string(),
+            tcp_md5_enabled: false,
+            last_shutdown_reason: String::new(),
+            bgp_role: "peer".to_string(),
+            peer_bgp_role: String::new(),
+        }];
+        let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
+        let output = format_neighbor_detail(&neighbors, "10.0.0.1", &peer_as_map);
+        assert!(output.contains("BGP Role: peer"), "missing BGP Role: {}", output);
+        assert!(!output.contains("Peer BGP Role:"), "should not show Peer BGP Role when not advertised: {}", output);
     }
 
     // ── format_rib_table ──────────────────────────────────────────────────────
