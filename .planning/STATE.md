@@ -2,14 +2,14 @@
 gsd_state_version: 1.0
 milestone: v2.3
 milestone_name: BGP Security & Path Diversity
-status: Ready to plan
-stopped_at: Completed 26-02-PLAN.md
-last_updated: "2026-03-24T02:24:38.309Z"
+status: Ready to execute
+stopped_at: Completed 27-route-leak-prevention-01-PLAN.md
+last_updated: "2026-03-24T02:53:48.192Z"
 progress:
   total_phases: 4
   completed_phases: 1
-  total_plans: 2
-  completed_plans: 2
+  total_plans: 5
+  completed_plans: 3
 ---
 
 # Project State: OpenRouter
@@ -19,12 +19,12 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-23)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Phase 26 — Session Hardening
+**Current focus:** Phase 27 — Route Leak Prevention
 
 ## Current Position
 
-Phase: 27
-Plan: Not started
+Phase: 27 (Route Leak Prevention) — EXECUTING
+Plan: 2 of 3
 
 ## Performance Metrics
 
@@ -44,6 +44,7 @@ Plan: Not started
 | 29 | 3 | - | - |
 | Phase 26-session-hardening P01 | 10 | 2 tasks | 7 files |
 | Phase 26 P02 | 35 | 2 tasks | 10 files |
+| Phase 27-route-leak-prevention P01 | 11 | 2 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -61,6 +62,9 @@ Recent decisions affecting v2.3:
 - [Phase 26-session-hardening]: mod gtsm added to main.rs separately (binary crate needs explicit module declarations like mod tcp_md5 and mod bfd)
 - [Phase 26]: RFC 9003 shutdown reason carried in PeerEvent::SessionDown field (not separate event) for minimal change to existing propagation path
 - [Phase 26]: BgpNeighborSummary last_shutdown_reason as empty string (not proto optional) — consistent with other nullable string fields in this codebase
+- [Phase 27-route-leak-prevention]: BgpRole enum in config::types imported by bgp::capabilities — avoids circular dependency
+- [Phase 27-route-leak-prevention]: OTC match arm placed BEFORE _ fallthrough in parse_update — critical correctness constraint from RFC 9234
+- [Phase 27-route-leak-prevention]: OnlyToCustomer encodes with flags=0xC0 (OPTIONAL|TRANSITIVE) per RFC 9234 §4
 
 ### Pending Todos
 
@@ -73,6 +77,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-24T02:19:54.172Z
-Stopped at: Completed 26-02-PLAN.md
+Last session: 2026-03-24T02:53:48.183Z
+Stopped at: Completed 27-route-leak-prevention-01-PLAN.md
 Resume file: None
