@@ -35,6 +35,14 @@ pub struct PeerInfo {
     pub peer_supports_ipv6_unicast: bool,
     /// RFC 9234: BGP Role the peer advertised in its OPEN (None if not advertised).
     pub peer_bgp_role: Option<crate::config::types::BgpRole>,
+    /// RFC 7911: negotiated — we send Add-Path NLRI to this peer (IPv4 unicast).
+    pub peer_add_path_send_ipv4: bool,
+    /// RFC 7911: negotiated — we receive Add-Path NLRI from this peer (IPv4 unicast).
+    pub peer_add_path_recv_ipv4: bool,
+    /// RFC 7911: negotiated — we send Add-Path NLRI to this peer (IPv6 unicast).
+    pub peer_add_path_send_ipv6: bool,
+    /// RFC 7911: negotiated — we receive Add-Path NLRI from this peer (IPv6 unicast).
+    pub peer_add_path_recv_ipv6: bool,
 }
 
 /// A BGP route stored in one of the RIB tables.
@@ -247,6 +255,10 @@ mod tests {
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: false,
             peer_bgp_role: None,
+            peer_add_path_send_ipv4: false,
+            peer_add_path_recv_ipv4: false,
+            peer_add_path_send_ipv6: false,
+            peer_add_path_recv_ipv6: false,
         }
     }
 
@@ -376,6 +388,10 @@ mod tests {
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: true,
             peer_bgp_role: None,
+            peer_add_path_send_ipv4: false,
+            peer_add_path_recv_ipv4: false,
+            peer_add_path_send_ipv6: false,
+            peer_add_path_recv_ipv6: false,
         }
     }
 

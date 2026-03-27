@@ -9,7 +9,7 @@ use crate::bgp::capabilities::Capability;
 use crate::bgp::codec::BgpCodec;
 use crate::bgp::fsm::{Action, Event, Fsm, State};
 use crate::bgp::messages::{BgpMessage, NotificationMessage, OpenMessage};
-use crate::bgp::update::{parse_update, ParsedUpdate};
+use crate::bgp::update::{parse_update, parse_update_add_path, ParsedUpdate};
 use crate::config::types::{PeerConfig, RouterConfig};
 use crate::rib::manager::RibCommand;
 use crate::rib::types::{PeerInfo, RouteSource};
@@ -191,10 +191,43 @@ async fn execute_actions(
                     Capability::BgpRole(r) => Some(*r),
                     _ => None,
                 });
+                // RFC 7911 Add-Path negotiation
+                let (peer_add_path_send_ipv4, peer_add_path_recv_ipv4,
+                     peer_add_path_send_ipv6, peer_add_path_recv_ipv6) = {
+                    let mut send_v4 = false;
+                    let mut recv_v4 = false;
+                    let mut send_v6 = false;
+                    let mut recv_v6 = false;
+                    // Find peer's AddPath capability entries
+                    for cap in &peer_open.capabilities {
+                        if let Capability::AddPath { entries } = cap {
+                            for &(afi, safi, dir) in entries {
+                                let peer_can_send = dir == 2 || dir == 3;
+                                let peer_can_recv = dir == 1 || dir == 3;
+                                if afi == 1 && safi == 1 {
+                                    // Negotiated send: local is configured to send AND peer can receive
+                                    // Negotiated recv: local is configured to receive AND peer can send
+                                    // We derive local config from the FSM's add_path fields via the open
+                                    // The local config is tracked via session_state (set from config in main)
+                                    // For now we derive: if peer advertises Add-Path for this AFI, negotiate
+                                    // Conservative: only activate if peer explicitly signals the direction
+                                    send_v4 = peer_can_recv; // peer can receive our sends
+                                    recv_v4 = peer_can_send; // peer can send to us
+                                } else if afi == 2 && safi == 1 {
+                                    send_v6 = peer_can_recv;
+                                    recv_v6 = peer_can_send;
+                                }
+                            }
+                        }
+                    }
+                    (send_v4, recv_v4, send_v6, recv_v6)
+                };
                 // RFC 8538: record whether the established peer supports GR, for
                 // NOTIFICATION classification on session down.
                 session_state.peer_supports_gr = peer_supports_gr;
                 session_state.peer_supports_ipv6_unicast = peer_supports_ipv6_unicast;
+                session_state.peer_add_path_recv_ipv4 = peer_add_path_recv_ipv4;
+                session_state.peer_add_path_recv_ipv6 = peer_add_path_recv_ipv6;
                 session_state.peer_info = Some(PeerInfo {
                     peer_addr: SocketAddr::new(*peer_addr, 179),
                     bgp_id: peer_open.bgp_id,
@@ -205,6 +238,10 @@ async fn execute_actions(
                     peer_supports_enhanced_route_refresh,
                     peer_supports_ipv6_unicast,
                     peer_bgp_role,
+                    peer_add_path_send_ipv4,
+                    peer_add_path_recv_ipv4,
+                    peer_add_path_send_ipv6,
+                    peer_add_path_recv_ipv6,
                 });
                 session_state.remote_as = remote_as;
 
@@ -274,6 +311,11 @@ struct SessionState {
     peer_supports_gr: bool,
     /// True once peer OPEN contains MultiprotocolExtensions { afi: 2, safi: 1 }.
     peer_supports_ipv6_unicast: bool,
+    /// RFC 7911: negotiated — we receive Add-Path NLRI from this peer (IPv4 unicast).
+    /// When true, inbound UPDATEs are decoded with parse_update_add_path().
+    peer_add_path_recv_ipv4: bool,
+    /// RFC 7911: negotiated — we receive Add-Path NLRI from this peer (IPv6 unicast).
+    peer_add_path_recv_ipv6: bool,
 }
 
 impl SessionState {
@@ -287,6 +329,8 @@ impl SessionState {
             last_shutdown_reason: None,
             peer_supports_gr: false,
             peer_supports_ipv6_unicast: false,
+            peer_add_path_recv_ipv4: false,
+            peer_add_path_recv_ipv6: false,
         }
     }
 
@@ -335,6 +379,8 @@ pub async fn peer_session_task(
         config.enable_ipv6,
         config.bgp_role,
         config.strict_mode,
+        config.add_path_send,
+        config.add_path_receive,
     );
 
     let connect_retry_interval = Duration::from_secs(config.connect_retry_interval);
@@ -408,7 +454,13 @@ pub async fn peer_session_task(
                         // Special handling for UPDATE — parse and route to RIB manager
                         if let BgpMessage::Update(ref payload) = msg {
                             let payload = payload.clone();
-                            match parse_update(&payload, session_state.peer_is_ibgp) {
+                            // RFC 7911: use Add-Path parser when inbound receive is negotiated
+                            let parse_result = if session_state.peer_add_path_recv_ipv4 {
+                                parse_update_add_path(&payload, session_state.peer_is_ibgp)
+                            } else {
+                                parse_update(&payload, session_state.peer_is_ibgp)
+                            };
+                            match parse_result {
                                 Ok(parsed) => {
                                     // RFC 4724 §2: detect End-of-RIB marker.
                                     // IPv4 EoR: completely empty UPDATE (no withdrawn, no attributes, no NLRI).

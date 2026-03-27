@@ -117,6 +117,10 @@ pub struct Fsm {
     bgp_role: Option<crate::config::types::BgpRole>,
     /// RFC 9234: strict mode. When true, reject peers that don't send a Role capability.
     strict_mode: bool,
+    /// RFC 7911: advertise Add-Path send capability (we may send multiple paths).
+    add_path_send: bool,
+    /// RFC 7911: advertise Add-Path receive capability (we accept multiple paths).
+    add_path_receive: bool,
 }
 
 impl Fsm {
@@ -129,6 +133,8 @@ impl Fsm {
         advertise_ipv6: bool,
         bgp_role: Option<crate::config::types::BgpRole>,
         strict_mode: bool,
+        add_path_send: bool,
+        add_path_receive: bool,
     ) -> Self {
         Self {
             state: State::Idle,
@@ -143,6 +149,8 @@ impl Fsm {
             advertise_ipv6,
             bgp_role,
             strict_mode,
+            add_path_send,
+            add_path_receive,
         }
     }
 
@@ -536,6 +544,20 @@ impl Fsm {
         if let Some(role) = self.bgp_role {
             caps.push(Capability::BgpRole(role));
         }
+        // RFC 7911: Add-Path capability (code 69) — included only when configured
+        if self.add_path_send || self.add_path_receive {
+            let dir = match (self.add_path_send, self.add_path_receive) {
+                (true, true) => 3u8,   // both send and receive
+                (true, false) => 2u8,  // send only
+                (false, true) => 1u8,  // receive only
+                (false, false) => unreachable!(),
+            };
+            let mut entries = vec![(1u16, 1u8, dir)]; // IPv4 unicast
+            if self.advertise_ipv6 {
+                entries.push((2u16, 1u8, dir)); // IPv6 unicast
+            }
+            caps.push(Capability::AddPath { entries });
+        }
 
         OpenMessage::new(
             self.local_as,
@@ -617,6 +639,8 @@ mod tests {
             false, // advertise_ipv6
             None,  // bgp_role
             false, // strict_mode
+            false, // add_path_send
+            false, // add_path_receive
         )
     }
 
@@ -630,6 +654,8 @@ mod tests {
             false, // advertise_ipv6
             None,  // bgp_role
             false, // strict_mode
+            false, // add_path_send
+            false, // add_path_receive
         )
     }
 
@@ -993,6 +1019,8 @@ mod tests {
             false, // advertise_ipv6
             None,  // bgp_role
             false, // strict_mode
+            false, // add_path_send
+            false, // add_path_receive
         );
         let open = fsm.build_open();
         let gr = open.capabilities.iter().find_map(|c| {
@@ -1017,6 +1045,8 @@ mod tests {
             false, // advertise_ipv6
             None,  // bgp_role
             false, // strict_mode
+            false, // add_path_send
+            false, // add_path_receive
         );
         let open = fsm.build_open();
         let gr = open.capabilities.iter().find_map(|c| {
@@ -1073,6 +1103,8 @@ mod tests {
             true,  // advertise_ipv6
             None,  // bgp_role
             false, // strict_mode
+            false, // add_path_send
+            false, // add_path_receive
         )
     }
 
@@ -1186,6 +1218,10 @@ mod tests {
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: false,
             peer_bgp_role: None,
+            peer_add_path_send_ipv4: false,
+            peer_add_path_recv_ipv4: false,
+            peer_add_path_send_ipv6: false,
+            peer_add_path_recv_ipv6: false,
         };
         assert!(!info.peer_supports_gr);
         assert!(!info.peer_supports_enhanced_route_refresh);
@@ -1232,6 +1268,8 @@ mod tests {
             false,
             Some(role),
             false,
+            false, // add_path_send
+            false, // add_path_receive
         )
     }
 
@@ -1245,6 +1283,8 @@ mod tests {
             false,
             Some(role),
             true,
+            false, // add_path_send
+            false, // add_path_receive
         )
     }
 
@@ -1381,5 +1421,76 @@ mod tests {
         let fsm = make_fsm(); // bgp_role=None
         let result = fsm.validate_open(&peer_open_no_role(90));
         assert!(result.is_ok(), "No local role → no role checking → Ok");
+    }
+
+    // ── Add-Path build_open tests (RFC 7911) ─────────────────────────────────
+
+    fn make_fsm_with_add_path(send: bool, recv: bool, ipv6: bool) -> Fsm {
+        Fsm::new(
+            65000,
+            Ipv4Addr::new(10, 0, 0, 2),
+            Duration::from_secs(90),
+            "10.0.0.1:179".parse().unwrap(),
+            false,
+            ipv6,
+            None,
+            false,
+            send,
+            recv,
+        )
+    }
+
+    #[test]
+    fn build_open_with_add_path_send_only_includes_capability() {
+        use crate::bgp::capabilities::Capability;
+        let fsm = make_fsm_with_add_path(true, false, false);
+        let open = fsm.build_open();
+        let has_add_path = open.capabilities.iter().any(|c| {
+            if let Capability::AddPath { entries } = c {
+                entries.iter().any(|&(afi, safi, dir)| afi == 1 && safi == 1 && dir == 2)
+            } else {
+                false
+            }
+        });
+        assert!(has_add_path, "build_open with add_path_send=true should include AddPath with dir=2");
+    }
+
+    #[test]
+    fn build_open_with_add_path_both_includes_dir3() {
+        use crate::bgp::capabilities::Capability;
+        let fsm = make_fsm_with_add_path(true, true, false);
+        let open = fsm.build_open();
+        let has_add_path = open.capabilities.iter().any(|c| {
+            if let Capability::AddPath { entries } = c {
+                entries.iter().any(|&(afi, safi, dir)| afi == 1 && safi == 1 && dir == 3)
+            } else {
+                false
+            }
+        });
+        assert!(has_add_path, "build_open with both send+receive should include AddPath with dir=3");
+    }
+
+    #[test]
+    fn build_open_without_add_path_has_no_capability() {
+        use crate::bgp::capabilities::Capability;
+        let fsm = make_fsm_with_add_path(false, false, false);
+        let open = fsm.build_open();
+        let has_add_path = open.capabilities.iter().any(|c| matches!(c, Capability::AddPath { .. }));
+        assert!(!has_add_path, "build_open with no add_path config should not include AddPath");
+    }
+
+    #[test]
+    fn build_open_with_add_path_and_ipv6_includes_both_afis() {
+        use crate::bgp::capabilities::Capability;
+        let fsm = make_fsm_with_add_path(true, false, true); // send + IPv6
+        let open = fsm.build_open();
+        let add_path_cap = open.capabilities.iter().find_map(|c| {
+            if let Capability::AddPath { entries } = c { Some(entries.clone()) } else { None }
+        });
+        let entries = add_path_cap.expect("should have AddPath capability");
+        let has_ipv4 = entries.iter().any(|&(afi, safi, _)| afi == 1 && safi == 1);
+        let has_ipv6 = entries.iter().any(|&(afi, safi, _)| afi == 2 && safi == 1);
+        assert!(has_ipv4, "should include IPv4 unicast entry");
+        assert!(has_ipv6, "should include IPv6 unicast entry when advertise_ipv6=true");
     }
 }

@@ -521,6 +521,10 @@ impl PeerManager {
                         peer_supports_enhanced_route_refresh,
                         peer_supports_ipv6_unicast,
                         peer_bgp_role,
+                        peer_add_path_send_ipv4: false,
+                        peer_add_path_recv_ipv4: false,
+                        peer_add_path_send_ipv6: false,
+                        peer_add_path_recv_ipv6: false,
                     };
                     let _ = rib_tx.try_send(RibCommand::PeerUp {
                         peer: peer_addr,

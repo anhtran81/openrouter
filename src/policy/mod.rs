@@ -138,6 +138,10 @@ mod tests {
             peer_supports_enhanced_route_refresh: false,
             peer_supports_ipv6_unicast: false,
             peer_bgp_role: None,
+            peer_add_path_send_ipv4: false,
+            peer_add_path_recv_ipv4: false,
+            peer_add_path_send_ipv6: false,
+            peer_add_path_recv_ipv6: false,
         }
     }
 
@@ -367,6 +371,10 @@ mod tests {
                 peer_supports_enhanced_route_refresh: false,
                 peer_supports_ipv6_unicast: true,
                 peer_bgp_role: None,
+            peer_add_path_send_ipv4: false,
+            peer_add_path_recv_ipv4: false,
+            peer_add_path_send_ipv6: false,
+            peer_add_path_recv_ipv6: false,
             },
             received_at: Instant::now(),
             is_stale: false,
@@ -393,6 +401,10 @@ mod tests {
                 peer_supports_enhanced_route_refresh: false,
                 peer_supports_ipv6_unicast: true,
                 peer_bgp_role: None,
+            peer_add_path_send_ipv4: false,
+            peer_add_path_recv_ipv4: false,
+            peer_add_path_send_ipv6: false,
+            peer_add_path_recv_ipv6: false,
             },
             received_at: Instant::now(),
             is_stale: false,
