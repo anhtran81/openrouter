@@ -259,6 +259,7 @@ pub fn router_config_from_proto(proto: openrouter_v1::RouterConfigProto) -> Resu
             ttl_security: false,         // not in proto — TOML-only config, default false
             bgp_role: None,              // not in proto — TOML-only config, default None
             strict_mode: false,          // not in proto — TOML-only config, default false
+            rpki_policy: None,           // not in proto — TOML-only config, default None
         })
     }).collect::<Result<Vec<_>, _>>()?;
     Ok(crate::config::types::RouterConfig {
@@ -276,6 +277,7 @@ pub fn router_config_from_proto(proto: openrouter_v1::RouterConfigProto) -> Resu
         restart_time: None,        // not in proto — TOML-only config
         selection_deferral_time: None, // not in proto — TOML-only config
         is_restarting: false,      // not in proto — set programmatically at startup
+        rpki_cache: None,          // not in proto — TOML-only config, default None
     })
 }
 

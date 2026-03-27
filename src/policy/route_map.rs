@@ -452,6 +452,7 @@ mod tests {
             peer_info: make_peer_info(),
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -935,6 +936,7 @@ mod tests {
             },
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 

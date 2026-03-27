@@ -2,6 +2,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Instant;
 use ipnetwork::{Ipv4Network, Ipv6Network};
 use crate::bgp::attributes::{PathAttribute, AsPath, AsPathSegment, Origin};
+use crate::rpki::types::ValidationState;
 
 /// Whether this route was received via eBGP or iBGP.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +48,8 @@ pub struct Route {
     /// True when this route has been retained from a GR peer that is currently restarting.
     /// Stale routes are replaced or removed when the peer re-advertises or EoR is received.
     pub is_stale: bool,
+    /// RFC 6811: RPKI Route Origin Validation state. Defaults to NotFound until VRP lookup.
+    pub rpki_validity: ValidationState,
 }
 
 impl Route {
@@ -123,6 +126,12 @@ impl Route {
         }
         None
     }
+
+    /// Returns the origin ASN: the last AS in the last AS_SEQUENCE segment.
+    /// RFC 6811 §2 — distinct from neighboring_as() which returns the leftmost AS.
+    pub fn origin_as(&self) -> Option<u32> {
+        crate::rpki::types::origin_as(&self.attributes)
+    }
 }
 
 /// An IPv6 BGP route stored in the V6 RIB tables.
@@ -136,6 +145,8 @@ pub struct RouteV6 {
     pub peer_info: PeerInfo,
     pub received_at: Instant,
     pub is_stale: bool,
+    /// RFC 6811: RPKI Route Origin Validation state. Defaults to NotFound until VRP lookup.
+    pub rpki_validity: ValidationState,
 }
 
 impl RouteV6 {
@@ -210,6 +221,12 @@ impl RouteV6 {
         }
         None
     }
+
+    /// Returns the origin ASN: the last AS in the last AS_SEQUENCE segment.
+    /// RFC 6811 §2 — distinct from neighboring_as() which returns the leftmost AS.
+    pub fn origin_as(&self) -> Option<u32> {
+        crate::rpki::types::origin_as(&self.attributes)
+    }
 }
 
 #[cfg(test)]
@@ -245,6 +262,7 @@ mod tests {
             peer_info: make_peer_info(),
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -260,6 +278,7 @@ mod tests {
             peer_info: make_peer_info(),
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -368,6 +387,7 @@ mod tests {
             peer_info: make_v6_peer_info(),
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -379,6 +399,7 @@ mod tests {
             peer_info: make_v6_peer_info(),
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 

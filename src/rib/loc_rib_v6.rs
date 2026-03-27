@@ -75,6 +75,7 @@ mod tests {
             },
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 

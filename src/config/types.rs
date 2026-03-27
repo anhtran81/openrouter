@@ -5,6 +5,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::net::Ipv6Addr;
 use ipnetwork::Ipv4Network;
 use ipnetwork::Ipv6Network;
+use crate::rpki::types::RpkiPolicy;
 
 /// RFC 9234 §2 — BGP Role values for route leak prevention.
 /// Used in the BGP Role capability (code 9) and OTC attribute enforcement.
@@ -56,6 +57,9 @@ pub struct RouterConfig {
     /// Not read from TOML.
     #[serde(skip)]
     pub is_restarting: bool,
+    /// RFC 8210: RTR cache address ("host:port") for RPKI validation. None = RPKI disabled.
+    #[serde(default)]
+    pub rpki_cache: Option<String>,
 }
 
 fn default_hold_time() -> u64 {
@@ -79,6 +83,7 @@ impl Default for RouterConfig {
             restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 }
@@ -140,6 +145,9 @@ pub struct PeerConfig {
     /// Requires bgp_role to be set. Default false.
     #[serde(default)]
     pub strict_mode: bool,
+    /// RFC 6811 RPKI policy for this peer. None = prefer-valid tiebreaker only (default).
+    #[serde(default)]
+    pub rpki_policy: Option<RpkiPolicy>,
 }
 
 fn default_connect_retry_interval() -> u64 { 30 }

@@ -149,6 +149,7 @@ mod tests {
             peer_info: make_peer_info(),
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -160,6 +161,7 @@ mod tests {
             peer_info: make_peer_info(),
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -284,6 +286,7 @@ mod tests {
             restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         };
         let db = PolicyDb::from_config(&config);
         assert!(db.prefix_lists.contains_key("MY-LIST"));
@@ -310,6 +313,7 @@ mod tests {
             restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         };
         let db = PolicyDb::from_config(&config);
         assert!(db.route_maps.contains_key("MY-MAP"));
@@ -336,6 +340,7 @@ mod tests {
             restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         };
         let db = PolicyDb::from_config(&config);
         assert!(db.prefix_lists_v6.contains_key("V6-LIST"));
@@ -365,6 +370,7 @@ mod tests {
             },
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -390,6 +396,7 @@ mod tests {
             },
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 

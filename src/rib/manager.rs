@@ -691,6 +691,7 @@ impl RibManager {
                 peer_info: peer_info.clone(),
                 received_at: Instant::now(),
                 is_stale: false,
+            rpki_validity: Default::default(),
             };
             // Apply inbound policy — RFC 8212: eBGP routes without policy are rejected here
             let route = match policy::apply_inbound(&route, &peer_policy, &self.policy_db) {
@@ -751,6 +752,7 @@ impl RibManager {
                             peer_info: peer_info.clone(),
                             received_at: Instant::now(),
                             is_stale: false,
+            rpki_validity: Default::default(),
                         };
                         let peer_policy = self.peer_policy_config(peer);
                         let v6_route = match policy::apply_inbound_v6(&v6_route, &peer_policy, &self.policy_db) {
@@ -1828,6 +1830,7 @@ mod tests {
             peer_info: make_peer_info(peer),
             received_at: Instant::now(),
                 is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -1839,6 +1842,7 @@ mod tests {
             peer_info: make_peer_info(peer),
             received_at: Instant::now(),
                 is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -1859,6 +1863,7 @@ mod tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 
@@ -1888,6 +1893,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1900,6 +1906,7 @@ mod tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 
@@ -1929,6 +1936,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -1951,6 +1959,7 @@ mod tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 
@@ -1980,6 +1989,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2002,6 +2012,7 @@ mod tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 
@@ -2195,6 +2206,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with outbound permit-all
@@ -2215,6 +2227,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2237,6 +2250,7 @@ mod tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 
@@ -2285,6 +2299,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP (route source, permit-all in)
@@ -2305,6 +2320,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2327,6 +2343,7 @@ mod tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -2383,6 +2400,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP, no outbound policy
@@ -2403,6 +2421,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2415,6 +2434,7 @@ mod tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -2510,6 +2530,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -2530,6 +2551,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2542,6 +2564,7 @@ mod tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -2599,6 +2622,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2613,6 +2637,7 @@ mod tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 
@@ -2697,6 +2722,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2711,6 +2737,7 @@ mod tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         };
         let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
         let (rib_tx, rib_rx) = mpsc::channel(16);
@@ -2763,6 +2790,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -2777,6 +2805,7 @@ mod tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         };
         let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
         let (rib_tx, rib_rx) = mpsc::channel(16);
@@ -2866,6 +2895,7 @@ mod tests {
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -3116,6 +3146,7 @@ mod tests {
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         };
         let result = normalize_local_pref(route);
         let lp = result.attributes.iter().find_map(|a| {
@@ -3133,6 +3164,7 @@ mod tests {
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         };
         let result = normalize_local_pref(route);
         let lp_count = result.attributes.iter().filter(|a| matches!(a, PathAttribute::LocalPref(_))).count();
@@ -3152,6 +3184,7 @@ mod tests {
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         };
         let result = normalize_local_pref(route);
         let lp = result.attributes.iter().find_map(|a| {
@@ -3169,6 +3202,7 @@ mod tests {
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         };
         let result = normalize_local_pref(route);
         let lp = result.attributes.iter().find_map(|a| {
@@ -3279,6 +3313,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -3299,6 +3334,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -3311,6 +3347,7 @@ mod tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -3372,6 +3409,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with permit-all out
@@ -3392,6 +3430,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -3414,6 +3453,7 @@ mod tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -3471,6 +3511,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP (outbound target)
@@ -3491,6 +3532,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -3513,6 +3555,7 @@ mod tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         };
         let (tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -3574,6 +3617,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP non-client
@@ -3594,6 +3638,7 @@ mod tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -3606,6 +3651,7 @@ mod tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 
@@ -3678,6 +3724,7 @@ mod tests {
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         };
         assert!(should_reflect(&route, target_ip, &config),
             "eBGP-sourced route must be reflected to non-client");
@@ -3696,6 +3743,7 @@ mod tests {
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         };
         assert!(should_reflect(&route, target_ip, &config),
             "client-sourced route must be reflected to non-client");
@@ -3715,6 +3763,7 @@ mod tests {
             peer_info: make_peer_info(peer_b()),
             received_at: std::time::Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         };
         assert!(should_reflect(&route, client_ip, &config),
             "non-client-sourced route must be reflected to client");
@@ -3732,6 +3781,7 @@ mod tests {
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -3954,6 +4004,7 @@ mod soft_reconfig_tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -3973,6 +4024,7 @@ mod soft_reconfig_tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 
@@ -4000,6 +4052,7 @@ mod soft_reconfig_tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -4019,6 +4072,7 @@ mod soft_reconfig_tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 
@@ -4044,6 +4098,7 @@ mod soft_reconfig_tests {
             },
             received_at: Instant::now(),
                 is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -4135,6 +4190,7 @@ mod route_refresh_tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 
@@ -4179,6 +4235,7 @@ mod route_refresh_tests {
             },
             received_at: Instant::now(),
                 is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -4355,6 +4412,7 @@ mod mrai_tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -4367,6 +4425,7 @@ mod mrai_tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 
@@ -4396,6 +4455,7 @@ mod mrai_tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -4408,6 +4468,7 @@ mod mrai_tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 
@@ -4480,6 +4541,7 @@ mod mrai_tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -4500,6 +4562,7 @@ mod mrai_tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         };
 
         let (tx, rx) = mpsc::channel(16);
@@ -4571,6 +4634,7 @@ mod mrai_tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -4591,6 +4655,7 @@ mod mrai_tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         };
 
         let (tx, rx) = mpsc::channel(16);
@@ -4612,6 +4677,7 @@ mod mrai_tests {
             peer_info: make_peer_info(),
             received_at: StdInstant::now(),
                 is_stale: false,
+            rpki_validity: Default::default(),
         };
         mgr.adj_rib_out.set_routes(peer_a(), vec![route]);
 
@@ -4663,6 +4729,7 @@ mod mrai_tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -4683,6 +4750,7 @@ mod mrai_tests {
         restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         };
 
         let (tx, rx) = mpsc::channel(16);
@@ -4789,6 +4857,7 @@ mod gr_tests {
             restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 
@@ -4805,6 +4874,7 @@ mod gr_tests {
             peer_info: make_gr_peer_info(peer),
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -4858,6 +4928,7 @@ mod gr_tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
         });
         let mut mgr = RibManager::new(rx, config);
         // Simulate PeerUp: set gr_state=Normal and peer_capabilities
@@ -5104,6 +5175,7 @@ mod gr_tests {
             peer_info: peer_info.clone(),
             received_at: std::time::Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         };
         mgr.adj_rib_in.insert(peer_a(), prefix, route);
     }
@@ -5161,6 +5233,7 @@ mod gr_tests {
             peer_info: peer_info.clone(),
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         };
         mgr.adj_rib_in.insert(peer_a(), prefix, route);
 
@@ -5177,6 +5250,7 @@ mod gr_tests {
     fn make_restarting_mgr() -> (RibManager, mpsc::Sender<RibCommand>) {
         let config = RouterConfig {
             is_restarting: true,
+            rpki_cache: None,
             selection_deferral_time: Some(360),
             ..base_config()
         };
@@ -5188,6 +5262,7 @@ mod gr_tests {
     fn make_restarting_mgr_short_deferral() -> (RibManager, mpsc::Sender<RibCommand>) {
         let config = RouterConfig {
             is_restarting: true,
+            rpki_cache: None,
             selection_deferral_time: Some(0), // expire immediately
             ..base_config()
         };
@@ -5367,6 +5442,7 @@ mod gr_tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -5378,6 +5454,7 @@ mod gr_tests {
             restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         };
         let mut mgr = RibManager::new(rx, config);
         mgr.gr_states.insert(peer_a(), GrState::Normal);
@@ -5392,6 +5469,7 @@ mod gr_tests {
             peer_info: make_v6_peer_info_gr(peer_a()),
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         };
         mgr.adj_rib_in_v6.insert(peer_a(), v6_prefix, v6_route);
 
@@ -5568,6 +5646,7 @@ mod ipv6_pipeline_tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
         }
     }
 
@@ -5594,6 +5673,7 @@ mod ipv6_pipeline_tests {
             restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 
@@ -5726,6 +5806,7 @@ mod ipv6_pipeline_tests {
             },
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         };
         mgr.loc_rib_v6.insert_best(prefix, v6_route);
 
@@ -5815,6 +5896,7 @@ mod ipv6_pipeline_tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -5826,6 +5908,7 @@ mod ipv6_pipeline_tests {
             restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         };
         let (_tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
@@ -5908,6 +5991,7 @@ mod ipv6_pipeline_tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
                 crate::config::types::PeerConfig {
                     address: peer_bird_ip,
@@ -5928,6 +6012,7 @@ mod ipv6_pipeline_tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -5950,6 +6035,7 @@ mod ipv6_pipeline_tests {
             restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         };
 
         let (tx, rx) = mpsc::channel(16);
@@ -6047,6 +6133,7 @@ mod ipv6_pipeline_tests {
             peer_info: make_peer_info(peer_a(), true),
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -6152,6 +6239,7 @@ mod ipv6_pipeline_tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
                 },
             ],
             prefix_lists: vec![],
@@ -6174,6 +6262,7 @@ mod ipv6_pipeline_tests {
             restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         };
 
         let (tx, rx) = mpsc::channel(16);
@@ -6225,6 +6314,7 @@ mod ipv6_pipeline_tests {
             },
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         };
         mgr.loc_rib_v6.insert_best(prefix, v6_route);
 
@@ -6296,6 +6386,7 @@ mod get_gr_state_tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -6307,6 +6398,7 @@ mod get_gr_state_tests {
             restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 
@@ -6365,6 +6457,7 @@ mod get_gr_state_tests {
             peer_info: make_gr_peer_info(),
             received_at: std::time::Instant::now(),
             is_stale: true,
+            rpki_validity: Default::default(),
         };
         let route2 = crate::rib::types::Route {
             prefix: prefix2,
@@ -6373,6 +6466,7 @@ mod get_gr_state_tests {
             peer_info: make_gr_peer_info(),
             received_at: std::time::Instant::now(),
             is_stale: true,
+            rpki_validity: Default::default(),
         };
         mgr.adj_rib_in.insert(peer_sock(), prefix1, route1);
         mgr.adj_rib_in.insert(peer_sock(), prefix2, route2);
@@ -6460,6 +6554,7 @@ mod v6_fib_tests {
             peer_info: make_peer_info_v6(peer),
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -6471,6 +6566,7 @@ mod v6_fib_tests {
             peer_info: make_peer_info_v6(peer),
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -6498,6 +6594,7 @@ mod v6_fib_tests {
             ttl_security: false,
             bgp_role: None,
             strict_mode: false,
+            rpki_policy: None,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -6509,6 +6606,7 @@ mod v6_fib_tests {
             restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 
@@ -6682,6 +6780,7 @@ mod otc_tests {
             restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 
@@ -6706,6 +6805,7 @@ mod otc_tests {
             ttl_security: false,
             bgp_role: Some(role),
             strict_mode: false,
+            rpki_policy: None,
         }
     }
 
@@ -6737,6 +6837,7 @@ mod otc_tests {
             restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
+            rpki_cache: None,
         }
     }
 
@@ -6770,6 +6871,7 @@ mod otc_tests {
             peer_info: make_peer_info_with_role(peer, None),
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -6784,6 +6886,7 @@ mod otc_tests {
             peer_info: make_peer_info_with_role(peer, None),
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -6971,6 +7074,7 @@ mod otc_tests {
             peer_info: make_peer_info_with_role(peer, None),
             received_at: Instant::now(),
             is_stale: false,
+            rpki_validity: Default::default(),
         };
         apply_otc_egress(&mut route, local_as, local_role);
         route.attributes

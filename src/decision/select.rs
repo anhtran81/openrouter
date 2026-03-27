@@ -11,6 +11,8 @@ pub fn compare_routes(a: &Route, b: &Route, always_compare_med: bool) -> Orderin
         .or_else(|| step_med(a, b, always_compare_med))
         .or_else(|| step_ebgp_over_ibgp(a, b))
         // Step 6: IGP metric stub — always None (all metrics equal in Phase 2)
+        // Step 6.5: RFC 6811 §5 — RPKI validity tiebreaker (Valid > NotFound > Invalid)
+        .or_else(|| step_rpki_validity(a, b))
         .or_else(|| step_oldest_route(a, b))
         .or_else(|| step_bgp_id(a, b))
         .or_else(|| step_peer_ip(a, b))
@@ -30,6 +32,8 @@ pub fn compare_routes_v6(a: &RouteV6, b: &RouteV6, always_compare_med: bool) -> 
         .or_else(|| step_med_v6(a, b, always_compare_med))
         .or_else(|| step_ebgp_over_ibgp_v6(a, b))
         // Step 6: IGP metric stub — always None (all metrics equal)
+        // Step 6.5: RFC 6811 §5 — RPKI validity tiebreaker (Valid > NotFound > Invalid)
+        .or_else(|| step_rpki_validity_v6(a, b))
         .or_else(|| step_oldest_route_v6(a, b))
         .or_else(|| step_bgp_id_v6(a, b))
         .or_else(|| step_peer_ip_v6(a, b))
@@ -114,6 +118,13 @@ fn step_peer_ip(a: &Route, b: &Route) -> Option<Ordering> {
     if ip_a != ip_b { Some(ip_b.cmp(&ip_a)) } else { None } // lower wins → reverse
 }
 
+/// RFC 6811 §5 — RPKI validity tiebreaker: Valid(2) > NotFound(1) > Invalid(0).
+fn step_rpki_validity(a: &Route, b: &Route) -> Option<Ordering> {
+    let pa = a.rpki_validity.preference();
+    let pb = b.rpki_validity.preference();
+    if pa != pb { Some(pa.cmp(&pb)) } else { None }
+}
+
 // ── IPv6 step functions ───────────────────────────────────────────────────────
 
 fn step_local_pref_v6(a: &RouteV6, b: &RouteV6) -> Option<Ordering> {
@@ -188,6 +199,13 @@ fn step_peer_ip_v6(a: &RouteV6, b: &RouteV6) -> Option<Ordering> {
     if ip_a != ip_b { Some(ip_b.cmp(&ip_a)) } else { None } // lower wins → reverse
 }
 
+/// RFC 6811 §5 — RPKI validity tiebreaker for IPv6 routes.
+fn step_rpki_validity_v6(a: &RouteV6, b: &RouteV6) -> Option<Ordering> {
+    let pa = a.rpki_validity.preference();
+    let pb = b.rpki_validity.preference();
+    if pa != pb { Some(pa.cmp(&pb)) } else { None }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,6 +241,7 @@ mod tests {
             peer_info: make_peer_info(bgp_id, peer_ip),
             received_at,
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -234,6 +253,7 @@ mod tests {
             peer_info: make_peer_info(bgp_id, peer_ip),
             received_at,
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -587,6 +607,7 @@ mod tests {
             peer_info: make_peer_info(bgp_id, peer_ip),
             received_at,
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -599,6 +620,7 @@ mod tests {
             peer_info: make_peer_info(bgp_id, peer_ip),
             received_at,
             is_stale: false,
+            rpki_validity: Default::default(),
         }
     }
 
@@ -650,5 +672,54 @@ mod tests {
         let routes = vec![ibgp, ebgp];
         let best = select_best_v6(&routes, false).unwrap();
         assert!(best.source.is_ebgp());
+    }
+
+    // ========== Step 6.5: RPKI validity tiebreaker ==========
+
+    #[test]
+    fn step_rpki_valid_beats_not_found() {
+        use crate::rpki::types::ValidationState;
+        let t = now();
+        let mut valid = make_ibgp_route(vec![], default_bgp_id(), default_peer_ip(), t);
+        valid.rpki_validity = ValidationState::Valid;
+        let mut not_found = make_ibgp_route(vec![], default_bgp_id(), default_peer_ip(), t);
+        not_found.rpki_validity = ValidationState::NotFound;
+        assert_eq!(compare_routes(&valid, &not_found, false), Ordering::Greater);
+    }
+
+    #[test]
+    fn step_rpki_not_found_beats_invalid() {
+        use crate::rpki::types::ValidationState;
+        let t = now();
+        let mut not_found = make_ibgp_route(vec![], default_bgp_id(), default_peer_ip(), t);
+        not_found.rpki_validity = ValidationState::NotFound;
+        let mut invalid = make_ibgp_route(vec![], default_bgp_id(), default_peer_ip(), t);
+        invalid.rpki_validity = ValidationState::Invalid;
+        assert_eq!(compare_routes(&not_found, &invalid, false), Ordering::Greater);
+    }
+
+    #[test]
+    fn step_rpki_valid_beats_invalid() {
+        use crate::rpki::types::ValidationState;
+        let t = now();
+        let mut valid = make_ibgp_route(vec![], default_bgp_id(), default_peer_ip(), t);
+        valid.rpki_validity = ValidationState::Valid;
+        let mut invalid = make_ibgp_route(vec![], default_bgp_id(), default_peer_ip(), t);
+        invalid.rpki_validity = ValidationState::Invalid;
+        assert_eq!(compare_routes(&valid, &invalid, false), Ordering::Greater);
+    }
+
+    #[test]
+    fn step_rpki_equal_validity_falls_through() {
+        use crate::rpki::types::ValidationState;
+        // Both NotFound → step 6.5 is None, falls through to older route / tiebreakers
+        let earlier = Instant::now();
+        let later = earlier + std::time::Duration::from_secs(1);
+        let mut a = make_ibgp_route(vec![], default_bgp_id(), default_peer_ip(), earlier);
+        a.rpki_validity = ValidationState::NotFound;
+        let mut b = make_ibgp_route(vec![], default_bgp_id(), default_peer_ip(), later);
+        b.rpki_validity = ValidationState::NotFound;
+        // RPKI equal → falls through to oldest_route → 'a' (earlier) wins
+        assert_eq!(compare_routes(&a, &b, false), Ordering::Greater);
     }
 }
