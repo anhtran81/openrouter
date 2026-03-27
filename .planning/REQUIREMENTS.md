@@ -34,9 +34,9 @@ Requirements for milestone v2.3: BGP Security & Path Diversity. Each maps to roa
 - [x] **APATH-01**: Router negotiates Add-Path capability (code 69) per-AFI/SAFI with send/receive/both modes
 - [ ] **APATH-02**: Router encodes 4-byte path identifier prepended to NLRI when sending to Add-Path-capable peers
 - [x] **APATH-03**: Router decodes path-ID-prefixed NLRI from Add-Path-capable peers
-- [ ] **APATH-04**: Router allocates path IDs per (peer, AFI, SAFI) — not reusing upstream path IDs
+- [x] **APATH-04**: Router allocates path IDs per (peer, AFI, SAFI) — not reusing upstream path IDs
 - [ ] **APATH-05**: Router always includes best path in the advertised path set
-- [ ] **APATH-06**: Router stores multiple paths per prefix in Adj-RIB-In from Add-Path peers
+- [x] **APATH-06**: Router stores multiple paths per prefix in Adj-RIB-In from Add-Path peers
 
 ### RPKI / ROV (RFC 6811, RFC 8210)
 
@@ -90,9 +90,9 @@ Requirements for milestone v2.3: BGP Security & Path Diversity. Each maps to roa
 | APATH-01 | Phase 29 | Complete |
 | APATH-02 | Phase 29 | Pending |
 | APATH-03 | Phase 29 | Complete |
-| APATH-04 | Phase 29 | Pending |
+| APATH-04 | Phase 29 | Complete |
 | APATH-05 | Phase 29 | Pending |
-| APATH-06 | Phase 29 | Pending |
+| APATH-06 | Phase 29 | Complete |
 | RPKI-01 | Phase 28 | Complete |
 | RPKI-02 | Phase 28 | Complete |
 | RPKI-03 | Phase 28 | Complete |
