@@ -115,7 +115,7 @@ Plans:
 **Plans**: 3 plans
 
 Plans:
-- [ ] 28-01-PLAN.md — ValidationState type, VrpTable with RFC 6811 validation, Route::rpki_validity field, decision-process tiebreaker, config fields
+- [x] 28-01-PLAN.md — ValidationState type, VrpTable with RFC 6811 validation, Route::rpki_validity field, decision-process tiebreaker, config fields
 - [ ] 28-02-PLAN.md — RTR PDU codec, RpkiManager actor with Reset/Serial query, stale retention, router.rs wiring
 - [ ] 28-03-PLAN.md — Batch re-validation on VRP update, per-peer reject-invalid policy, gRPC/CLI observability
 
@@ -149,5 +149,5 @@ Plans:
 | 23-25. CLI & BFD | v2.2 | 7/7 | Complete | 2026-03-23 |
 | 26. Session Hardening | v2.3 | 2/2 | Complete    | 2026-03-24 |
 | 27. Route Leak Prevention | v2.3 | 3/3 | Complete    | 2026-03-27 |
-| 28. Origin Security | v2.3 | 0/3 | Not started | - |
+| 28. Origin Security | v2.3 | 1/3 | In Progress|  |
 | 29. Path Diversity | v2.3 | 0/3 | Not started | - |

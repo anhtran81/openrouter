@@ -2,14 +2,14 @@
 gsd_state_version: 1.0
 milestone: v2.3
 milestone_name: BGP Security & Path Diversity
-status: Ready to plan
-stopped_at: Completed 27-route-leak-prevention-03-PLAN.md
-last_updated: "2026-03-27T06:12:30.376Z"
+status: Ready to execute
+stopped_at: Completed 28-origin-security-01-PLAN.md
+last_updated: "2026-03-27T06:48:29.165Z"
 progress:
   total_phases: 4
   completed_phases: 2
-  total_plans: 5
-  completed_plans: 5
+  total_plans: 8
+  completed_plans: 6
 ---
 
 # Project State: OpenRouter
@@ -19,12 +19,12 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-23)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Phase 27 — Route Leak Prevention
+**Current focus:** Phase 28 — Origin Security
 
 ## Current Position
 
-Phase: 28
-Plan: Not started
+Phase: 28 (Origin Security) — EXECUTING
+Plan: 2 of 3
 
 ## Performance Metrics
 
@@ -48,6 +48,7 @@ Plan: Not started
 | Phase 27-route-leak-prevention P01 | 7 | 2 tasks | 8 files |
 | Phase 27-route-leak-prevention P02 | 13 | 2 tasks | 15 files |
 | Phase 27-route-leak-prevention P03 | 5 | 2 tasks | 5 files |
+| Phase 28-origin-security P01 | 13 | 2 tasks | 16 files |
 
 ## Accumulated Context
 
@@ -76,6 +77,9 @@ Recent decisions affecting v2.3:
 - [Phase Phase 27-02]: PeerInfo::peer_bgp_role populated in both session.rs and peer_manager.rs for RibManager PeerUp consistency
 - [Phase Phase 27-03]: BGP Role stored as lowercase string in NeighborState and proto (not enum) — format!("{:?}", r).to_lowercase() matches RFC 9234 role names
 - [Phase Phase 27-03]: peer_bgp_role cleared to None on SessionDown — role is negotiated per session, not persisted across reconnects
+- [Phase Phase 28-01]: HashMap<(IpAddr, u8), Vec<VrpEntry>> for RPKI VRP table — avoids ipnetwork/ipnet mismatch, O(32) covering-prefix scan per route
+- [Phase Phase 28-01]: ValidationState derives Default=NotFound — all Route/RouteV6 construction sites use rpki_validity: Default::default()
+- [Phase Phase 28-01]: RPKI tiebreaker (step_rpki_validity) placed after eBGP/iBGP (step 5), before oldest_route (step 7) per RFC 6811 §5
 
 ### Pending Todos
 
@@ -88,6 +92,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-24T03:27:31.355Z
-Stopped at: Completed 27-route-leak-prevention-03-PLAN.md
+Last session: 2026-03-27T06:48:29.158Z
+Stopped at: Completed 28-origin-security-01-PLAN.md
 Resume file: None

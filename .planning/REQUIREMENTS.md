@@ -43,9 +43,9 @@ Requirements for milestone v2.3: BGP Security & Path Diversity. Each maps to roa
 - [ ] **RPKI-01**: Router connects to external RPKI cache via RTR protocol (RFC 8210) over TCP
 - [ ] **RPKI-02**: Router sends Reset Query on startup and Serial Query for incremental updates
 - [ ] **RPKI-03**: Router maintains in-memory VRP table from received IPv4/IPv6 Prefix PDUs
-- [ ] **RPKI-04**: Router assigns Valid/Invalid/NotFound validation state to each route using VRP table lookup
+- [x] **RPKI-04**: Router assigns Valid/Invalid/NotFound validation state to each route using VRP table lookup
 - [ ] **RPKI-05**: Router re-validates routes when VRP table changes
-- [ ] **RPKI-06**: Router supports configurable RPKI policy per-peer (prefer-valid, reject-invalid)
+- [x] **RPKI-06**: Router supports configurable RPKI policy per-peer (prefer-valid, reject-invalid)
 - [ ] **RPKI-07**: Router retains stale VRP table during RTR cache reconnection (does not flush on disconnect)
 - [ ] **RPKI-08**: Router exposes RPKI validation state via gRPC and CLI show commands
 
@@ -96,9 +96,9 @@ Requirements for milestone v2.3: BGP Security & Path Diversity. Each maps to roa
 | RPKI-01 | Phase 28 | Pending |
 | RPKI-02 | Phase 28 | Pending |
 | RPKI-03 | Phase 28 | Pending |
-| RPKI-04 | Phase 28 | Pending |
+| RPKI-04 | Phase 28 | Complete |
 | RPKI-05 | Phase 28 | Pending |
-| RPKI-06 | Phase 28 | Pending |
+| RPKI-06 | Phase 28 | Complete |
 | RPKI-07 | Phase 28 | Pending |
 | RPKI-08 | Phase 28 | Pending |
 
