@@ -65,7 +65,7 @@ failure detection (RFC 5880 async mode, timer negotiation, BGP teardown via RFC 
 - [x] **Phase 26: Session Hardening** - GTSM TTL security and operator shutdown communication (completed 2026-03-24)
 - [x] **Phase 27: Route Leak Prevention** - BGP Roles capability and OTC attribute enforcement (completed 2026-03-24)
 - [x] **Phase 28: Origin Security** - RPKI/ROV with RTR client and VRP-driven decision process (completed 2026-03-27)
-- [ ] **Phase 29: Path Diversity** - Add-Path multi-path advertisement and RIB storage
+- [x] **Phase 29: Path Diversity** - Add-Path multi-path advertisement and RIB storage (completed 2026-03-27)
 
 ## Phase Details
 
@@ -134,7 +134,7 @@ Plans:
 Plans:
 - [x] 29-01-PLAN.md — Capability::AddPath codec, NLRI-with-path-ID decoders, PeerConfig fields, FSM/session negotiation
 - [x] 29-02-PLAN.md — AdjRibIn key change to (addr, prefix_len, path_id), PathIdAllocator, RibManager wiring
-- [ ] 29-03-PLAN.md — AdjRibOut multi-path send with path ID encoding, best-path guarantee, populate/send gating
+- [x] 29-03-PLAN.md — AdjRibOut multi-path send with path ID encoding, best-path guarantee, populate/send gating
 
 ## Progress
 
@@ -150,4 +150,4 @@ Plans:
 | 26. Session Hardening | v2.3 | 2/2 | Complete    | 2026-03-24 |
 | 27. Route Leak Prevention | v2.3 | 3/3 | Complete    | 2026-03-27 |
 | 28. Origin Security | v2.3 | 3/3 | Complete    | 2026-03-27 |
-| 29. Path Diversity | v2.3 | 2/3 | In Progress|  |
+| 29. Path Diversity | v2.3 | 3/3 | Complete   | 2026-03-27 |

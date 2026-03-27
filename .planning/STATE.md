@@ -2,14 +2,14 @@
 gsd_state_version: 1.0
 milestone: v2.3
 milestone_name: BGP Security & Path Diversity
-status: Ready to execute
-stopped_at: Completed 29-path-diversity plan 02 (29-02-PLAN.md)
-last_updated: "2026-03-27T08:22:19.272Z"
+status: Phase complete — ready for verification
+stopped_at: Completed 29-path-diversity plan 03 (29-03-PLAN.md)
+last_updated: "2026-03-27T08:35:21.135Z"
 progress:
   total_phases: 4
-  completed_phases: 3
+  completed_phases: 4
   total_plans: 11
-  completed_plans: 10
+  completed_plans: 11
 ---
 
 # Project State: OpenRouter
@@ -53,6 +53,7 @@ Plan: 3 of 3
 | Phase 28-origin-security P03 | 11 | 2 tasks | 7 files |
 | Phase 29-path-diversity P01 | 90 | 2 tasks | 19 files |
 | Phase 29-path-diversity P02 | 706 | 2 tasks | 5 files |
+| Phase 29-path-diversity P03 | 45 | 1 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -96,6 +97,9 @@ Recent decisions affecting v2.3:
 - [Phase Phase 29-02]: routes_for_prefix/peer_routes return types extended with path_id u32 — callers ignore with _path_id since best-path selection operates on Route attributes not IDs
 - [Phase Phase 29-02]: withdraw() wrapper calls withdraw_all_paths (non-Add-Path backward compat); withdraw_path for RFC 7911 specific path_id removal
 - [Phase Phase 29-02]: path_id_allocator.reset_peer called only in handle_peer_down_non_gr — GR path defers until stalepath timer expiry which eventually calls handle_peer_down_non_gr
+- [Phase 29-path-diversity]: Option A parallel add_path_tables in AdjRibOut: lower blast radius, existing callers unaffected
+- [Phase 29-path-diversity]: PathIdAllocator reset per populate_adj_rib_out_add_path cycle: fresh sequential IDs starting at 1, never reuse upstream IDs (RFC 7911)
+- [Phase 29-path-diversity]: encode_attribute_pub wrapper: avoids making encode_attribute public, used for attr-based grouping in Add-Path send path
 
 ### Pending Todos
 
@@ -108,6 +112,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-27T08:22:19.263Z
-Stopped at: Completed 29-path-diversity plan 02 (29-02-PLAN.md)
+Last session: 2026-03-27T08:35:21.127Z
+Stopped at: Completed 29-path-diversity plan 03 (29-03-PLAN.md)
 Resume file: None
