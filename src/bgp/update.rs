@@ -7,7 +7,7 @@ use crate::bgp::attributes::{
 use crate::bgp::messages::NotificationMessage;
 
 /// The result of parsing a BGP UPDATE message body.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ParsedUpdate {
     /// Withdrawn prefixes (may be empty).
     pub withdrawn: Vec<Ipv4Network>,
@@ -15,6 +15,10 @@ pub struct ParsedUpdate {
     pub attributes: Vec<PathAttribute>,
     /// Advertised NLRI prefixes (may be empty if only withdrawals).
     pub nlri: Vec<Ipv4Network>,
+    /// RFC 7911: NLRI with path IDs from Add-Path peers (empty for non-Add-Path).
+    pub nlri_add_path: Vec<(u32, Ipv4Network)>,
+    /// RFC 7911: Withdrawn NLRI with path IDs from Add-Path peers.
+    pub withdrawn_add_path: Vec<(u32, Ipv4Network)>,
 }
 
 // ─── Segment type codes (RFC 4271 §4.3) ────────────────────────────────────
@@ -84,6 +88,74 @@ fn parse_nlri_list_v6(data: &[u8]) -> Result<Vec<Ipv6Network>, UpdateParseError>
         let net = Ipv6Network::new(addr, prefix_len)
             .map_err(|_| UpdateParseError::TreatAsWithdraw)?;
         prefixes.push(net);
+    }
+    Ok(prefixes)
+}
+
+/// RFC 7911: Parse a sequence of NLRI prefixes with 4-byte path IDs from `data`.
+///
+/// Wire format per entry: path_id(4 BE) + prefix_len(1) + addr_bytes(ceil(prefix_len/8)).
+/// Returns `Err(TreatAsWithdraw)` on truncation or prefix_len > 32.
+pub fn parse_nlri_list_with_path_id(data: &[u8]) -> Result<Vec<(u32, Ipv4Network)>, UpdateParseError> {
+    let mut prefixes = Vec::new();
+    let mut cursor = 0;
+    while cursor < data.len() {
+        // Need at least 5 bytes: 4 for path_id + 1 for prefix_len
+        if cursor + 5 > data.len() {
+            return Err(UpdateParseError::TreatAsWithdraw);
+        }
+        let path_id = u32::from_be_bytes([data[cursor], data[cursor + 1], data[cursor + 2], data[cursor + 3]]);
+        cursor += 4;
+        let prefix_len = data[cursor];
+        cursor += 1;
+        if prefix_len > 32 {
+            return Err(UpdateParseError::TreatAsWithdraw);
+        }
+        let octets = ((prefix_len as usize) + 7) / 8;
+        if cursor + octets > data.len() {
+            return Err(UpdateParseError::TreatAsWithdraw);
+        }
+        let mut addr_bytes = [0u8; 4];
+        addr_bytes[..octets].copy_from_slice(&data[cursor..cursor + octets]);
+        cursor += octets;
+        let addr = Ipv4Addr::from(addr_bytes);
+        let net = Ipv4Network::new(addr, prefix_len)
+            .map_err(|_| UpdateParseError::TreatAsWithdraw)?;
+        prefixes.push((path_id, net));
+    }
+    Ok(prefixes)
+}
+
+/// RFC 7911: Parse a sequence of IPv6 NLRI prefixes with 4-byte path IDs from `data`.
+///
+/// Wire format per entry: path_id(4 BE) + prefix_len(1) + addr_bytes(ceil(prefix_len/8)).
+/// Returns `Err(TreatAsWithdraw)` on truncation or prefix_len > 128.
+pub fn parse_nlri_list_v6_with_path_id(data: &[u8]) -> Result<Vec<(u32, Ipv6Network)>, UpdateParseError> {
+    let mut prefixes = Vec::new();
+    let mut cursor = 0;
+    while cursor < data.len() {
+        // Need at least 5 bytes: 4 for path_id + 1 for prefix_len
+        if cursor + 5 > data.len() {
+            return Err(UpdateParseError::TreatAsWithdraw);
+        }
+        let path_id = u32::from_be_bytes([data[cursor], data[cursor + 1], data[cursor + 2], data[cursor + 3]]);
+        cursor += 4;
+        let prefix_len = data[cursor];
+        cursor += 1;
+        if prefix_len > 128 {
+            return Err(UpdateParseError::TreatAsWithdraw);
+        }
+        let octets = ((prefix_len as usize) + 7) / 8;
+        if cursor + octets > data.len() {
+            return Err(UpdateParseError::TreatAsWithdraw);
+        }
+        let mut addr_bytes = [0u8; 16];
+        addr_bytes[..octets].copy_from_slice(&data[cursor..cursor + octets]);
+        cursor += octets;
+        let addr = Ipv6Addr::from(addr_bytes);
+        let net = Ipv6Network::new(addr, prefix_len)
+            .map_err(|_| UpdateParseError::TreatAsWithdraw)?;
+        prefixes.push((path_id, net));
     }
     Ok(prefixes)
 }
@@ -499,7 +571,159 @@ pub fn parse_update(payload: &[u8], _peer_is_ibgp: bool) -> Result<ParsedUpdate,
     let nlri_data = &payload[cursor..];
     let nlri = parse_nlri_list(nlri_data)?;
 
-    Ok(ParsedUpdate { withdrawn, attributes, nlri })
+    Ok(ParsedUpdate {
+        withdrawn,
+        attributes,
+        nlri,
+        nlri_add_path: Vec::new(),
+        withdrawn_add_path: Vec::new(),
+    })
+}
+
+/// RFC 7911: Parse a BGP UPDATE from an Add-Path-negotiated peer.
+///
+/// Identical to parse_update but decodes NLRI and withdrawn sections using
+/// parse_nlri_list_with_path_id, populating nlri_add_path and withdrawn_add_path.
+/// The plain nlri and withdrawn fields will be empty.
+pub fn parse_update_add_path(payload: &[u8], _peer_is_ibgp: bool) -> Result<ParsedUpdate, UpdateParseError> {
+    // ── 1. Withdrawn Routes (with path IDs) ──────────────────────────────
+    if payload.len() < 2 {
+        return Err(UpdateParseError::TreatAsWithdraw);
+    }
+    let withdrawn_len = u16::from_be_bytes([payload[0], payload[1]]) as usize;
+    let cursor_after_wlen = 2;
+    if payload.len() < cursor_after_wlen + withdrawn_len {
+        return Err(UpdateParseError::TreatAsWithdraw);
+    }
+    let withdrawn_data = &payload[cursor_after_wlen..cursor_after_wlen + withdrawn_len];
+    let withdrawn_add_path = parse_nlri_list_with_path_id(withdrawn_data)?;
+    let mut cursor = cursor_after_wlen + withdrawn_len;
+
+    // ── 2. Total Path Attribute Length ───────────────────────────────────
+    if payload.len() < cursor + 2 {
+        return Err(UpdateParseError::TreatAsWithdraw);
+    }
+    let attr_total_len = u16::from_be_bytes([payload[cursor], payload[cursor + 1]]) as usize;
+    cursor += 2;
+    if payload.len() < cursor + attr_total_len {
+        return Err(UpdateParseError::TreatAsWithdraw);
+    }
+    let attr_data = &payload[cursor..cursor + attr_total_len];
+    cursor += attr_total_len;
+
+    // ── 3. Parse Path Attributes TLV loop (same as parse_update) ─────────
+    let mut attributes = Vec::new();
+    let mut attr_cursor = 0;
+
+    while attr_cursor < attr_data.len() {
+        if attr_cursor + 2 > attr_data.len() {
+            return Err(UpdateParseError::TreatAsWithdraw);
+        }
+        let flags_byte = attr_data[attr_cursor];
+        let type_code = attr_data[attr_cursor + 1];
+        attr_cursor += 2;
+
+        let flags = AttrFlags::from_bits_truncate(flags_byte);
+
+        let attr_len: usize = if flags.contains(AttrFlags::EXT_LEN) {
+            if attr_cursor + 2 > attr_data.len() {
+                return Err(UpdateParseError::TreatAsWithdraw);
+            }
+            let len = u16::from_be_bytes([attr_data[attr_cursor], attr_data[attr_cursor + 1]]) as usize;
+            attr_cursor += 2;
+            len
+        } else {
+            if attr_cursor >= attr_data.len() {
+                return Err(UpdateParseError::TreatAsWithdraw);
+            }
+            let len = attr_data[attr_cursor] as usize;
+            attr_cursor += 1;
+            len
+        };
+
+        if attr_cursor + attr_len > attr_data.len() {
+            return Err(UpdateParseError::TreatAsWithdraw);
+        }
+        let value = &attr_data[attr_cursor..attr_cursor + attr_len];
+        attr_cursor += attr_len;
+
+        let attr_opt: Option<PathAttribute> = match type_code {
+            attr_type::ORIGIN          => Some(parse_origin(value)?),
+            attr_type::AS_PATH         => Some(parse_as_path(value)?),
+            attr_type::NEXT_HOP        => Some(parse_next_hop(value)?),
+            attr_type::MED             => Some(parse_med(value)?),
+            attr_type::LOCAL_PREF      => Some(parse_local_pref(value)?),
+            attr_type::ATOMIC_AGGREGATE => Some(parse_atomic_aggregate(value)?),
+            attr_type::AGGREGATOR      => Some(parse_aggregator(value)?),
+            attr_type::COMMUNITY       => Some(parse_community(value)?),
+            attr_type::EXT_COMMUNITY   => Some(parse_ext_community(value)?),
+            attr_type::AS4_PATH        => Some(parse_as4_path(value)?),
+            attr_type::AS4_AGGREGATOR  => Some(parse_as4_aggregator(value)?),
+            attr_type::LARGE_COMMUNITY => Some(parse_large_community(value)?),
+            attr_type::MP_REACH_NLRI   => Some(parse_mp_reach_nlri(value)?),
+            attr_type::MP_UNREACH_NLRI => Some(parse_mp_unreach_nlri(value)?),
+            attr_type::ORIGINATOR_ID   => {
+                if value.len() != 4 {
+                    return Err(UpdateParseError::AttributeDiscard);
+                }
+                Some(PathAttribute::OriginatorId(Ipv4Addr::new(value[0], value[1], value[2], value[3])))
+            }
+            attr_type::CLUSTER_LIST    => {
+                if value.len() % 4 != 0 {
+                    return Err(UpdateParseError::AttributeDiscard);
+                }
+                let ids: Vec<Ipv4Addr> = value.chunks(4)
+                    .map(|c| Ipv4Addr::new(c[0], c[1], c[2], c[3]))
+                    .collect();
+                Some(PathAttribute::ClusterList(ids))
+            }
+            attr_type::OTC => {
+                if value.len() != 4 {
+                    return Err(UpdateParseError::AttributeDiscard);
+                }
+                let asn = u32::from_be_bytes([value[0], value[1], value[2], value[3]]);
+                Some(PathAttribute::OnlyToCustomer(asn))
+            }
+            _ => {
+                let is_optional   = flags.contains(AttrFlags::OPTIONAL);
+                let is_transitive = flags.contains(AttrFlags::TRANSITIVE);
+                if is_optional && is_transitive {
+                    let forwarding_flags = flags_byte | AttrFlags::PARTIAL.bits();
+                    Some(PathAttribute::Unknown {
+                        flags: forwarding_flags,
+                        type_code,
+                        value: value.to_vec(),
+                    })
+                } else if is_optional {
+                    None
+                } else {
+                    return Err(UpdateParseError::TreatAsWithdraw);
+                }
+            }
+        };
+        if let Some(attr) = attr_opt {
+            attributes.push(attr);
+        }
+    }
+
+    // ── 4. RFC 4760 §5: NEXT_HOP MUST NOT appear with MP_REACH_NLRI ──────
+    let has_mp_reach = attributes.iter().any(|a| matches!(a, PathAttribute::MpReachNlri { .. }));
+    let has_next_hop = attributes.iter().any(|a| matches!(a, PathAttribute::NextHop(_)));
+    if has_mp_reach && has_next_hop {
+        return Err(UpdateParseError::TreatAsWithdraw);
+    }
+
+    // ── 5. NLRI (with path IDs) ───────────────────────────────────────────
+    let nlri_data = &payload[cursor..];
+    let nlri_add_path = parse_nlri_list_with_path_id(nlri_data)?;
+
+    Ok(ParsedUpdate {
+        withdrawn: Vec::new(),
+        attributes,
+        nlri: Vec::new(),
+        nlri_add_path,
+        withdrawn_add_path,
+    })
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -1124,6 +1348,8 @@ mod tests {
                 },
             ],
             nlri: vec![],
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let encoded = encode_update(&original);
         let parsed = parse_update(&encoded, false).expect("round-trip should parse");
@@ -1178,6 +1404,8 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::OnlyToCustomer(65001)],
             nlri: vec![],
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let encoded = encode_update(&update);
         // The attribute TLV starts after the 4-byte withdrawn/attr-len header
@@ -1196,6 +1424,8 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::OnlyToCustomer(asn)],
             nlri: vec![],
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let encoded = encode_update(&original);
         let parsed = parse_update(&encoded, false).expect("OTC round-trip should parse");
@@ -1268,6 +1498,8 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::OriginatorId("10.0.0.5".parse().unwrap())],
             nlri: vec![],
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let bytes = encode_update(&orig);
         let parsed = parse_update(&bytes, false).unwrap();
@@ -1283,6 +1515,8 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::ClusterList(ids.clone())],
             nlri: vec![],
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let bytes = encode_update(&orig);
         let parsed = parse_update(&bytes, false).unwrap();
@@ -1355,6 +1589,8 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::ExtCommunity(vec![entry1, entry2])],
             nlri: vec![],
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let encoded = encode_update(&original);
         let parsed = parse_update(&encoded, false).expect("round-trip should parse");
@@ -1424,6 +1660,8 @@ mod tests {
                 LargeCommunity { global_admin: 65001, local_data_1: 3, local_data_2: 4 },
             ])],
             nlri: vec![],
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let encoded = encode_update(&original);
         let parsed = parse_update(&encoded, false).expect("round-trip should parse");
@@ -1554,6 +1792,8 @@ mod tests {
                 PathAttribute::As4Path(AsPath(vec![AsPathSegment::Sequence(vec![131072, 65002])])),
             ],
             nlri: vec![],
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let encoded = encode_update(&original);
         let parsed = parse_update(&encoded, false).expect("round-trip should parse");
@@ -1569,6 +1809,8 @@ mod tests {
                 PathAttribute::As4Aggregator { asn: 131072, addr },
             ],
             nlri: vec![],
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let encoded = encode_update(&original);
         let parsed = parse_update(&encoded, false).expect("round-trip should parse");
@@ -1853,6 +2095,8 @@ mod tests {
                 nlri: vec![nlri_net],
             }],
             nlri: vec![],
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let encoded = encode_update(&original);
         let parsed = parse_update(&encoded, false).expect("round-trip must parse successfully");
@@ -1894,6 +2138,8 @@ mod tests {
                 withdrawn: vec![p1, p2],
             }],
             nlri: vec![],
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let encoded = encode_update(&original);
         let parsed = parse_update(&encoded, false).expect("round-trip must parse successfully");
@@ -1920,6 +2166,8 @@ mod tests {
                 },
             ],
             nlri: vec![],
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let encoded = encode_update(&update);
         // The UPDATE body starts with: withdrawn_len(2) + attr_len(2) + attr_bytes + nlri
@@ -1970,6 +2218,8 @@ mod tests {
                 PathAttribute::NextHop(nh),
             ],
             nlri: vec!["192.168.1.0/24".parse::<Ipv4Network>().unwrap()],
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let encoded = encode_update(&original);
         let parsed = parse_update(&encoded, false).expect("round-trip should parse");
@@ -1979,5 +2229,103 @@ mod tests {
         assert_eq!(parsed.attributes[0], original.attributes[0]);
         assert_eq!(parsed.attributes[1], original.attributes[1]);
         assert_eq!(parsed.attributes[2], original.attributes[2]);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // RFC 7911 Add-Path NLRI decoder tests
+    // ─────────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn add_path_nlri_single_entry_ipv4() {
+        // path_id=1, prefix_len=24, addr=10.0.0.0
+        let data = [
+            0x00, 0x00, 0x00, 0x01, // path_id = 1
+            24u8,                   // prefix_len = 24
+            10, 0, 0,               // 3 addr bytes for /24
+        ];
+        let result = parse_nlri_list_with_path_id(&data).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].0, 1u32);
+        assert_eq!(result[0].1, "10.0.0.0/24".parse::<Ipv4Network>().unwrap());
+    }
+
+    #[test]
+    fn add_path_nlri_multiple_entries() {
+        // Two entries: (path_id=1, /24 10.0.0.0) and (path_id=2, /16 192.168.0.0)
+        let mut data = Vec::new();
+        // Entry 1
+        data.extend_from_slice(&1u32.to_be_bytes());
+        data.push(24); data.extend_from_slice(&[10, 0, 0]);
+        // Entry 2
+        data.extend_from_slice(&2u32.to_be_bytes());
+        data.push(16); data.extend_from_slice(&[192, 168]);
+        let result = parse_nlri_list_with_path_id(&data).unwrap();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].0, 1u32);
+        assert_eq!(result[0].1, "10.0.0.0/24".parse::<Ipv4Network>().unwrap());
+        assert_eq!(result[1].0, 2u32);
+        assert_eq!(result[1].1, "192.168.0.0/16".parse::<Ipv4Network>().unwrap());
+    }
+
+    #[test]
+    fn add_path_nlri_truncated_returns_treat_as_withdraw() {
+        // Only 4 bytes (path_id) — truncated before prefix_len
+        let data = [0x00, 0x00, 0x00, 0x01];
+        assert_eq!(
+            parse_nlri_list_with_path_id(&data),
+            Err(UpdateParseError::TreatAsWithdraw)
+        );
+    }
+
+    #[test]
+    fn add_path_nlri_v6_single_entry() {
+        // path_id=5, prefix_len=64, addr=2001:db8::
+        let mut data = Vec::new();
+        data.extend_from_slice(&5u32.to_be_bytes()); // path_id=5
+        data.push(64u8); // prefix_len=64
+        // 8 bytes for /64 prefix (2001:db8::)
+        data.extend_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00]);
+        let result = parse_nlri_list_v6_with_path_id(&data).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].0, 5u32);
+        assert_eq!(result[0].1, "2001:db8::/64".parse::<Ipv6Network>().unwrap());
+    }
+
+    #[test]
+    fn add_path_parse_update_add_path_populates_nlri_add_path() {
+        // Build an UPDATE body with no withdrawals, no attrs, NLRI with path_id=7, /24 10.0.1.0
+        let mut body = Vec::new();
+        // withdrawn_len = 0
+        body.extend_from_slice(&0u16.to_be_bytes());
+        // attr_len = 0
+        body.extend_from_slice(&0u16.to_be_bytes());
+        // NLRI: path_id=7, /24 10.0.1.0
+        body.extend_from_slice(&7u32.to_be_bytes());
+        body.push(24u8);
+        body.extend_from_slice(&[10, 0, 1]);
+
+        let result = parse_update_add_path(&body, false).unwrap();
+        assert!(result.nlri.is_empty(), "nlri must be empty for Add-Path parse");
+        assert!(result.withdrawn.is_empty());
+        assert_eq!(result.nlri_add_path.len(), 1);
+        assert_eq!(result.nlri_add_path[0].0, 7u32);
+        assert_eq!(result.nlri_add_path[0].1, "10.0.1.0/24".parse::<Ipv4Network>().unwrap());
+    }
+
+    #[test]
+    fn add_path_parse_update_non_add_path_has_empty_add_path_fields() {
+        // parse_update (non-Add-Path) should have empty nlri_add_path and withdrawn_add_path
+        let nh: Ipv4Addr = "10.0.0.1".parse().unwrap();
+        let attrs = [
+            origin_attr(0),
+            as_path_attr_seq(&[65001]),
+            next_hop_attr(nh),
+        ];
+        let prefix = nlri_prefix(24, "192.168.1.0".parse().unwrap());
+        let body = build_update_body(&attrs.iter().map(|a| a.as_slice()).collect::<Vec<_>>(), &[&prefix]);
+        let parsed = parse_update(&body, false).unwrap();
+        assert!(parsed.nlri_add_path.is_empty(), "nlri_add_path must be empty for non-Add-Path parse");
+        assert!(parsed.withdrawn_add_path.is_empty(), "withdrawn_add_path must be empty for non-Add-Path parse");
+        assert_eq!(parsed.nlri.len(), 1, "nlri must still be populated for non-Add-Path parse");
     }
 }

@@ -148,6 +148,14 @@ pub struct PeerConfig {
     /// RFC 6811 RPKI policy for this peer. None = prefer-valid tiebreaker only (default).
     #[serde(default)]
     pub rpki_policy: Option<RpkiPolicy>,
+    /// RFC 7911 Add-Path: advertise send capability for this peer.
+    /// When true, we may send multiple paths per prefix to this peer.
+    #[serde(default)]
+    pub add_path_send: bool,
+    /// RFC 7911 Add-Path: advertise receive capability for this peer.
+    /// When true, we accept multiple paths per prefix from this peer.
+    #[serde(default)]
+    pub add_path_receive: bool,
 }
 
 fn default_connect_retry_interval() -> u64 { 30 }

@@ -19,6 +19,9 @@ pub enum Capability {
     EnhancedRouteRefresh,
     /// RFC 9234 BGP Role capability (code 9), 1-byte value: 0=Provider, 1=RS, 2=RS-Client, 3=Customer, 4=Peer.
     BgpRole(BgpRole),
+    /// RFC 7911 Add-Path capability (code 69).
+    /// entries: Vec of (AFI, SAFI, send_receive) where send_receive: 1=receive, 2=send, 3=both.
+    AddPath { entries: Vec<(u16, u8, u8)> },
     // Unknown codes are silently skipped -- not stored
 }
 
@@ -89,6 +92,22 @@ pub fn parse_capabilities(mut data: &[u8]) -> Result<Vec<Capability>, Capability
                         if cap_len == 4 {
                             let asn = u32::from_be_bytes(cap_value.try_into().unwrap());
                             caps.push(Capability::FourOctetAsn(asn));
+                        }
+                    }
+                    69 => {
+                        // RFC 7911: Add-Path capability (code 69)
+                        // Value is N*4 bytes: AFI(2) + SAFI(1) + send_receive(1) per entry
+                        if cap_len % 4 == 0 && cap_len > 0 {
+                            let mut entries = Vec::new();
+                            let mut i = 0;
+                            while i + 3 < cap_len {
+                                let afi = u16::from_be_bytes([cap_value[i], cap_value[i + 1]]);
+                                let safi = cap_value[i + 2];
+                                let dir = cap_value[i + 3];
+                                entries.push((afi, safi, dir));
+                                i += 4;
+                            }
+                            caps.push(Capability::AddPath { entries });
                         }
                     }
                     9 => {
@@ -171,6 +190,15 @@ pub fn encode_capabilities(caps: &[Capability]) -> Vec<u8> {
                 inner.push(9u8);  // code
                 inner.push(1u8);  // length: 1 byte
                 inner.push(*role as u8);
+            }
+            Capability::AddPath { entries } => {
+                inner.push(69u8);
+                inner.push((entries.len() * 4) as u8);
+                for (afi, safi, dir) in entries {
+                    inner.extend_from_slice(&afi.to_be_bytes());
+                    inner.push(*safi);
+                    inner.push(*dir);
+                }
             }
         }
     }
@@ -431,6 +459,49 @@ mod tests {
     fn bgp_role_peer_encodes_to_4() {
         let result = encode_capabilities(&[Capability::BgpRole(BgpRole::Peer)]);
         assert_eq!(result, vec![2u8, 3, 9, 1, 4]);
+    }
+
+    // ── Add-Path capability (RFC 7911 code 69) tests ─────────────────────────
+
+    #[test]
+    fn add_path_single_entry_round_trips() {
+        // IPv4 unicast send+receive (AFI=1, SAFI=1, dir=3)
+        let caps = vec![Capability::AddPath { entries: vec![(1u16, 1u8, 3u8)] }];
+        let encoded = encode_capabilities(&caps);
+        let decoded = parse_capabilities(&encoded).unwrap();
+        assert_eq!(decoded, caps, "AddPath single entry round-trip failed");
+    }
+
+    #[test]
+    fn add_path_two_entries_round_trip() {
+        // IPv4 both (dir=3) + IPv6 receive (dir=1)
+        let caps = vec![Capability::AddPath { entries: vec![(1u16, 1u8, 3u8), (2u16, 1u8, 1u8)] }];
+        let encoded = encode_capabilities(&caps);
+        let decoded = parse_capabilities(&encoded).unwrap();
+        assert_eq!(decoded, caps, "AddPath two entries round-trip failed");
+    }
+
+    #[test]
+    fn add_path_code69_non_divisible_by_4_is_skipped() {
+        // cap_len=5 is not divisible by 4 — should be silently skipped
+        let data = [
+            2u8, // param type = Capabilities
+            7u8, // param len = 7 (code=1 + len=1 + data=5)
+            69u8, // cap code = AddPath
+            5u8, // cap len = 5 (not divisible by 4 — malformed)
+            0, 1, 1, 3, 99, // 5 bytes of malformed data
+        ];
+        let result = parse_capabilities(&data).unwrap();
+        assert!(result.is_empty(), "malformed Add-Path cap (non-div-by-4 len) should be silently skipped");
+    }
+
+    #[test]
+    fn add_path_encode_ipv4_send_only() {
+        // AFI=1, SAFI=1, dir=2 (send only)
+        // Expected: param_type=2, param_len=6, cap_code=69, cap_len=4, [0,1, 1, 2]
+        let caps = vec![Capability::AddPath { entries: vec![(1u16, 1u8, 2u8)] }];
+        let encoded = encode_capabilities(&caps);
+        assert_eq!(encoded, vec![2u8, 6, 69, 4, 0, 1, 1, 2]);
     }
 
     // ── Hard Reset (RFC 8538 N bit) tests ────────────────────────────────────

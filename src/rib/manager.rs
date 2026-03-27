@@ -443,6 +443,9 @@ impl RibManager {
                                             withdrawn: vec![],
                                             attributes: vec![],
                                             nlri: vec![],
+                                        
+                                            nlri_add_path: vec![],
+                                            withdrawn_add_path: vec![],
                                         }),
                                     );
                                     let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(ipv4_eor));
@@ -1210,6 +1213,9 @@ impl RibManager {
             withdrawn: vec![],
             attributes: vec![],
             nlri: vec![],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         });
         let _ = sender.try_send(PeerCommand::SendUpdate(
             crate::bgp::messages::BgpMessage::Update(end_of_rib),
@@ -1414,6 +1420,9 @@ impl RibManager {
                         withdrawn,
                         attributes: vec![],
                         nlri: vec![],
+                    
+                        nlri_add_path: vec![],
+                        withdrawn_add_path: vec![],
                     }
                 );
                 let msg = crate::bgp::messages::BgpMessage::Update(withdrawal_update);
@@ -1511,6 +1520,9 @@ impl RibManager {
                                     withdrawn: vec![],
                                     attributes: out_attrs,
                                     nlri: vec![],
+                                
+                                    nlri_add_path: vec![],
+                                    withdrawn_add_path: vec![],
                                 }
                             );
                             let msg = crate::bgp::messages::BgpMessage::Update(v6_update);
@@ -1570,6 +1582,9 @@ impl RibManager {
                         withdrawn,
                         attributes: vec![],
                         nlri: vec![],
+                    
+                        nlri_add_path: vec![],
+                        withdrawn_add_path: vec![],
                     }
                 );
                 let msg = crate::bgp::messages::BgpMessage::Update(withdrawal_update);
@@ -1647,6 +1662,9 @@ impl RibManager {
             withdrawn: vec![],
             attributes: vec![],
             nlri: vec![],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         });
         let ipv4_eor = crate::bgp::messages::BgpMessage::Update(ipv4_eor_bytes);
         let ipv6_eor = Self::encode_ipv6_eor();
@@ -1678,6 +1696,9 @@ impl RibManager {
                 withdrawn: vec![],
             }],
             nlri: vec![],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         });
         crate::bgp::messages::BgpMessage::Update(eor_bytes)
     }
@@ -1694,14 +1715,14 @@ pub fn pack_updates(routes: &[(Ipv4Network, &Route)]) -> Vec<Vec<u8>> {
         entry.1.push(*prefix);
     }
     groups.into_values().map(|(attrs, prefixes)| {
-        let update = ParsedUpdate { withdrawn: vec![], attributes: attrs, nlri: prefixes };
+        let update = ParsedUpdate { withdrawn: vec![], attributes: attrs, nlri: prefixes, nlri_add_path: vec![], withdrawn_add_path: vec![] };
         encode_update(&update)
     }).collect()
 }
 
 fn encode_attr_key(attrs: &[PathAttribute]) -> Vec<u8> {
     // Use encode_update on a minimal ParsedUpdate with no NLRI as the fingerprint
-    let update = ParsedUpdate { withdrawn: vec![], attributes: attrs.to_vec(), nlri: vec![] };
+    let update = ParsedUpdate { withdrawn: vec![], attributes: attrs.to_vec(), nlri: vec![], nlri_add_path: vec![], withdrawn_add_path: vec![] };
     encode_update(&update)
 }
 
@@ -2065,6 +2086,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2108,6 +2131,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2161,6 +2186,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2244,6 +2271,9 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(
             peer_a(),
@@ -2269,6 +2299,9 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         // Peer is not in config → unknown peer defaults to eBGP (conservative)
         mgr.handle_update(
@@ -2291,6 +2324,9 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(
             peer_a(),
@@ -2313,6 +2349,9 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(
             peer_a(),
@@ -2335,6 +2374,9 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(
             peer_a(),
@@ -2378,6 +2420,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with outbound permit-all
@@ -2399,6 +2443,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2432,6 +2478,9 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(
             peer_a(),
@@ -2471,6 +2520,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP (route source, permit-all in)
@@ -2492,6 +2543,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2527,6 +2580,9 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix_10_24()],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(
             peer_b(),
@@ -2572,6 +2628,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP, no outbound policy
@@ -2593,6 +2651,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2658,6 +2718,9 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         // First insert a route from peer_a (iBGP, passes inbound)
         mgr.handle_update(
@@ -2702,6 +2765,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -2723,6 +2788,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2745,11 +2812,17 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let update_b = ParsedUpdate {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Egp)],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(peer_a(), update_a, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
         mgr.handle_update(peer_b(), update_b, make_peer_info(peer_b()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
@@ -2794,6 +2867,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2828,6 +2903,9 @@ mod tests {
                 PathAttribute::NextHop(next_hop),
             ],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
 
@@ -2855,6 +2933,9 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
 
@@ -2894,6 +2975,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2923,6 +3006,9 @@ mod tests {
                 PathAttribute::NextHop(unreachable_nh),
             ],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
 
@@ -2962,6 +3048,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2991,6 +3079,9 @@ mod tests {
                 PathAttribute::NextHop(reachable_nh),
             ],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
 
@@ -3020,6 +3111,9 @@ mod tests {
                 PathAttribute::NextHop(next_hop),
             ],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
         // Drain first sync from handle_update
@@ -3049,6 +3143,9 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         // Must not panic
         mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
@@ -3485,6 +3582,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -3506,6 +3605,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3536,6 +3637,9 @@ mod tests {
                 PathAttribute::LocalPref(100),
             ],
             nlri: vec![prefix_10_24()],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(
             peer_a(),
@@ -3581,6 +3685,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with permit-all out
@@ -3602,6 +3708,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3640,6 +3748,9 @@ mod tests {
                 PathAttribute::LocalPref(100),
             ],
             nlri: vec![prefix_10_24()],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(
             peer_a(),
@@ -3683,6 +3794,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP (outbound target)
@@ -3704,6 +3817,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3742,6 +3857,9 @@ mod tests {
                 PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
             ],
             nlri: vec![prefix_10_24()],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(
             peer_a(),
@@ -3789,6 +3907,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP non-client
@@ -3810,6 +3930,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3842,6 +3964,9 @@ mod tests {
                 PathAttribute::OriginatorId("10.0.0.1".parse().unwrap()),
             ],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(
             peer_a(),
@@ -3869,6 +3994,9 @@ mod tests {
                 PathAttribute::ClusterList(vec!["10.0.0.100".parse().unwrap()]),
             ],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(
             peer_a(),
@@ -4176,6 +4304,8 @@ mod soft_reconfig_tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -4224,6 +4354,8 @@ mod soft_reconfig_tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -4584,6 +4716,8 @@ mod mrai_tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -4627,6 +4761,8 @@ mod mrai_tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -4713,6 +4849,8 @@ mod mrai_tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -4752,6 +4890,9 @@ mod mrai_tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix_10_24()],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(
             peer_a(),
@@ -4806,6 +4947,8 @@ mod mrai_tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -4901,6 +5044,8 @@ mod mrai_tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -4939,6 +5084,9 @@ mod mrai_tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix_10_24()],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(
             peer_a(), update_add,
@@ -4957,6 +5105,9 @@ mod mrai_tests {
             withdrawn: vec![prefix_10_24()],
             attributes: vec![],
             nlri: vec![],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(
             peer_a(), update_withdraw,
@@ -5100,6 +5251,8 @@ mod gr_tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
         });
         let mut mgr = RibManager::new(rx, config);
         // Simulate PeerUp: set gr_state=Normal and peer_capabilities
@@ -5113,6 +5266,9 @@ mod gr_tests {
                     withdrawn: vec![],
                     attributes: vec![PathAttribute::Origin(Origin::Igp)],
                     nlri: vec![*pfx],
+                
+                    nlri_add_path: vec![],
+                    withdrawn_add_path: vec![],
                 },
                 make_gr_peer_info(peer_a()),
                 RouteSource::Ibgp { remote_as: 65000, peer_addr: "10.0.0.1".parse().unwrap() },
@@ -5614,6 +5770,8 @@ mod gr_tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -5818,6 +5976,8 @@ mod ipv6_pipeline_tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
         }
     }
 
@@ -5868,6 +6028,8 @@ mod ipv6_pipeline_tests {
                 },
             ],
             nlri: vec![],
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         }
     }
 
@@ -5882,6 +6044,8 @@ mod ipv6_pipeline_tests {
                 },
             ],
             nlri: vec![],
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         }
     }
 
@@ -6068,6 +6232,8 @@ mod ipv6_pipeline_tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -6163,6 +6329,8 @@ mod ipv6_pipeline_tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
                 crate::config::types::PeerConfig {
                     address: peer_bird_ip,
@@ -6184,6 +6352,8 @@ mod ipv6_pipeline_tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -6267,6 +6437,9 @@ mod ipv6_pipeline_tests {
                 },
             ],
             nlri: vec![],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(peer_frr, frr_update, frr_info, RouteSource::Ebgp { remote_as: 65006 });
 
@@ -6411,6 +6584,8 @@ mod ipv6_pipeline_tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -6558,6 +6733,8 @@ mod get_gr_state_tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -6766,6 +6943,8 @@ mod v6_fib_tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -6845,6 +7024,9 @@ mod v6_fib_tests {
                 },
             ],
             nlri: vec![],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         mgr.handle_update(peer_a(), update, make_peer_info_v6(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
         // Drain the first sync triggered by handle_update
@@ -6977,6 +7159,8 @@ mod otc_tests {
             bgp_role: Some(role),
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
         }
     }
 
@@ -7070,6 +7254,8 @@ mod otc_tests {
                 PathAttribute::NextHop(Ipv4Addr::new(10, 0, 0, 1)),
                 PathAttribute::OnlyToCustomer(otc_asn),
             ],
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         }
     }
 
@@ -7081,6 +7267,8 @@ mod otc_tests {
                 PathAttribute::Origin(Origin::Igp),
                 PathAttribute::NextHop(Ipv4Addr::new(10, 0, 0, 1)),
             ],
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         }
     }
 
@@ -7284,6 +7472,8 @@ mod otc_tests {
                 bgp_role: None,
                 strict_mode: false,
                 rpki_policy: peer_rpki_policy,
+                add_path_send: false,
+                add_path_receive: false,
             }],
             prefix_lists: vec![crate::config::types::PrefixList {
                 name: "PERMIT-ALL".to_string(),
@@ -7366,6 +7556,9 @@ mod otc_tests {
                 PathAttribute::LocalPref(100),
             ],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let peer_info = rpki_make_peer_info(peer);
         rib.handle_update(peer, update, peer_info, RouteSource::Ebgp { remote_as: 65001 });
@@ -7398,6 +7591,9 @@ mod otc_tests {
                 PathAttribute::LocalPref(100),
             ],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let peer_info = rpki_make_peer_info(peer);
         rib.handle_update(peer, update, peer_info, RouteSource::Ebgp { remote_as: 65999 });
@@ -7427,6 +7623,9 @@ mod otc_tests {
                 PathAttribute::LocalPref(100),
             ],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let peer_info = rpki_make_peer_info(peer);
         rib.handle_update(peer, update, peer_info, RouteSource::Ebgp { remote_as: 65999 });
@@ -7457,6 +7656,9 @@ mod otc_tests {
                 PathAttribute::LocalPref(100),
             ],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let peer_info = rpki_make_peer_info(peer);
         rib.handle_update(peer, update, peer_info, RouteSource::Ebgp { remote_as: 65001 });
@@ -7483,6 +7685,9 @@ mod otc_tests {
                 PathAttribute::LocalPref(100),
             ],
             nlri: vec![prefix],
+        
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
         };
         let peer_info = rpki_make_peer_info(peer);
         rib.handle_update(peer, update, peer_info, RouteSource::Ebgp { remote_as: 65001 });

@@ -281,6 +281,8 @@ pub fn router_config_from_proto(proto: openrouter_v1::RouterConfigProto) -> Resu
             bgp_role: None,              // not in proto — TOML-only config, default None
             strict_mode: false,          // not in proto — TOML-only config, default false
             rpki_policy: None,           // not in proto — TOML-only config, default None
+            add_path_send: false,        // not in proto — TOML-only config, default false
+            add_path_receive: false,     // not in proto — TOML-only config, default false
         })
     }).collect::<Result<Vec<_>, _>>()?;
     Ok(crate::config::types::RouterConfig {

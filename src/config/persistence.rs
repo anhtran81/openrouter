@@ -204,6 +204,8 @@ mod tests {
             bgp_role: None,
             strict_mode: false,
             rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
         });
         let diff = config_diff(&old, &new).unwrap();
         assert!(!diff.is_empty(), "diff should not be empty when peer is added");
