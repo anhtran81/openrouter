@@ -132,7 +132,7 @@ Plans:
 **Plans**: 3 plans
 
 Plans:
-- [ ] 29-01-PLAN.md — Capability::AddPath codec, NLRI-with-path-ID decoders, PeerConfig fields, FSM/session negotiation
+- [x] 29-01-PLAN.md — Capability::AddPath codec, NLRI-with-path-ID decoders, PeerConfig fields, FSM/session negotiation
 - [ ] 29-02-PLAN.md — AdjRibIn key change to (addr, prefix_len, path_id), PathIdAllocator, RibManager wiring
 - [ ] 29-03-PLAN.md — AdjRibOut multi-path send with path ID encoding, best-path guarantee, populate/send gating
 
@@ -150,4 +150,4 @@ Plans:
 | 26. Session Hardening | v2.3 | 2/2 | Complete    | 2026-03-24 |
 | 27. Route Leak Prevention | v2.3 | 3/3 | Complete    | 2026-03-27 |
 | 28. Origin Security | v2.3 | 3/3 | Complete    | 2026-03-27 |
-| 29. Path Diversity | v2.3 | 0/3 | Not started | - |
+| 29. Path Diversity | v2.3 | 1/3 | In Progress|  |

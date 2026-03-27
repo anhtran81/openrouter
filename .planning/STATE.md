@@ -2,14 +2,14 @@
 gsd_state_version: 1.0
 milestone: v2.3
 milestone_name: BGP Security & Path Diversity
-status: Ready to plan
-stopped_at: Completed 28-origin-security-03-PLAN.md
-last_updated: "2026-03-27T07:21:35.307Z"
+status: Ready to execute
+stopped_at: Completed 29-path-diversity plan 01 (29-01-PLAN.md)
+last_updated: "2026-03-27T08:09:05.071Z"
 progress:
   total_phases: 4
   completed_phases: 3
-  total_plans: 8
-  completed_plans: 8
+  total_plans: 11
+  completed_plans: 9
 ---
 
 # Project State: OpenRouter
@@ -19,12 +19,12 @@ progress:
 See: .planning/PROJECT.md (updated 2026-03-23)
 
 **Core value:** A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes correctly, and forward traffic in a simulated ISP topology
-**Current focus:** Phase 28 — Origin Security
+**Current focus:** Phase 29 — Path Diversity
 
 ## Current Position
 
-Phase: 29
-Plan: Not started
+Phase: 29 (Path Diversity) — EXECUTING
+Plan: 2 of 3
 
 ## Performance Metrics
 
@@ -51,6 +51,7 @@ Plan: Not started
 | Phase 28-origin-security P01 | 13 | 2 tasks | 16 files |
 | Phase 28-origin-security P02 | 10 | 2 tasks | 5 files |
 | Phase 28-origin-security P03 | 11 | 2 tasks | 7 files |
+| Phase 29-path-diversity P01 | 90 | 2 tasks | 19 files |
 
 ## Accumulated Context
 
@@ -88,6 +89,9 @@ Recent decisions affecting v2.3:
 - [Phase Phase 28-03]: try_read() in UpdateReceived: avoids blocking synchronous path; NotFound fallback on contention safe (re-validated on next VrpUpdate)
 - [Phase Phase 28-03]: update_rpki_validity() closure on AdjRibIn/AdjRibInV6: avoids exposing private tables field, returns changed prefix set for targeted decision re-run
 - [Phase Phase 28-03]: handle_rpki_vrp_update() as pub async method: testable standalone without full RibManager::run() loop
+- [Phase 29-path-diversity]: RFC 7911 Add-Path direction bits encoded as u8: 1=receive, 2=send, 3=both in (AFI, SAFI, dir) tuples
+- [Phase 29-path-diversity]: Session negotiation: peer_add_path_recv_ipv4 set only when local receive config AND peer capability agree
+- [Phase 29-path-diversity]: parse_update_add_path dispatched based on negotiated session state, not raw capability presence
 
 ### Pending Todos
 
@@ -100,6 +104,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-27T07:16:13.062Z
-Stopped at: Completed 28-origin-security-03-PLAN.md
+Last session: 2026-03-27T08:09:05.062Z
+Stopped at: Completed 29-path-diversity plan 01 (29-01-PLAN.md)
 Resume file: None
