@@ -3,13 +3,13 @@ gsd_state_version: 1.0
 milestone: v2.3
 milestone_name: BGP Security & Path Diversity
 status: Ready to execute
-stopped_at: Completed 28-origin-security-01-PLAN.md
-last_updated: "2026-03-27T06:48:29.165Z"
+stopped_at: Completed 28-origin-security-02-PLAN.md
+last_updated: "2026-03-27T07:01:08.558Z"
 progress:
   total_phases: 4
   completed_phases: 2
   total_plans: 8
-  completed_plans: 6
+  completed_plans: 7
 ---
 
 # Project State: OpenRouter
@@ -24,7 +24,7 @@ See: .planning/PROJECT.md (updated 2026-03-23)
 ## Current Position
 
 Phase: 28 (Origin Security) — EXECUTING
-Plan: 2 of 3
+Plan: 3 of 3
 
 ## Performance Metrics
 
@@ -49,6 +49,7 @@ Plan: 2 of 3
 | Phase 27-route-leak-prevention P02 | 13 | 2 tasks | 15 files |
 | Phase 27-route-leak-prevention P03 | 5 | 2 tasks | 5 files |
 | Phase 28-origin-security P01 | 13 | 2 tasks | 16 files |
+| Phase 28-origin-security P02 | 10 | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -80,6 +81,9 @@ Recent decisions affecting v2.3:
 - [Phase Phase 28-01]: HashMap<(IpAddr, u8), Vec<VrpEntry>> for RPKI VRP table — avoids ipnetwork/ipnet mismatch, O(32) covering-prefix scan per route
 - [Phase Phase 28-01]: ValidationState derives Default=NotFound — all Route/RouteV6 construction sites use rpki_validity: Default::default()
 - [Phase Phase 28-01]: RPKI tiebreaker (step_rpki_validity) placed after eBGP/iBGP (step 5), before oldest_route (step 7) per RFC 6811 §5
+- [Phase Phase 28-02]: RpkiManager retry_interval configurable via with_retry_interval() builder — avoids 60s waits in reconnect tests while keeping production default
+- [Phase Phase 28-02]: Pending VrpTable buffer for Reset Query responses — atomic swap on EndOfData prevents partial state visible to RibManager during download
+- [Phase Phase 28-02]: VrpTable Arc created unconditionally in router.rs — RibManager always has the pointer even when RPKI is disabled
 
 ### Pending Todos
 
@@ -92,6 +96,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-27T06:48:29.158Z
-Stopped at: Completed 28-origin-security-01-PLAN.md
+Last session: 2026-03-27T07:01:08.551Z
+Stopped at: Completed 28-origin-security-02-PLAN.md
 Resume file: None
