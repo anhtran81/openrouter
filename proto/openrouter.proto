@@ -11,6 +11,7 @@ service ManagementService {
   rpc ReloadConfig (ReloadConfigRequest) returns (ReloadConfigResponse);
   rpc GetBfdPeers (GetBfdPeersRequest) returns (GetBfdPeersResponse);
   rpc ClearPeer (ClearPeerRequest) returns (ClearPeerResponse);
+  rpc GetRpkiState (GetRpkiStateRequest) returns (GetRpkiStateResponse);
 }
 
 // ── Config messages ──────────────────────────────────────────────────────────
@@ -78,6 +79,7 @@ message RibEntry {
   string next_hop = 2;
   string as_path = 3;
   uint32 local_pref = 4;
+  string rpki_validity = 5;
 }
 
 message OperationalState {
@@ -150,4 +152,16 @@ message BfdPeerState {
   uint32 detect_mult = 7;
   uint64 packets_sent = 8;
   uint64 packets_received = 9;
+}
+
+// ── RPKI state messages ───────────────────────────────────────────────────────
+
+message GetRpkiStateRequest {}
+
+message GetRpkiStateResponse {
+  string connection_state = 1;
+  uint32 vrp_count = 2;
+  uint32 session_id = 3;
+  uint32 last_serial = 4;
+  bool stale = 5;
 }

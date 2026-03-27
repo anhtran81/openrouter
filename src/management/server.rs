@@ -15,6 +15,7 @@ use openrouter_v1::{
     ReloadConfigRequest, ReloadConfigResponse,
     GetBfdPeersRequest, GetBfdPeersResponse, BfdPeerState,
     ClearPeerRequest, ClearPeerResponse,
+    GetRpkiStateRequest, GetRpkiStateResponse,
 };
 use tonic::{Request, Response, Status};
 use tokio::sync::mpsc;
@@ -203,6 +204,26 @@ impl ManagementService for ManagementServer {
             Err(e) => Ok(Response::new(SoftReconfigInResponse { success: false, error: e })),
         }
     }
+
+    async fn get_rpki_state(
+        &self,
+        _request: Request<GetRpkiStateRequest>,
+    ) -> Result<Response<GetRpkiStateResponse>, Status> {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        self.management_tx
+            .send(ManagementCommand::GetRpkiState { reply_tx })
+            .await
+            .map_err(|_| Status::internal("management channel closed"))?;
+        let state = reply_rx.await
+            .map_err(|_| Status::internal("no response from router"))?;
+        Ok(Response::new(GetRpkiStateResponse {
+            connection_state: state.connection_state,
+            vrp_count: state.vrp_count,
+            session_id: state.session_id as u32,
+            last_serial: state.last_serial,
+            stale: state.stale,
+        }))
+    }
 }
 
 // ── Conversion helpers (RouterConfig ↔ proto) ────────────────────────────────
@@ -300,8 +321,8 @@ fn ops_state_to_proto_response(ops: OpsState) -> GetResponse {
                     peer_bgp_role: n.peer_bgp_role,
                 }
             }).collect(),
-            loc_rib: ops.loc_rib.into_iter().map(|(prefix, next_hop, as_path, local_pref)| {
-                RibEntry { prefix, next_hop, as_path, local_pref }
+            loc_rib: ops.loc_rib.into_iter().map(|(prefix, next_hop, as_path, local_pref, rpki_validity)| {
+                RibEntry { prefix, next_hop, as_path, local_pref, rpki_validity }
             }).collect(),
             selection_deferral_time: ops.selection_deferral_time,
         }),

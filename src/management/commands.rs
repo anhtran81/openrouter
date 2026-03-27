@@ -25,8 +25,8 @@ pub struct NeighborState {
 #[derive(Debug, Clone, Default)]
 pub struct OperationalState {
     pub neighbors: Vec<NeighborState>,
-    /// Loc-RIB entries as (prefix_string, next_hop_string, as_path_string, local_pref)
-    pub loc_rib: Vec<(String, String, String, u32)>,
+    /// Loc-RIB entries as (prefix_string, next_hop_string, as_path_string, local_pref, rpki_validity)
+    pub loc_rib: Vec<(String, String, String, u32, String)>,
     /// Configured selection deferral time in seconds (0 if not set).
     pub selection_deferral_time: u64,
 }
@@ -65,5 +65,9 @@ pub enum ManagementCommand {
         peer_addr: std::net::SocketAddr,
         reason: String,
         reply_tx: oneshot::Sender<Result<(), String>>,
+    },
+    /// Query the current RPKI connection state (show rpki).
+    GetRpkiState {
+        reply_tx: oneshot::Sender<crate::rpki::manager::RpkiState>,
     },
 }

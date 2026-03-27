@@ -53,7 +53,7 @@ impl Router {
         let vrp_table: Arc<tokio::sync::RwLock<VrpTable>> = Arc::new(
             tokio::sync::RwLock::new(VrpTable::new())
         );
-        let _rpki_cmd_tx: Option<mpsc::Sender<RpkiCommand>> =
+        let rpki_cmd_tx: Option<mpsc::Sender<RpkiCommand>> =
             if let Some(ref cache_addr) = self.config.rpki_cache {
                 let (rpki_tx, rpki_rx) = mpsc::channel::<RpkiCommand>(16);
                 let rpki_mgr = RpkiManager::new(
@@ -356,6 +356,27 @@ impl Router {
                                 let _ = reply_tx.send(Err(msg));
                             }
                         }
+                        ManagementCommand::GetRpkiState { reply_tx } => {
+                            use crate::rpki::manager::{RpkiCommand, RpkiState};
+                            if let Some(ref tx) = rpki_cmd_tx {
+                                let (state_tx, state_rx) = tokio::sync::oneshot::channel();
+                                let _ = tx.send(RpkiCommand::GetState { reply_tx: state_tx }).await;
+                                match state_rx.await {
+                                    Ok(state) => { let _ = reply_tx.send(state); }
+                                    Err(_) => {
+                                        let _ = reply_tx.send(RpkiState {
+                                            connection_state: "error".to_string(),
+                                            vrp_count: 0, session_id: 0, last_serial: 0, stale: false,
+                                        });
+                                    }
+                                }
+                            } else {
+                                let _ = reply_tx.send(crate::rpki::manager::RpkiState {
+                                    connection_state: "not-configured".to_string(),
+                                    vrp_count: 0, session_id: 0, last_serial: 0, stale: false,
+                                });
+                            }
+                        }
                         ManagementCommand::GetOperationalState { reply_tx } => {
                             // Query Loc-RIB from RibManager via oneshot
                             let (loc_rib_tx, loc_rib_rx) = tokio::sync::oneshot::channel();
@@ -420,7 +441,8 @@ impl Router {
                                         .unwrap_or_default();
                                     let as_path = format_as_path(&route.attributes);
                                     let local_pref = route.local_pref();
-                                    (prefix.to_string(), nh, as_path, local_pref)
+                                    let rpki_validity = route.rpki_validity.to_string();
+                                    (prefix.to_string(), nh, as_path, local_pref, rpki_validity)
                                 }).collect(),
                                 selection_deferral_time: current_config.selection_deferral_time.unwrap_or(360),
                             };
