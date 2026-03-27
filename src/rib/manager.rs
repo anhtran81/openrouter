@@ -81,6 +81,8 @@ pub enum RibCommand {
     GetGrState {
         reply_tx: tokio::sync::oneshot::Sender<HashMap<SocketAddr, (String, u32, u32)>>,
     },
+    /// VRP table updated by RpkiManager. Triggers batch re-validation of all routes.
+    RpkiVrpUpdate,
 }
 
 pub struct RibManager {
@@ -466,6 +468,10 @@ impl RibManager {
                             RibCommand::GetGrState { reply_tx } => {
                                 let result = self.handle_get_gr_state();
                                 let _ = reply_tx.send(result);
+                            }
+                            RibCommand::RpkiVrpUpdate => {
+                                tracing::info!("RPKI VRP table updated — re-validation will be implemented in Plan 03");
+                                // Placeholder: Plan 03 adds batch re-validation here
                             }
                         }
                         None => break, // channel closed — RibManager shuts down
