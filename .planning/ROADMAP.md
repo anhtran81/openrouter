@@ -64,7 +64,7 @@ failure detection (RFC 5880 async mode, timer negotiation, BGP teardown via RFC 
 
 - [x] **Phase 26: Session Hardening** - GTSM TTL security and operator shutdown communication (completed 2026-03-24)
 - [x] **Phase 27: Route Leak Prevention** - BGP Roles capability and OTC attribute enforcement (completed 2026-03-24)
-- [ ] **Phase 28: Origin Security** - RPKI/ROV with RTR client and VRP-driven decision process
+- [x] **Phase 28: Origin Security** - RPKI/ROV with RTR client and VRP-driven decision process (completed 2026-03-27)
 - [ ] **Phase 29: Path Diversity** - Add-Path multi-path advertisement and RIB storage
 
 ## Phase Details
@@ -117,7 +117,7 @@ Plans:
 Plans:
 - [x] 28-01-PLAN.md — ValidationState type, VrpTable with RFC 6811 validation, Route::rpki_validity field, decision-process tiebreaker, config fields
 - [x] 28-02-PLAN.md — RTR PDU codec, RpkiManager actor with Reset/Serial query, stale retention, router.rs wiring
-- [ ] 28-03-PLAN.md — Batch re-validation on VRP update, per-peer reject-invalid policy, gRPC/CLI observability
+- [x] 28-03-PLAN.md — Batch re-validation on VRP update, per-peer reject-invalid policy, gRPC/CLI observability
 
 ### Phase 29: Path Diversity
 **Goal**: Multiple paths per prefix are advertised to and received from Add-Path-capable peers, preventing path hiding in route-reflector topologies
@@ -149,5 +149,5 @@ Plans:
 | 23-25. CLI & BFD | v2.2 | 7/7 | Complete | 2026-03-23 |
 | 26. Session Hardening | v2.3 | 2/2 | Complete    | 2026-03-24 |
 | 27. Route Leak Prevention | v2.3 | 3/3 | Complete    | 2026-03-27 |
-| 28. Origin Security | v2.3 | 2/3 | In Progress|  |
+| 28. Origin Security | v2.3 | 3/3 | Complete   | 2026-03-27 |
 | 29. Path Diversity | v2.3 | 0/3 | Not started | - |

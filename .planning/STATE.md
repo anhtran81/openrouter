@@ -2,14 +2,14 @@
 gsd_state_version: 1.0
 milestone: v2.3
 milestone_name: BGP Security & Path Diversity
-status: Ready to execute
-stopped_at: Completed 28-origin-security-02-PLAN.md
-last_updated: "2026-03-27T07:01:08.558Z"
+status: Phase complete — ready for verification
+stopped_at: Completed 28-origin-security-03-PLAN.md
+last_updated: "2026-03-27T07:16:13.069Z"
 progress:
   total_phases: 4
-  completed_phases: 2
+  completed_phases: 3
   total_plans: 8
-  completed_plans: 7
+  completed_plans: 8
 ---
 
 # Project State: OpenRouter
@@ -50,6 +50,7 @@ Plan: 3 of 3
 | Phase 27-route-leak-prevention P03 | 5 | 2 tasks | 5 files |
 | Phase 28-origin-security P01 | 13 | 2 tasks | 16 files |
 | Phase 28-origin-security P02 | 10 | 2 tasks | 5 files |
+| Phase 28-origin-security P03 | 11 | 2 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -84,6 +85,9 @@ Recent decisions affecting v2.3:
 - [Phase Phase 28-02]: RpkiManager retry_interval configurable via with_retry_interval() builder — avoids 60s waits in reconnect tests while keeping production default
 - [Phase Phase 28-02]: Pending VrpTable buffer for Reset Query responses — atomic swap on EndOfData prevents partial state visible to RibManager during download
 - [Phase Phase 28-02]: VrpTable Arc created unconditionally in router.rs — RibManager always has the pointer even when RPKI is disabled
+- [Phase Phase 28-03]: try_read() in UpdateReceived: avoids blocking synchronous path; NotFound fallback on contention safe (re-validated on next VrpUpdate)
+- [Phase Phase 28-03]: update_rpki_validity() closure on AdjRibIn/AdjRibInV6: avoids exposing private tables field, returns changed prefix set for targeted decision re-run
+- [Phase Phase 28-03]: handle_rpki_vrp_update() as pub async method: testable standalone without full RibManager::run() loop
 
 ### Pending Todos
 
@@ -96,6 +100,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-27T07:01:08.551Z
-Stopped at: Completed 28-origin-security-02-PLAN.md
+Last session: 2026-03-27T07:16:13.062Z
+Stopped at: Completed 28-origin-security-03-PLAN.md
 Resume file: None
