@@ -124,6 +124,9 @@ pub struct RibManager {
     /// Shared RPKI VRP table — populated by RpkiManager, read for origin validation.
     /// None when RPKI is not configured.
     vrp_table: Option<std::sync::Arc<tokio::sync::RwLock<crate::rpki::types::VrpTable>>>,
+    /// RFC 7911: per-(peer, AFI, SAFI) path ID allocator for outbound Add-Path.
+    /// Reset on peer session teardown.
+    path_id_allocator: crate::rib::path_id::PathIdAllocator,
 }
 
 impl RibManager {
@@ -160,6 +163,7 @@ impl RibManager {
             deferral_deadline,
             deferral_pending_peers: std::collections::HashSet::new(),
             vrp_table: None,
+            path_id_allocator: crate::rib::path_id::PathIdAllocator::new(),
         }
     }
 
@@ -683,6 +687,24 @@ impl RibManager {
                 None => self.loc_rib.remove(prefix),
             }
         }
+        // 1b. Process Add-Path withdrawals (RFC 7911: path_id=0 means all paths for prefix)
+        for (path_id, prefix) in &update.withdrawn_add_path {
+            if *path_id == 0 {
+                self.adj_rib_in.withdraw_all_paths(peer, prefix);
+            } else {
+                self.adj_rib_in.withdraw_path(peer, prefix, *path_id);
+            }
+            // Re-run decision for this prefix after Add-Path withdrawal
+            let candidates: Vec<Route> = self.adj_rib_in
+                .routes_for_prefix(prefix)
+                .into_iter()
+                .map(|(_, _path_id, r)| r.clone())
+                .collect();
+            match select_best(&candidates, self.config.always_compare_med) {
+                Some(best) => self.loc_rib.insert_best(*prefix, best.clone()),
+                None => self.loc_rib.remove(prefix),
+            }
+        }
         // 2. Process NLRI announcements
         let peer_policy = self.peer_policy_config(peer);
         // RFC 9234 §5: OTC ingress check — look up local bgp_role for this peer
@@ -774,6 +796,73 @@ impl RibManager {
                 .routes_for_prefix(prefix)
                 .into_iter()
                 .map(|(_, _path_id, r)| r.clone())
+                .collect();
+            if let Some(best) = select_best(&candidates, self.config.always_compare_med) {
+                self.loc_rib.insert_best(*prefix, best.clone());
+            }
+        }
+        // 2b. Process Add-Path NLRI announcements (RFC 7911)
+        // Only reached if OTC check above didn't return early.
+        for (path_id, prefix) in &update.nlri_add_path {
+            let mut route = Route {
+                prefix: *prefix,
+                attributes: update.attributes.clone(),
+                source: route_source.clone(),
+                peer_info: peer_info.clone(),
+                received_at: Instant::now(),
+                is_stale: false,
+                rpki_validity: Default::default(),
+            };
+            // RFC 6811: validate route against VRP table if RPKI is configured.
+            if let Some(ref vrp_table_arc) = self.vrp_table {
+                if let Ok(table) = vrp_table_arc.try_read() {
+                    route.rpki_validity = validate_route_rpki(&table, *prefix, &route.attributes);
+                }
+            }
+            // RFC 6811 §5: reject-invalid policy gate for Add-Path routes.
+            if peer_rpki_policy == Some(crate::rpki::types::RpkiPolicy::RejectInvalid)
+                && route.rpki_validity == crate::rpki::types::ValidationState::Invalid
+            {
+                tracing::debug!(
+                    %peer,
+                    %prefix,
+                    path_id,
+                    "RPKI reject-invalid: dropping Add-Path route with Invalid state"
+                );
+                continue;
+            }
+            // Apply inbound policy — RFC 8212: eBGP routes without policy are rejected here
+            let route = match policy::apply_inbound(&route, &peer_policy, &self.policy_db) {
+                Some(r) => r,
+                None => continue, // route rejected by policy or RFC 8212
+            };
+            // Normalize LOCAL_PREF before Loc-RIB insertion (RFC 4271 §5.1.5)
+            let route = normalize_local_pref(route);
+
+            // RFC 4456 §8 loop prevention (only when acting as RR)
+            if self.is_route_reflector() {
+                let own_bgp_id = self.config.router_id;
+                let own_cluster_id = self.effective_cluster_id();
+                let has_own_orig = route.attributes.iter().any(|a| {
+                    matches!(a, PathAttribute::OriginatorId(id) if *id == own_bgp_id)
+                });
+                if has_own_orig {
+                    continue;
+                }
+                let cluster_contains_own = route.attributes.iter().any(|a| {
+                    matches!(a, PathAttribute::ClusterList(ids) if ids.contains(&own_cluster_id))
+                });
+                if cluster_contains_own {
+                    continue;
+                }
+            }
+
+            self.adj_rib_in.insert_with_path_id(peer, *prefix, *path_id, route);
+            // Re-run decision for this prefix (all path_ids compete via best-path selection)
+            let candidates: Vec<Route> = self.adj_rib_in
+                .routes_for_prefix(prefix)
+                .into_iter()
+                .map(|(_, _pid, r)| r.clone())
                 .collect();
             if let Some(best) = select_best(&candidates, self.config.always_compare_med) {
                 self.loc_rib.insert_best(*prefix, best.clone());
@@ -954,6 +1043,8 @@ impl RibManager {
         // Clean up GR state
         self.gr_states.remove(&peer);
         self.stalepath_timers.remove(&peer);
+        // RFC 7911: reset Add-Path path ID allocator for this peer (IDs are per-session)
+        self.path_id_allocator.reset_peer(peer);
         for prefix in affected {
             let candidates: Vec<Route> = self.adj_rib_in
                 .routes_for_prefix(&prefix)
