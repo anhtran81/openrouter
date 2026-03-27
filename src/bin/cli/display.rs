@@ -467,6 +467,7 @@ mod tests {
             next_hop: next_hop.to_string(),
             as_path: as_path.to_string(),
             local_pref,
+            rpki_validity: String::new(),
         }
     }
 
