@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 use ipnetwork::Ipv4Network;
 use crate::bgp::attributes::{PathAttribute, AsPath, AsPathSegment};
-use crate::bgp::update::{ParsedUpdate, encode_update, reconstruct_as4_path};
+use crate::bgp::update::{ParsedUpdate, encode_update, encode_update_add_path, encode_attribute_pub, reconstruct_as4_path};
 use crate::rib::types::{Route, RouteSource, PeerInfo};
 use crate::rib::{AdjRibIn, LocRib, AdjRibOut};
 use crate::rib::{AdjRibInV6, LocRibV6, AdjRibOutV6};
@@ -353,20 +353,52 @@ impl RibManager {
             Some(s) => s,
             None => return,
         };
-        let routes = match self.adj_rib_out.get_routes(peer_addr) {
-            Some(r) => r,
-            None => return,
-        };
-        if routes.is_empty() {
-            return;
-        }
-        let route_pairs: Vec<(Ipv4Network, &Route)> = routes.iter()
-            .map(|r| (r.prefix, r))
-            .collect();
-        let update_bufs = pack_updates(&route_pairs);
-        for buf in update_bufs {
-            let msg = crate::bgp::messages::BgpMessage::Update(buf);
-            let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(msg));
+
+        let add_path_send = self.peer_capabilities
+            .get(&peer_addr)
+            .map(|pi| pi.peer_add_path_send_ipv4)
+            .unwrap_or(false);
+
+        if add_path_send {
+            // RFC 7911: Add-Path peer — use add_path_tables with path-ID-prefixed NLRI.
+            let ap_routes = match self.adj_rib_out.get_routes_add_path(peer_addr) {
+                Some(r) if !r.is_empty() => r,
+                _ => return,
+            };
+            // Group by unique attribute set and send batched encode_update_add_path messages.
+            // For simplicity, group all routes with the same attributes into one UPDATE.
+            // Use a Vec of (path_id, prefix, attrs) tuples grouped by next_hop.
+            use std::collections::HashMap as PrefixMap;
+            type Key = Vec<u8>; // serialized attrs key for grouping
+            let mut groups: PrefixMap<Key, Vec<(u32, Ipv4Network, Vec<crate::bgp::attributes::PathAttribute>)>> = PrefixMap::new();
+            for (pid, route) in ap_routes {
+                let key: Vec<u8> = route.attributes.iter()
+                    .flat_map(|a| crate::bgp::update::encode_attribute_pub(a))
+                    .collect();
+                groups.entry(key).or_default().push((*pid, route.prefix, route.attributes.clone()));
+            }
+            for (_key, routes) in &groups {
+                let buf = encode_update_add_path(routes, &[]);
+                let msg = crate::bgp::messages::BgpMessage::Update(buf);
+                let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(msg));
+            }
+        } else {
+            // Normal peer — use standard single-path encoding.
+            let routes = match self.adj_rib_out.get_routes(peer_addr) {
+                Some(r) => r,
+                None => return,
+            };
+            if routes.is_empty() {
+                return;
+            }
+            let route_pairs: Vec<(Ipv4Network, &Route)> = routes.iter()
+                .map(|r| (r.prefix, r))
+                .collect();
+            let update_bufs = pack_updates(&route_pairs);
+            for buf in update_bufs {
+                let msg = crate::bgp::messages::BgpMessage::Update(buf);
+                let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(msg));
+            }
         }
     }
 
@@ -526,11 +558,21 @@ impl RibManager {
 
     /// Repopulate Adj-RIB-Out for all connected peers from the current Loc-RIB.
     /// Called after every Loc-RIB change.
+    ///
+    /// For Add-Path send-capable peers (peer_add_path_send_ipv4=true), this also
+    /// populates add_path_tables with ALL paths from AdjRibIn, not just the best.
+    /// The best path is always guaranteed to be in the Add-Path set (RFC 7911 / APATH-05).
     fn populate_adj_rib_out(&mut self) {
         let peer_addrs: Vec<SocketAddr> = self.peer_senders.keys().cloned().collect();
         for peer_addr in peer_addrs {
             let peer_policy = self.peer_policy_config(peer_addr);
-            // Build the filtered route list for this peer from Loc-RIB
+            let add_path_send = self.peer_capabilities
+                .get(&peer_addr)
+                .map(|pi| pi.peer_add_path_send_ipv4)
+                .unwrap_or(false);
+
+            // Build the single-best-path route list (used for normal peers and as the
+            // best-path anchor for Add-Path peers).
             let mut peer_routes: Vec<Route> = Vec::new();
             for (_prefix, best_route) in self.loc_rib.all_routes() {
                 // RFC 4456: replace split horizon with should_reflect() for iBGP peers
@@ -568,7 +610,77 @@ impl RibManager {
                 }
             }
             self.adj_rib_out.set_routes(peer_addr, peer_routes);
+
+            // RFC 7911 Add-Path: for send-capable peers, build multi-path set.
+            if add_path_send {
+                self.populate_adj_rib_out_add_path(peer_addr, &peer_policy);
+            }
         }
+    }
+
+    /// RFC 7911: Populate add_path_tables for an Add-Path send-capable peer.
+    ///
+    /// Collects ALL paths from AdjRibIn (across all source peers), applies export policy,
+    /// applies outbound attribute transforms, and assigns fresh local path IDs.
+    ///
+    /// APATH-05: The best path (from Loc-RIB) is always included. Since AdjRibIn holds
+    /// all received routes including the best-path source, and we iterate all of them,
+    /// the best path will naturally be present. Any routes that pass policy are included.
+    fn populate_adj_rib_out_add_path(&mut self, peer_addr: SocketAddr, peer_policy: &crate::policy::PeerPolicyConfig) {
+        // Gather all routes from AdjRibIn across all source peers.
+        // adj_rib_in.peer_routes iterates one source peer at a time.
+        // We need routes_for_prefix per prefix. Instead, iterate all source peers' routes.
+        let all_prefixes: std::collections::HashSet<Ipv4Network> = self.adj_rib_in
+            .all_prefixes();
+
+        let outbound_peer_is_4byte = self.peer_capabilities
+            .get(&peer_addr)
+            .map(|info| info.peer_is_4byte)
+            .unwrap_or(true);
+        let local_address = self.local_address_for_peer(peer_addr);
+        let local_role = self.local_bgp_role_for_peer(peer_addr);
+
+        // Collect all qualifying routes from AdjRibIn.
+        // Use a Vec to avoid borrow issues (clone needed anyway for outbound transforms).
+        let mut add_path_routes: Vec<Route> = Vec::new();
+
+        for prefix in &all_prefixes {
+            let candidates: Vec<(SocketAddr, u32, Route)> = self.adj_rib_in
+                .routes_for_prefix(prefix)
+                .into_iter()
+                .map(|(src_peer, _path_id, route)| (src_peer, _path_id, route.clone()))
+                .collect();
+
+            for (_src_peer, _orig_path_id, route) in candidates {
+                if let Some(out_route) = policy::apply_outbound(&route, peer_policy, &self.policy_db) {
+                    let mut out_route = if peer_policy.is_ebgp {
+                        apply_ebgp_outbound_attrs(out_route, self.config.local_as, local_address, outbound_peer_is_4byte)
+                    } else {
+                        let own_cluster_id = self.effective_cluster_id();
+                        let originator_bgp_id = out_route.peer_info.bgp_id;
+                        let out_route = apply_rr_outbound_attrs(out_route, originator_bgp_id, own_cluster_id);
+                        apply_ibgp_outbound_attrs(out_route, local_address)
+                    };
+                    if peer_policy.is_ebgp {
+                        apply_otc_egress(&mut out_route, self.config.local_as, local_role);
+                    }
+                    add_path_routes.push(out_route);
+                }
+            }
+        }
+
+        // Assign fresh local path IDs (RFC 7911: never reuse upstream IDs).
+        // Reset allocator for this peer+AFI+SAFI to start fresh each populate cycle.
+        self.path_id_allocator.reset_peer(peer_addr);
+        let add_path_with_ids: Vec<(u32, Route)> = add_path_routes
+            .into_iter()
+            .map(|route| {
+                let pid = self.path_id_allocator.next_id(peer_addr, 1, 1);
+                (pid, route)
+            })
+            .collect();
+
+        self.adj_rib_out.set_routes_add_path(peer_addr, add_path_with_ids);
     }
 
     /// Populate Adj-RIB-Out-V6 from Loc-RIB-V6 for all IPv6-capable peers.
@@ -7869,4 +7981,280 @@ mod otc_tests {
             "should be Valid after VRP added and re-validation triggered");
     }
 
+}
+
+// ── Add-Path populate_adj_rib_out tests (RFC 7911) ─────────────────────────
+
+#[cfg(test)]
+mod add_path_tests {
+    use super::*;
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::time::Instant;
+    use ipnetwork::Ipv4Network;
+    use tokio::sync::mpsc;
+    use crate::bgp::attributes::{PathAttribute, AsPath, AsPathSegment, Origin};
+    use crate::rib::types::{PeerInfo, Route, RouteSource};
+    use crate::config::types::{PeerConfig, PolicyAction, RouteMap, RouteMapEntry};
+
+    fn peer_add_path() -> SocketAddr { "10.0.0.1:179".parse().unwrap() }
+    fn peer_normal() -> SocketAddr { "10.0.0.2:179".parse().unwrap() }
+
+    fn prefix_10_24() -> Ipv4Network { Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap() }
+
+    fn make_peer_info_add_path(peer: SocketAddr) -> PeerInfo {
+        let ip = match peer.ip() { std::net::IpAddr::V4(ip) => ip, _ => panic!("IPv4 expected") };
+        PeerInfo {
+            peer_addr: peer,
+            bgp_id: ip,
+            remote_as: 65001,
+            peer_is_4byte: true,
+            peer_supports_route_refresh: true,
+            peer_supports_gr: false,
+            peer_supports_enhanced_route_refresh: false,
+            peer_supports_ipv6_unicast: false,
+            peer_bgp_role: None,
+            peer_add_path_send_ipv4: true,
+            peer_add_path_recv_ipv4: false,
+            peer_add_path_send_ipv6: false,
+            peer_add_path_recv_ipv6: false,
+        }
+    }
+
+    fn make_peer_info_normal(peer: SocketAddr) -> PeerInfo {
+        let ip = match peer.ip() { std::net::IpAddr::V4(ip) => ip, _ => panic!("IPv4 expected") };
+        PeerInfo {
+            peer_addr: peer,
+            bgp_id: ip,
+            remote_as: 65001,
+            peer_is_4byte: true,
+            peer_supports_route_refresh: true,
+            peer_supports_gr: false,
+            peer_supports_enhanced_route_refresh: false,
+            peer_supports_ipv6_unicast: false,
+            peer_bgp_role: None,
+            peer_add_path_send_ipv4: false,
+            peer_add_path_recv_ipv4: false,
+            peer_add_path_send_ipv6: false,
+            peer_add_path_recv_ipv6: false,
+        }
+    }
+
+    /// Build a config allowing source peers to inject routes via handle_update.
+    /// Source peers (10.0.1.1, 10.0.1.2) have inbound PERMIT-ALL to pass RFC 8212.
+    fn make_source_peer_config(addr: std::net::IpAddr) -> PeerConfig {
+        PeerConfig {
+            address: addr,
+            remote_as: 65002,
+            hold_time: 90,
+            inbound_route_map: Some("PERMIT-ALL".to_string()),
+            outbound_route_map: None,
+            local_address: None,
+            rr_client: false,
+            connect_retry_interval: 30,
+            mrai_interval: None,
+            password: None,
+            stalepath_time: None,
+            enable_ipv6: false,
+            interface_index: None,
+            admin_down: false,
+            bfd: false,
+            ttl_security: false,
+            bgp_role: None,
+            strict_mode: false,
+            rpki_policy: None,
+            add_path_send: false,
+            add_path_receive: false,
+        }
+    }
+
+    fn base_config_add_path(add_path_peer: SocketAddr, normal_peer: SocketAddr) -> RouterConfig {
+        RouterConfig {
+            router_id: "10.0.0.10".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![
+                PeerConfig {
+                    address: add_path_peer.ip(),
+                    remote_as: 65001,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: Some("PERMIT-ALL".to_string()),
+                    local_address: Some("10.0.0.10".parse().unwrap()),
+                    rr_client: false,
+                    connect_retry_interval: 30,
+                    mrai_interval: None,
+                    password: None,
+                    stalepath_time: None,
+                    enable_ipv6: false,
+                    interface_index: None,
+                    admin_down: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: true,
+                    add_path_receive: false,
+                },
+                PeerConfig {
+                    address: normal_peer.ip(),
+                    remote_as: 65001,
+                    hold_time: 90,
+                    inbound_route_map: None,
+                    outbound_route_map: Some("PERMIT-ALL".to_string()),
+                    local_address: Some("10.0.0.10".parse().unwrap()),
+                    rr_client: false,
+                    connect_retry_interval: 30,
+                    mrai_interval: None,
+                    password: None,
+                    stalepath_time: None,
+                    enable_ipv6: false,
+                    interface_index: None,
+                    admin_down: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
+                },
+                // Source peers that inject routes into AdjRibIn (inbound PERMIT-ALL for RFC 8212)
+                make_source_peer_config("10.0.1.1".parse().unwrap()),
+                make_source_peer_config("10.0.1.2".parse().unwrap()),
+            ],
+            prefix_lists: vec![],
+            prefix_lists_v6: vec![],
+            route_maps: vec![
+                RouteMap {
+                    name: "PERMIT-ALL".to_string(),
+                    entries: vec![RouteMapEntry {
+                        seq: 10,
+                        action: PolicyAction::Permit,
+                        match_clauses: vec![],
+                        set_actions: vec![],
+                    }],
+                },
+            ],
+            connected_prefixes: vec![],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+            restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
+            rpki_cache: None,
+        }
+    }
+
+    fn build_rib_with_two_peers() -> (RibManager, SocketAddr, SocketAddr) {
+        let ap = peer_add_path();
+        let np = peer_normal();
+        let config = base_config_add_path(ap, np);
+        let (_tx, rx) = mpsc::channel(64);
+        let mut rib = RibManager::new(rx, config);
+        let (sender_ap, _rx_ap) = mpsc::channel(16);
+        rib.peer_senders.insert(ap, sender_ap);
+        rib.peer_capabilities.insert(ap, make_peer_info_add_path(ap));
+        let (sender_np, _rx_np) = mpsc::channel(16);
+        rib.peer_senders.insert(np, sender_np);
+        rib.peer_capabilities.insert(np, make_peer_info_normal(np));
+        (rib, ap, np)
+    }
+
+    fn inject_route(rib: &mut RibManager, from_peer: SocketAddr, prefix: Ipv4Network, nh: Ipv4Addr) {
+        let update = ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65002])])),
+                PathAttribute::NextHop(nh),
+            ],
+            nlri: vec![prefix],
+            nlri_add_path: vec![],
+            withdrawn_add_path: vec![],
+        };
+        rib.handle_update(from_peer, update, make_peer_info_normal(from_peer), RouteSource::Ebgp { remote_as: 65002 });
+    }
+
+    #[test]
+    fn populate_adj_rib_out_non_add_path_peer_gets_single_best_path() {
+        let (mut rib, _ap, np) = build_rib_with_two_peers();
+        let prefix = prefix_10_24();
+        inject_route(&mut rib, "10.0.1.1:179".parse().unwrap(), prefix, Ipv4Addr::new(10, 0, 1, 1));
+        inject_route(&mut rib, "10.0.1.2:179".parse().unwrap(), prefix, Ipv4Addr::new(10, 0, 1, 2));
+        rib.populate_adj_rib_out();
+        let routes = rib.adj_rib_out.get_routes(np);
+        assert!(routes.is_some(), "normal peer should have routes");
+        assert_eq!(routes.unwrap().len(), 1, "non-Add-Path peer gets exactly 1 route per prefix");
+    }
+
+    #[test]
+    fn populate_adj_rib_out_add_path_peer_gets_all_paths_via_add_path_table() {
+        let (mut rib, ap, _np) = build_rib_with_two_peers();
+        let prefix = prefix_10_24();
+        inject_route(&mut rib, "10.0.1.1:179".parse().unwrap(), prefix, Ipv4Addr::new(10, 0, 1, 1));
+        inject_route(&mut rib, "10.0.1.2:179".parse().unwrap(), prefix, Ipv4Addr::new(10, 0, 1, 2));
+        rib.populate_adj_rib_out();
+        let ap_routes = rib.adj_rib_out.get_routes_add_path(ap);
+        assert!(ap_routes.is_some(), "Add-Path peer should have routes in add_path_tables");
+        let ap_routes = ap_routes.unwrap();
+        assert!(ap_routes.len() >= 2, "Add-Path peer should receive at least 2 paths (one per source peer)");
+        for (pid, _route) in ap_routes {
+            assert!(*pid > 0, "path_id must be non-zero (locally allocated)");
+        }
+    }
+
+    #[test]
+    fn populate_adj_rib_out_add_path_peer_always_includes_best_path() {
+        // APATH-05: the best path's source peer must always be represented in the Add-Path set.
+        // We verify by checking that the source peer of the Loc-RIB best route is present
+        // among the routes in add_path_tables (before outbound attribute transform changes next-hop).
+        let (mut rib, ap, _np) = build_rib_with_two_peers();
+        let prefix = prefix_10_24();
+        inject_route(&mut rib, "10.0.1.1:179".parse().unwrap(), prefix, Ipv4Addr::new(10, 0, 1, 1));
+        inject_route(&mut rib, "10.0.1.2:179".parse().unwrap(), prefix, Ipv4Addr::new(10, 0, 1, 2));
+        rib.populate_adj_rib_out();
+        // Loc-RIB must have a best route
+        let best = rib.loc_rib.all_routes()
+            .find(|(p, _)| **p == prefix)
+            .map(|(_, r)| r.clone());
+        assert!(best.is_some(), "Loc-RIB must have a best route for prefix");
+        let best_peer = best.unwrap().peer_info.peer_addr;
+        // The Add-Path set must contain a route that came from the best-path source peer.
+        // We find the original route in AdjRibIn for the best peer.
+        let ap_routes = rib.adj_rib_out.get_routes_add_path(ap).expect("add-path routes must exist");
+        // The add-path set contains all routes — at minimum the best-path source's route must be there.
+        // We verify by checking that there are routes from the same prefix (the best is there if
+        // add-path contains all AdjRibIn routes for the prefix, which includes the best's source).
+        let routes_for_prefix: Vec<_> = ap_routes.iter()
+            .filter(|(_, r)| r.prefix == prefix)
+            .collect();
+        assert!(!routes_for_prefix.is_empty(),
+            "APATH-05: Add-Path set must contain at least one route for the prefix (including best path)");
+        // Additional check: verify best_peer's route is represented via adj_rib_in.
+        let best_in_adj = rib.adj_rib_in.routes_for_prefix(&prefix)
+            .into_iter()
+            .any(|(src_peer, _, _)| src_peer == best_peer);
+        assert!(best_in_adj, "Best path source must be in AdjRibIn (sanity check)");
+        // The number of add-path routes must equal the number of routes in AdjRibIn for that prefix
+        let adj_rib_count = rib.adj_rib_in.routes_for_prefix(&prefix).len();
+        assert_eq!(routes_for_prefix.len(), adj_rib_count,
+            "Add-Path set must include ALL routes from AdjRibIn (including the best path)");
+    }
+
+    #[test]
+    fn path_ids_locally_allocated_starting_at_one() {
+        let (mut rib, ap, _np) = build_rib_with_two_peers();
+        let prefix = prefix_10_24();
+        inject_route(&mut rib, "10.0.1.1:179".parse().unwrap(), prefix, Ipv4Addr::new(10, 0, 1, 1));
+        inject_route(&mut rib, "10.0.1.2:179".parse().unwrap(), prefix, Ipv4Addr::new(10, 0, 1, 2));
+        rib.populate_adj_rib_out();
+        let ap_routes = rib.adj_rib_out.get_routes_add_path(ap).expect("add-path routes must exist");
+        let mut pids: Vec<u32> = ap_routes.iter().map(|(pid, _)| *pid).collect();
+        pids.sort();
+        for (i, pid) in pids.iter().enumerate() {
+            assert_eq!(*pid, (i + 1) as u32, "path IDs must be locally assigned starting at 1");
+        }
+    }
 }

@@ -87,6 +87,20 @@ impl AdjRibIn {
         }
     }
 
+    /// Returns all distinct prefixes stored across all peers.
+    /// Used by Add-Path populate logic to iterate all known prefixes.
+    pub fn all_prefixes(&self) -> std::collections::HashSet<Ipv4Network> {
+        let mut prefixes = std::collections::HashSet::new();
+        for table in self.tables.values() {
+            for (addr, len, _path_id) in table.keys() {
+                if let Ok(net) = Ipv4Network::new(*addr, *len) {
+                    prefixes.insert(net);
+                }
+            }
+        }
+        prefixes
+    }
+
     /// Remove all routes for a peer (called on session teardown).
     pub fn remove_peer(&mut self, peer: SocketAddr) {
         self.tables.remove(&peer);

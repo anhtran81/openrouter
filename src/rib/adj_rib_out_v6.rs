@@ -5,13 +5,21 @@ use crate::rib::types::RouteV6;
 /// Stores per-peer outbound IPv6 routes (Adj-RIB-Out per RFC 4271 §3.2, IPv6 AFI).
 ///
 /// Each peer has a Vec<RouteV6> representing the routes to be advertised to it.
+/// For Add-Path send-capable peers, a parallel add_path_tables stores
+/// Vec<(path_id, RouteV6)> with locally-assigned path IDs (RFC 7911).
 pub struct AdjRibOutV6 {
     tables: HashMap<SocketAddr, Vec<RouteV6>>,
+    /// RFC 7911: per-peer add-path routes with locally-assigned path IDs.
+    /// Only populated for peers with peer_add_path_send_ipv6=true.
+    add_path_tables: HashMap<SocketAddr, Vec<(u32, RouteV6)>>,
 }
 
 impl AdjRibOutV6 {
     pub fn new() -> Self {
-        Self { tables: HashMap::new() }
+        Self {
+            tables: HashMap::new(),
+            add_path_tables: HashMap::new(),
+        }
     }
 
     /// Set (replace) the full set of routes for this peer.
@@ -24,9 +32,21 @@ impl AdjRibOutV6 {
         self.tables.get(&peer)
     }
 
-    /// Remove all routes for this peer.
+    /// RFC 7911: Set (replace) the add-path routes for this peer.
+    /// Each entry is (locally_assigned_path_id, route).
+    pub fn set_routes_add_path(&mut self, peer: SocketAddr, routes: Vec<(u32, RouteV6)>) {
+        self.add_path_tables.insert(peer, routes);
+    }
+
+    /// RFC 7911: Get the add-path routes for this peer, or None if not set.
+    pub fn get_routes_add_path(&self, peer: SocketAddr) -> Option<&Vec<(u32, RouteV6)>> {
+        self.add_path_tables.get(&peer)
+    }
+
+    /// Remove all routes for this peer (both normal and add-path tables).
     pub fn remove_peer(&mut self, peer: SocketAddr) {
         self.tables.remove(&peer);
+        self.add_path_tables.remove(&peer);
     }
 }
 
@@ -112,5 +132,34 @@ mod tests {
         rib.set_routes(peer_a(), vec![make_route()]);
         let got = rib.get_routes(peer_a()).expect("routes exist");
         assert_eq!(got.len(), 1);
+    }
+
+    // ─── Add-Path storage tests (IPv6) ─────────────────────────────────
+
+    #[test]
+    fn set_routes_add_path_v6_stores_vec_with_path_ids() {
+        let mut rib = AdjRibOutV6::new();
+        let routes = vec![(1u32, make_route()), (2u32, make_route())];
+        rib.set_routes_add_path(peer_a(), routes);
+        let got = rib.get_routes_add_path(peer_a()).expect("should have add-path routes");
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].0, 1u32);
+        assert_eq!(got[1].0, 2u32);
+    }
+
+    #[test]
+    fn get_routes_add_path_v6_none_when_never_set() {
+        let rib = AdjRibOutV6::new();
+        assert!(rib.get_routes_add_path(peer_b()).is_none());
+    }
+
+    #[test]
+    fn remove_peer_v6_clears_both_normal_and_add_path_tables() {
+        let mut rib = AdjRibOutV6::new();
+        rib.set_routes(peer_a(), vec![make_route()]);
+        rib.set_routes_add_path(peer_a(), vec![(1u32, make_route())]);
+        rib.remove_peer(peer_a());
+        assert!(rib.get_routes(peer_a()).is_none());
+        assert!(rib.get_routes_add_path(peer_a()).is_none());
     }
 }

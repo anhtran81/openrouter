@@ -819,6 +819,12 @@ fn encode_nlri_list(prefixes: &[Ipv4Network]) -> Vec<u8> {
 }
 
 /// Encode a single PathAttribute to TLV bytes.
+/// Public alias for use by the Add-Path send path in manager.rs.
+pub fn encode_attribute_pub(attr: &PathAttribute) -> Vec<u8> {
+    encode_attribute(attr)
+}
+
+/// Encode a single PathAttribute to TLV bytes.
 fn encode_attribute(attr: &PathAttribute) -> Vec<u8> {
     match attr {
         PathAttribute::Origin(origin) => {
@@ -1033,6 +1039,78 @@ fn encode_attr_tlv(flags: u8, type_code: u8, value: &[u8]) -> Vec<u8> {
 
 /// Encode a `ParsedUpdate` back to UPDATE body bytes (without the BGP header).
 /// The BGP codec adds the 19-byte header separately.
+/// RFC 7911: Encode a single IPv4 NLRI with a 4-byte path ID prefix.
+///
+/// Wire format: path_id(4 BE) + prefix_len(1) + addr_bytes(ceil(prefix_len/8)).
+pub fn encode_nlri_with_path_id(path_id: u32, net: &Ipv4Network) -> Vec<u8> {
+    let prefix_len = net.prefix();
+    let octets = ((prefix_len as usize) + 7) / 8;
+    let mut out = Vec::with_capacity(4 + 1 + octets);
+    out.extend_from_slice(&path_id.to_be_bytes());
+    out.push(prefix_len);
+    let addr_bytes = net.ip().octets();
+    out.extend_from_slice(&addr_bytes[..octets]);
+    out
+}
+
+/// RFC 7911: Encode a single IPv6 NLRI with a 4-byte path ID prefix.
+///
+/// Wire format: path_id(4 BE) + prefix_len(1) + addr_bytes(ceil(prefix_len/8)).
+pub fn encode_nlri_v6_with_path_id(path_id: u32, net: &Ipv6Network) -> Vec<u8> {
+    let prefix_len = net.prefix();
+    let octets = ((prefix_len as usize) + 7) / 8;
+    let mut out = Vec::with_capacity(4 + 1 + octets);
+    out.extend_from_slice(&path_id.to_be_bytes());
+    out.push(prefix_len);
+    let addr_bytes = net.ip().octets();
+    out.extend_from_slice(&addr_bytes[..octets]);
+    out
+}
+
+/// RFC 7911: Encode a BGP UPDATE message for Add-Path capable peers.
+///
+/// The withdrawn and NLRI sections use path-ID-prefixed format.
+/// Each route entry is `(path_id, prefix, attributes)`.
+/// Each withdrawn entry is `(path_id, prefix)`.
+///
+/// This follows the same structure as encode_update() but encodes NLRI
+/// with 4-byte path IDs prepended to each prefix.
+pub fn encode_update_add_path(
+    routes: &[(u32, Ipv4Network, Vec<PathAttribute>)],
+    withdrawn: &[(u32, Ipv4Network)],
+) -> Vec<u8> {
+    // Encode withdrawn with path IDs
+    let withdrawn_bytes: Vec<u8> = withdrawn
+        .iter()
+        .flat_map(|(pid, net)| encode_nlri_with_path_id(*pid, net))
+        .collect();
+
+    // Group routes by identical attributes to minimize UPDATE messages.
+    // For simplicity in this function, produce one UPDATE per unique attribute set.
+    // In practice, pack_updates handles batching; this function produces one UPDATE.
+    let attr_bytes: Vec<u8> = if let Some((_, _, attrs)) = routes.first() {
+        attrs.iter().flat_map(encode_attribute).collect()
+    } else {
+        vec![]
+    };
+
+    // Encode NLRI with path IDs
+    let nlri_bytes: Vec<u8> = routes
+        .iter()
+        .flat_map(|(pid, net, _)| encode_nlri_with_path_id(*pid, net))
+        .collect();
+
+    let mut out = Vec::with_capacity(
+        2 + withdrawn_bytes.len() + 2 + attr_bytes.len() + nlri_bytes.len(),
+    );
+    out.extend_from_slice(&(withdrawn_bytes.len() as u16).to_be_bytes());
+    out.extend_from_slice(&withdrawn_bytes);
+    out.extend_from_slice(&(attr_bytes.len() as u16).to_be_bytes());
+    out.extend_from_slice(&attr_bytes);
+    out.extend_from_slice(&nlri_bytes);
+    out
+}
+
 pub fn encode_update(update: &ParsedUpdate) -> Vec<u8> {
     let withdrawn_bytes = encode_nlri_list(&update.withdrawn);
     let attr_bytes: Vec<u8> = update.attributes.iter().flat_map(encode_attribute).collect();
@@ -2327,5 +2405,116 @@ mod tests {
         assert!(parsed.nlri_add_path.is_empty(), "nlri_add_path must be empty for non-Add-Path parse");
         assert!(parsed.withdrawn_add_path.is_empty(), "withdrawn_add_path must be empty for non-Add-Path parse");
         assert_eq!(parsed.nlri.len(), 1, "nlri must still be populated for non-Add-Path parse");
+    }
+
+    // ─── Add-Path encoder tests (RFC 7911) ────────────────────────────────
+
+    #[test]
+    fn encode_nlri_with_path_id_basic() {
+        // path_id=1, 10.0.0.0/24 → [0,0,0,1, 24, 10,0,0]
+        let net: Ipv4Network = "10.0.0.0/24".parse().unwrap();
+        let encoded = encode_nlri_with_path_id(1, &net);
+        assert_eq!(encoded, vec![0, 0, 0, 1, 24, 10, 0, 0]);
+    }
+
+    #[test]
+    fn encode_nlri_with_path_id_default_route() {
+        // path_id=0xFFFF, 0.0.0.0/0 → [0,0,0xFF,0xFF, 0]
+        let net: Ipv4Network = "0.0.0.0/0".parse().unwrap();
+        let encoded = encode_nlri_with_path_id(0xFFFF, &net);
+        assert_eq!(encoded, vec![0, 0, 0xFF, 0xFF, 0]);
+    }
+
+    #[test]
+    fn encode_nlri_with_path_id_host_route() {
+        // path_id=42, 192.168.1.1/32 → [0,0,0,42, 32, 192,168,1,1]
+        let net: Ipv4Network = "192.168.1.1/32".parse().unwrap();
+        let encoded = encode_nlri_with_path_id(42, &net);
+        assert_eq!(encoded, vec![0, 0, 0, 42, 32, 192, 168, 1, 1]);
+    }
+
+    #[test]
+    fn encode_nlri_with_path_id_round_trips_with_decoder() {
+        let net: Ipv4Network = "10.1.2.0/24".parse().unwrap();
+        let path_id = 7u32;
+        let encoded = encode_nlri_with_path_id(path_id, &net);
+        let decoded = parse_nlri_list_with_path_id(&encoded).unwrap();
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].0, path_id);
+        assert_eq!(decoded[0].1, net);
+    }
+
+    #[test]
+    fn encode_nlri_with_path_id_multiple_round_trips() {
+        let nets: Vec<(u32, Ipv4Network)> = vec![
+            (1, "10.0.0.0/8".parse().unwrap()),
+            (2, "192.168.0.0/16".parse().unwrap()),
+            (100, "172.16.0.0/12".parse().unwrap()),
+        ];
+        let mut encoded = Vec::new();
+        for (pid, net) in &nets {
+            encoded.extend(encode_nlri_with_path_id(*pid, net));
+        }
+        let decoded = parse_nlri_list_with_path_id(&encoded).unwrap();
+        assert_eq!(decoded.len(), nets.len());
+        for (i, (pid, net)) in nets.iter().enumerate() {
+            assert_eq!(decoded[i].0, *pid);
+            assert_eq!(decoded[i].1, *net);
+        }
+    }
+
+    #[test]
+    fn encode_nlri_v6_with_path_id_basic() {
+        // path_id=5, 2001:db8::/32
+        let net: Ipv6Network = "2001:db8::/32".parse().unwrap();
+        let encoded = encode_nlri_v6_with_path_id(5, &net);
+        // First 4 bytes = path_id=5
+        assert_eq!(&encoded[..4], &[0, 0, 0, 5]);
+        // 5th byte = prefix_len=32
+        assert_eq!(encoded[4], 32);
+        // Next 4 bytes = 2001:db8 (first 4 bytes of address, since /32)
+        assert_eq!(&encoded[5..9], &[0x20, 0x01, 0x0d, 0xb8]);
+        assert_eq!(encoded.len(), 9); // 4 (path_id) + 1 (prefix_len) + 4 (4 addr bytes for /32)
+    }
+
+    #[test]
+    fn encode_nlri_v6_with_path_id_round_trips() {
+        let net: Ipv6Network = "2001:db8::/32".parse().unwrap();
+        let path_id = 99u32;
+        let encoded = encode_nlri_v6_with_path_id(path_id, &net);
+        let decoded = parse_nlri_list_v6_with_path_id(&encoded).unwrap();
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].0, path_id);
+        assert_eq!(decoded[0].1, net);
+    }
+
+    #[test]
+    fn encode_update_add_path_single_nlri() {
+        // Encode a single Add-Path NLRI and verify it can be re-parsed
+        let net: Ipv4Network = "10.0.0.0/24".parse().unwrap();
+        let attrs = vec![
+            PathAttribute::Origin(crate::bgp::attributes::Origin::Igp),
+            PathAttribute::AsPath(AsPath(vec![])),
+            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
+        ];
+        let routes = vec![(1u32, net, attrs)];
+        let buf = encode_update_add_path(&routes, &[]);
+        // Decode as Add-Path UPDATE: must produce nlri_add_path with (1, 10.0.0.0/24)
+        let parsed = parse_update_add_path(&buf, false).unwrap();
+        assert_eq!(parsed.nlri_add_path.len(), 1, "must have one NLRI entry");
+        assert_eq!(parsed.nlri_add_path[0].0, 1u32, "path_id must be 1");
+        assert_eq!(parsed.nlri_add_path[0].1, net);
+    }
+
+    #[test]
+    fn encode_update_add_path_withdrawn() {
+        // Encode a withdrawal with path_id
+        let net: Ipv4Network = "10.0.0.0/24".parse().unwrap();
+        let withdrawn = vec![(1u32, net)];
+        let buf = encode_update_add_path(&[], &withdrawn);
+        let parsed = parse_update_add_path(&buf, false).unwrap();
+        assert_eq!(parsed.withdrawn_add_path.len(), 1, "must have one withdrawn entry");
+        assert_eq!(parsed.withdrawn_add_path[0].0, 1u32);
+        assert_eq!(parsed.withdrawn_add_path[0].1, net);
     }
 }
