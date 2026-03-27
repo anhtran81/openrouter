@@ -12,3 +12,4 @@ pub mod router;
 pub(crate) mod tcp_md5;
 pub(crate) mod gtsm;
 pub mod bfd;
+pub mod rpki;

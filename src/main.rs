@@ -12,6 +12,7 @@ mod gtsm;
 mod peer_manager;
 mod router;
 mod tcp_md5;
+mod rpki;
 
 use anyhow::{Context, Result};
 use clap::Parser;
