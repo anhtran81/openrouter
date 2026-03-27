@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
 use crate::bfd::{BfdManager, BfdCommand, BfdEvent};
 use crate::bgp::attributes::{AsPath, AsPathSegment, PathAttribute};
 use crate::config::types::RouterConfig;
@@ -7,6 +8,8 @@ use crate::management::commands::{ManagementCommand, NeighborState, OperationalS
 use crate::management::server::{ManagementServer, openrouter_v1::management_service_server::ManagementServiceServer};
 use crate::peer_manager::PeerManager;
 use crate::rib::manager::{RibCommand, RibManager};
+use crate::rpki::manager::{RpkiManager, RpkiCommand};
+use crate::rpki::types::VrpTable;
 use crate::session::{PeerCommand, PeerEvent};
 use tokio::sync::mpsc;
 use tonic::transport::Server;
@@ -43,9 +46,34 @@ impl Router {
 
         // ── RIB manager ──────────────────────────────────────────────────────
         let (rib_tx, rib_rx) = mpsc::channel::<RibCommand>(64);
+
+        // ── RPKI manager (optional) ──────────────────────────────────────────
+        // VrpTable is created unconditionally so RibManager always has the Arc,
+        // but RpkiManager is only spawned when rpki_cache is configured.
+        let vrp_table: Arc<tokio::sync::RwLock<VrpTable>> = Arc::new(
+            tokio::sync::RwLock::new(VrpTable::new())
+        );
+        let _rpki_cmd_tx: Option<mpsc::Sender<RpkiCommand>> =
+            if let Some(ref cache_addr) = self.config.rpki_cache {
+                let (rpki_tx, rpki_rx) = mpsc::channel::<RpkiCommand>(16);
+                let rpki_mgr = RpkiManager::new(
+                    cache_addr.clone(),
+                    Arc::clone(&vrp_table),
+                    rib_tx.clone(),
+                    rpki_rx,
+                );
+                tokio::spawn(rpki_mgr.run());
+                tracing::info!(cache = %cache_addr, "RPKI RTR client started");
+                Some(rpki_tx)
+            } else {
+                tracing::info!("RPKI not configured — origin validation disabled");
+                None
+            };
+
         let rib_manager = RibManager::new(rib_rx, self.config.clone())
             .with_fib(fib_tx)
-            .with_fib_v6(fib_tx_v6);
+            .with_fib_v6(fib_tx_v6)
+            .with_vrp_table(Arc::clone(&vrp_table));
         tokio::spawn(rib_manager.run());
 
         // ── Peer manager ─────────────────────────────────────────────────────

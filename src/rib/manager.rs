@@ -121,6 +121,9 @@ pub struct RibManager {
     /// GR-capable peers we expect EoR from during deferral window.
     /// Populated on PeerUp with GR-capable peer during deferral. Cleared as EoR arrives.
     pub deferral_pending_peers: std::collections::HashSet<SocketAddr>,
+    /// Shared RPKI VRP table — populated by RpkiManager, read for origin validation.
+    /// None when RPKI is not configured.
+    vrp_table: Option<std::sync::Arc<tokio::sync::RwLock<crate::rpki::types::VrpTable>>>,
 }
 
 impl RibManager {
@@ -156,6 +159,7 @@ impl RibManager {
             deferral_active,
             deferral_deadline,
             deferral_pending_peers: std::collections::HashSet::new(),
+            vrp_table: None,
         }
     }
 
@@ -218,6 +222,16 @@ impl RibManager {
     /// Wire a V6 FIB sync channel — call this before starting `run()`.
     pub fn with_fib_v6(mut self, fib_tx_v6: mpsc::Sender<FibCommandV6>) -> Self {
         self.fib_tx_v6 = Some(fib_tx_v6);
+        self
+    }
+
+    /// Wire the shared RPKI VRP table — call this before starting `run()`.
+    /// Shared with RpkiManager via Arc<RwLock> for concurrent access.
+    pub fn with_vrp_table(
+        mut self,
+        vt: std::sync::Arc<tokio::sync::RwLock<crate::rpki::types::VrpTable>>,
+    ) -> Self {
+        self.vrp_table = Some(vt);
         self
     }
 
