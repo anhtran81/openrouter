@@ -6,9 +6,10 @@ use crate::rib::types::Route;
 /// Stores per-peer received routes (Adj-RIB-In per RFC 4271 §3.2).
 ///
 /// Outer key: peer SocketAddr (each peer has its own table).
-/// Inner key: (network_address, prefix_length) uniquely identifying a prefix.
+/// Inner key: (network_address, prefix_length, path_id) — path_id=0 for non-Add-Path peers.
+/// RFC 7911: multiple paths from the same Add-Path peer are stored as distinct entries.
 pub struct AdjRibIn {
-    tables: HashMap<SocketAddr, HashMap<(Ipv4Addr, u8), Route>>,
+    tables: HashMap<SocketAddr, HashMap<(Ipv4Addr, u8, u32), Route>>,
 }
 
 impl AdjRibIn {
@@ -16,42 +17,71 @@ impl AdjRibIn {
         Self { tables: HashMap::new() }
     }
 
-    /// Insert or replace the route for (peer, prefix).
+    /// Insert or replace the route for (peer, prefix) using path_id=0.
+    /// Used by non-Add-Path peers — behaves identically to the old single-path insert.
     pub fn insert(&mut self, peer: SocketAddr, prefix: Ipv4Network, route: Route) {
-        let peer_table = self.tables.entry(peer).or_insert_with(HashMap::new);
-        peer_table.insert((prefix.network(), prefix.prefix()), route);
+        self.insert_with_path_id(peer, prefix, 0, route);
     }
 
-    /// Remove the route for (peer, prefix). If the peer's table becomes empty it
-    /// remains in the outer map (harmless).
+    /// Insert a route keyed by (peer, prefix, path_id).
+    /// For Add-Path peers, different path_ids store independent routes for the same prefix.
+    pub fn insert_with_path_id(&mut self, peer: SocketAddr, prefix: Ipv4Network, path_id: u32, route: Route) {
+        let peer_table = self.tables.entry(peer).or_insert_with(HashMap::new);
+        peer_table.insert((prefix.network(), prefix.prefix(), path_id), route);
+    }
+
+    /// Remove the route for (peer, prefix) using path_id=0.
+    /// Backward-compat wrapper — removes ALL path variants (for non-Add-Path withdrawals).
     pub fn withdraw(&mut self, peer: SocketAddr, prefix: &Ipv4Network) {
+        self.withdraw_all_paths(peer, prefix);
+    }
+
+    /// Remove only the specific (prefix, path_id) entry for this peer.
+    /// RFC 7911: withdrawal with a path_id removes only that path, not all paths.
+    pub fn withdraw_path(&mut self, peer: SocketAddr, prefix: &Ipv4Network, path_id: u32) {
         if let Some(peer_table) = self.tables.get_mut(&peer) {
-            peer_table.remove(&(prefix.network(), prefix.prefix()));
+            peer_table.remove(&(prefix.network(), prefix.prefix(), path_id));
         }
     }
 
-    /// Returns all (peer_addr, &Route) pairs that have a route for this prefix.
-    pub fn routes_for_prefix(&self, prefix: &Ipv4Network) -> Vec<(SocketAddr, &Route)> {
-        let key = (prefix.network(), prefix.prefix());
+    /// Remove ALL path variants for (prefix) from this peer.
+    /// Used for non-Add-Path peers (where path_id is always 0) and for cleanup.
+    pub fn withdraw_all_paths(&mut self, peer: SocketAddr, prefix: &Ipv4Network) {
+        if let Some(peer_table) = self.tables.get_mut(&peer) {
+            let net = prefix.network();
+            let len = prefix.prefix();
+            peer_table.retain(|(addr, prefix_len, _path_id), _| {
+                !(*addr == net && *prefix_len == len)
+            });
+        }
+    }
+
+    /// Returns all (peer_addr, path_id, &Route) tuples that have a route for this prefix.
+    /// For non-Add-Path peers, path_id will be 0.
+    pub fn routes_for_prefix(&self, prefix: &Ipv4Network) -> Vec<(SocketAddr, u32, &Route)> {
+        let net = prefix.network();
+        let len = prefix.prefix();
         let mut result = Vec::new();
         for (peer, table) in &self.tables {
-            if let Some(route) = table.get(&key) {
-                result.push((*peer, route));
+            for ((addr, prefix_len, path_id), route) in table {
+                if *addr == net && *prefix_len == len {
+                    result.push((*peer, *path_id, route));
+                }
             }
         }
         result
     }
 
-    /// Returns all (prefix, &Route) pairs stored for this peer.
-    pub fn peer_routes(&self, peer: SocketAddr) -> Vec<(Ipv4Network, &Route)> {
+    /// Returns all (prefix, path_id, &Route) tuples stored for this peer.
+    pub fn peer_routes(&self, peer: SocketAddr) -> Vec<(Ipv4Network, u32, &Route)> {
         match self.tables.get(&peer) {
             None => vec![],
             Some(table) => table
                 .iter()
-                .map(|((addr, len), route)| {
+                .map(|((addr, len, path_id), route)| {
                     let prefix = Ipv4Network::new(*addr, *len)
                         .expect("stored key is always a valid prefix");
-                    (prefix, route)
+                    (prefix, *path_id, route)
                 })
                 .collect(),
         }
@@ -92,7 +122,7 @@ impl AdjRibIn {
     pub fn all_routes_cloned(&self) -> Vec<(SocketAddr, Ipv4Network, Route)> {
         let mut result = Vec::new();
         for (peer, table) in &self.tables {
-            for ((addr, len), route) in table {
+            for ((addr, len, _path_id), route) in table {
                 let prefix = Ipv4Network::new(*addr, *len)
                     .expect("stored key is always a valid prefix");
                 result.push((*peer, prefix, route.clone()));
@@ -110,7 +140,7 @@ impl AdjRibIn {
     {
         let mut changed = std::collections::HashSet::new();
         for table in self.tables.values_mut() {
-            for ((addr, len), route) in table.iter_mut() {
+            for ((addr, len, _path_id), route) in table.iter_mut() {
                 let prefix = Ipv4Network::new(*addr, *len)
                     .expect("stored key is always a valid prefix");
                 if update_fn(prefix, route) {
@@ -181,6 +211,7 @@ mod tests {
         let routes = rib.routes_for_prefix(&prefix);
         assert_eq!(routes.len(), 1);
         assert_eq!(routes[0].0, peer_a());
+        assert_eq!(routes[0].1, 0); // path_id=0 for non-Add-Path
     }
 
     #[test]
@@ -214,7 +245,7 @@ mod tests {
         rib.withdraw(peer_a(), &prefix);
         let routes = rib.routes_for_prefix(&prefix);
         // No peer A route remains
-        assert!(routes.iter().all(|(peer, _)| *peer != peer_a()));
+        assert!(routes.iter().all(|(peer, _, _)| *peer != peer_a()));
     }
 
     #[test]
@@ -227,6 +258,7 @@ mod tests {
         let routes_a = rib.peer_routes(peer_a());
         assert_eq!(routes_a.len(), 1);
         assert_eq!(routes_a[0].0, prefix_a);
+        assert_eq!(routes_a[0].1, 0); // path_id=0 for non-Add-Path
     }
 
     #[test]
@@ -237,7 +269,7 @@ mod tests {
         rib.insert(peer_a(), prefix, make_route(peer_a(), prefix));
         // Replace with new route (would have different received_at in practice)
         rib.insert(peer_a(), prefix, make_route(peer_a(), prefix));
-        // Still only one route for peer A
+        // Still only one route for peer A (path_id=0 collision replaces)
         let routes = rib.routes_for_prefix(&prefix);
         assert_eq!(routes.len(), 1);
         // And peer_routes also shows exactly one
@@ -350,5 +382,89 @@ mod tests {
         assert_eq!(rib.stale_count_for_peer(peer_a()), 0);
         rib.mark_peer_stale(peer_a());
         assert_eq!(rib.stale_count_for_peer(peer_a()), 2);
+    }
+
+    // ── Add-Path multi-path tests ─────────────────────────────────────────────
+
+    #[test]
+    fn insert_with_path_id_stores_two_paths_for_same_prefix() {
+        let mut rib = AdjRibIn::new();
+        let prefix = prefix_10_24();
+        rib.insert_with_path_id(peer_a(), prefix, 1, make_route(peer_a(), prefix));
+        rib.insert_with_path_id(peer_a(), prefix, 2, make_route(peer_a(), prefix));
+        let routes = rib.routes_for_prefix(&prefix);
+        assert_eq!(routes.len(), 2, "Two distinct paths stored for same prefix with different path_ids");
+    }
+
+    #[test]
+    fn withdraw_path_removes_only_specific_path_id() {
+        let mut rib = AdjRibIn::new();
+        let prefix = prefix_10_24();
+        rib.insert_with_path_id(peer_a(), prefix, 1, make_route(peer_a(), prefix));
+        rib.insert_with_path_id(peer_a(), prefix, 2, make_route(peer_a(), prefix));
+        rib.withdraw_path(peer_a(), &prefix, 1);
+        let routes = rib.routes_for_prefix(&prefix);
+        assert_eq!(routes.len(), 1, "Only path_id=1 removed; path_id=2 remains");
+        assert_eq!(routes[0].1, 2, "Remaining route has path_id=2");
+    }
+
+    #[test]
+    fn withdraw_all_paths_removes_all_path_ids_for_prefix() {
+        let mut rib = AdjRibIn::new();
+        let prefix = prefix_10_24();
+        rib.insert_with_path_id(peer_a(), prefix, 1, make_route(peer_a(), prefix));
+        rib.insert_with_path_id(peer_a(), prefix, 2, make_route(peer_a(), prefix));
+        rib.insert_with_path_id(peer_a(), prefix, 3, make_route(peer_a(), prefix));
+        rib.withdraw_all_paths(peer_a(), &prefix);
+        let routes = rib.routes_for_prefix(&prefix);
+        assert!(routes.is_empty(), "All path_ids removed by withdraw_all_paths");
+    }
+
+    #[test]
+    fn insert_wrapper_uses_path_id_zero() {
+        let mut rib = AdjRibIn::new();
+        let prefix = prefix_10_24();
+        rib.insert(peer_a(), prefix, make_route(peer_a(), prefix));
+        let routes = rib.routes_for_prefix(&prefix);
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].1, 0, "Non-Add-Path insert uses path_id=0");
+    }
+
+    #[test]
+    fn routes_for_prefix_returns_all_path_id_variants_across_peers() {
+        let mut rib = AdjRibIn::new();
+        let prefix = prefix_10_24();
+        // peer_a has two add-path routes
+        rib.insert_with_path_id(peer_a(), prefix, 1, make_route(peer_a(), prefix));
+        rib.insert_with_path_id(peer_a(), prefix, 2, make_route(peer_a(), prefix));
+        // peer_b has one non-add-path route
+        rib.insert(peer_b(), prefix, make_route(peer_b(), prefix));
+        let routes = rib.routes_for_prefix(&prefix);
+        assert_eq!(routes.len(), 3, "Two from peer_a + one from peer_b");
+    }
+
+    #[test]
+    fn peer_routes_returns_path_id_tuples() {
+        let mut rib = AdjRibIn::new();
+        let prefix = prefix_10_24();
+        rib.insert_with_path_id(peer_a(), prefix, 1, make_route(peer_a(), prefix));
+        rib.insert_with_path_id(peer_a(), prefix, 2, make_route(peer_a(), prefix));
+        let routes = rib.peer_routes(peer_a());
+        assert_eq!(routes.len(), 2);
+        let path_ids: std::collections::HashSet<u32> = routes.iter().map(|(_, pid, _)| *pid).collect();
+        assert!(path_ids.contains(&1));
+        assert!(path_ids.contains(&2));
+    }
+
+    #[test]
+    fn withdraw_all_paths_does_not_affect_other_prefixes() {
+        let mut rib = AdjRibIn::new();
+        let pfx1 = prefix_10_24();
+        let pfx2 = prefix_192_24();
+        rib.insert_with_path_id(peer_a(), pfx1, 1, make_route(peer_a(), pfx1));
+        rib.insert_with_path_id(peer_a(), pfx2, 1, make_route(peer_a(), pfx2));
+        rib.withdraw_all_paths(peer_a(), &pfx1);
+        assert!(rib.routes_for_prefix(&pfx1).is_empty());
+        assert_eq!(rib.routes_for_prefix(&pfx2).len(), 1, "pfx2 unaffected");
     }
 }

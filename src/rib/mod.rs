@@ -6,6 +6,7 @@ pub mod adj_rib_in_v6;
 pub mod loc_rib_v6;
 pub mod adj_rib_out_v6;
 pub mod manager;
+pub mod path_id;
 
 pub use types::{Route, RouteSource, PeerInfo};
 pub use types::RouteV6;

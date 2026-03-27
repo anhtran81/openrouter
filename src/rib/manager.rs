@@ -676,7 +676,7 @@ impl RibManager {
             let candidates: Vec<Route> = self.adj_rib_in
                 .routes_for_prefix(prefix)
                 .into_iter()
-                .map(|(_, r)| r.clone())
+                .map(|(_, _path_id, r)| r.clone())
                 .collect();
             match select_best(&candidates, self.config.always_compare_med) {
                 Some(best) => self.loc_rib.insert_best(*prefix, best.clone()),
@@ -773,7 +773,7 @@ impl RibManager {
             let candidates: Vec<Route> = self.adj_rib_in
                 .routes_for_prefix(prefix)
                 .into_iter()
-                .map(|(_, r)| r.clone())
+                .map(|(_, _path_id, r)| r.clone())
                 .collect();
             if let Some(best) = select_best(&candidates, self.config.always_compare_med) {
                 self.loc_rib.insert_best(*prefix, best.clone());
@@ -828,7 +828,7 @@ impl RibManager {
                         let candidates: Vec<crate::rib::types::RouteV6> = self.adj_rib_in_v6
                             .routes_for_prefix(v6_prefix)
                             .into_iter()
-                            .map(|(_, r)| r.clone())
+                            .map(|(_, _path_id, r)| r.clone())
                             .collect();
                         if let Some(best) = select_best_v6(&candidates, self.config.always_compare_med) {
                             self.loc_rib_v6.insert_best(*v6_prefix, best.clone());
@@ -848,7 +848,7 @@ impl RibManager {
                         let candidates: Vec<crate::rib::types::RouteV6> = self.adj_rib_in_v6
                             .routes_for_prefix(v6_prefix)
                             .into_iter()
-                            .map(|(_, r)| r.clone())
+                            .map(|(_, _path_id, r)| r.clone())
                             .collect();
                         match select_best_v6(&candidates, self.config.always_compare_med) {
                             Some(best) => self.loc_rib_v6.insert_best(*v6_prefix, best.clone()),
@@ -939,7 +939,7 @@ impl RibManager {
         let affected: Vec<Ipv4Network> = self.adj_rib_in
             .peer_routes(peer)
             .into_iter()
-            .map(|(prefix, _)| prefix)
+            .map(|(prefix, _path_id, _)| prefix)
             .collect();
         self.adj_rib_in.remove_peer(peer);
         self.adj_rib_out.remove_peer(peer);
@@ -958,7 +958,7 @@ impl RibManager {
             let candidates: Vec<Route> = self.adj_rib_in
                 .routes_for_prefix(&prefix)
                 .into_iter()
-                .map(|(_, r)| r.clone())
+                .map(|(_, _path_id, r)| r.clone())
                 .collect();
             match select_best(&candidates, self.config.always_compare_med) {
                 Some(best) => self.loc_rib.insert_best(prefix, best.clone()),
@@ -1134,7 +1134,7 @@ impl RibManager {
         let candidates: Vec<(SocketAddr, Route)> = self.adj_rib_in
             .routes_for_prefix(&prefix)
             .into_iter()
-            .map(|(peer, route)| (peer, route.clone()))
+            .map(|(peer, _path_id, route)| (peer, route.clone()))
             .collect();
 
         let accepted: Vec<Route> = candidates
@@ -1156,7 +1156,7 @@ impl RibManager {
         let candidates: Vec<crate::rib::types::RouteV6> = self.adj_rib_in_v6
             .routes_for_prefix(&prefix)
             .into_iter()
-            .map(|(_, route)| route.clone())
+            .map(|(_, _path_id, route)| route.clone())
             .collect();
         match select_best_v6(&candidates, self.config.always_compare_med) {
             Some(best) => self.loc_rib_v6.insert_best(prefix, best.clone()),
@@ -5314,7 +5314,7 @@ mod gr_tests {
         let routes = mgr.adj_rib_in.peer_routes(peer_a());
         assert_eq!(routes.len(), 2, "GR peer down must retain routes in adj_rib_in");
         // All routes must be marked stale
-        assert!(routes.iter().all(|(_, r)| r.is_stale),
+        assert!(routes.iter().all(|(_, _path_id, r)| r.is_stale),
             "All retained routes must be marked stale");
     }
 
@@ -7633,7 +7633,7 @@ mod otc_tests {
         // Check the route in Adj-RIB-In has rpki_validity=Valid
         let routes = rib.adj_rib_in.routes_for_prefix(&prefix);
         assert_eq!(routes.len(), 1, "should have 1 route in Adj-RIB-In");
-        assert_eq!(routes[0].1.rpki_validity, ValidationState::Valid,
+        assert_eq!(routes[0].2.rpki_validity, ValidationState::Valid,
             "route should have rpki_validity=Valid when VRP matches");
     }
 
@@ -7700,7 +7700,7 @@ mod otc_tests {
         // Route SHOULD be in Adj-RIB-In (prefer-valid only uses it as tiebreaker)
         let routes = rib.adj_rib_in.routes_for_prefix(&prefix);
         assert_eq!(routes.len(), 1, "prefer-valid should NOT drop routes with Invalid state");
-        assert_eq!(routes[0].1.rpki_validity, ValidationState::Invalid,
+        assert_eq!(routes[0].2.rpki_validity, ValidationState::Invalid,
             "route should have rpki_validity=Invalid when ASN mismatch");
     }
 
@@ -7732,7 +7732,7 @@ mod otc_tests {
         rib.handle_update(peer, update, peer_info, RouteSource::Ebgp { remote_as: 65001 });
         let routes = rib.adj_rib_in.routes_for_prefix(&prefix);
         assert_eq!(routes.len(), 1, "route without AS_PATH should still be inserted");
-        assert_eq!(routes[0].1.rpki_validity, ValidationState::NotFound,
+        assert_eq!(routes[0].2.rpki_validity, ValidationState::NotFound,
             "route with no AS_PATH should have rpki_validity=NotFound");
     }
 
@@ -7762,7 +7762,7 @@ mod otc_tests {
         // Initially: VRP table is empty → NotFound
         {
             let routes = rib.adj_rib_in.routes_for_prefix(&prefix);
-            assert_eq!(routes[0].1.rpki_validity, ValidationState::NotFound,
+            assert_eq!(routes[0].2.rpki_validity, ValidationState::NotFound,
                 "should be NotFound before VRP is added");
         }
         // Now add a matching VRP and send RpkiVrpUpdate
@@ -7774,7 +7774,7 @@ mod otc_tests {
         rib.handle_rpki_vrp_update().await;
         // After re-validation: should be Valid
         let routes = rib.adj_rib_in.routes_for_prefix(&prefix);
-        assert_eq!(routes[0].1.rpki_validity, ValidationState::Valid,
+        assert_eq!(routes[0].2.rpki_validity, ValidationState::Valid,
             "should be Valid after VRP added and re-validation triggered");
     }
 
