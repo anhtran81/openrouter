@@ -484,8 +484,7 @@ impl RibManager {
                                 let _ = reply_tx.send(result);
                             }
                             RibCommand::RpkiVrpUpdate => {
-                                tracing::info!("RPKI VRP table updated — re-validation will be implemented in Plan 03");
-                                // Placeholder: Plan 03 adds batch re-validation here
+                                self.handle_rpki_vrp_update().await;
                             }
                         }
                         None => break, // channel closed — RibManager shuts down
@@ -703,16 +702,41 @@ impl RibManager {
             self.trigger_fib_sync_v6();
             return;
         }
+        // Look up peer RPKI policy (reject-invalid or prefer-valid) once per UPDATE.
+        let peer_rpki_policy = self.config.peers.iter()
+            .find(|p| p.address == peer.ip())
+            .and_then(|p| p.rpki_policy);
+
         for prefix in &update.nlri {
-            let route = Route {
+            let mut route = Route {
                 prefix: *prefix,
                 attributes: update.attributes.clone(),
                 source: route_source.clone(),
                 peer_info: peer_info.clone(),
                 received_at: Instant::now(),
                 is_stale: false,
-            rpki_validity: Default::default(),
+                rpki_validity: Default::default(),
             };
+            // RFC 6811: validate route against VRP table if RPKI is configured.
+            if let Some(ref vrp_table_arc) = self.vrp_table {
+                // Use blocking_read for synchronous handle_update context.
+                if let Ok(table) = vrp_table_arc.try_read() {
+                    route.rpki_validity = validate_route_rpki(&table, *prefix, &route.attributes);
+                }
+                // If try_read fails (write lock held), leave rpki_validity as NotFound
+                // (conservative: don't block the UPDATE processing path).
+            }
+            // RFC 6811 §5: reject-invalid policy gate — drop before Adj-RIB-In insertion.
+            if peer_rpki_policy == Some(crate::rpki::types::RpkiPolicy::RejectInvalid)
+                && route.rpki_validity == crate::rpki::types::ValidationState::Invalid
+            {
+                tracing::debug!(
+                    %peer,
+                    %prefix,
+                    "RPKI reject-invalid: dropping route with Invalid state"
+                );
+                continue;
+            }
             // Apply inbound policy — RFC 8212: eBGP routes without policy are rejected here
             let route = match policy::apply_inbound(&route, &peer_policy, &self.policy_db) {
                 Some(r) => r,
@@ -765,15 +789,32 @@ impl RibManager {
                         continue; // skip all NLRI in this AFI block
                     }
                     for v6_prefix in nlri {
-                        let v6_route = crate::rib::types::RouteV6 {
+                        let mut v6_route = crate::rib::types::RouteV6 {
                             prefix: *v6_prefix,
                             attributes: update.attributes.clone(),
                             source: route_source.clone(),
                             peer_info: peer_info.clone(),
                             received_at: Instant::now(),
                             is_stale: false,
-            rpki_validity: Default::default(),
+                            rpki_validity: Default::default(),
                         };
+                        // RFC 6811: validate IPv6 route against VRP table if RPKI is configured.
+                        if let Some(ref vrp_table_arc) = self.vrp_table {
+                            if let Ok(table) = vrp_table_arc.try_read() {
+                                v6_route.rpki_validity = validate_route_rpki_v6(&table, *v6_prefix, &v6_route.attributes);
+                            }
+                        }
+                        // RFC 6811 §5: reject-invalid policy gate for IPv6 routes.
+                        if peer_rpki_policy == Some(crate::rpki::types::RpkiPolicy::RejectInvalid)
+                            && v6_route.rpki_validity == crate::rpki::types::ValidationState::Invalid
+                        {
+                            tracing::debug!(
+                                %peer,
+                                prefix = %v6_prefix,
+                                "RPKI reject-invalid: dropping IPv6 route with Invalid state"
+                            );
+                            continue;
+                        }
                         let peer_policy = self.peer_policy_config(peer);
                         let v6_route = match policy::apply_inbound_v6(&v6_route, &peer_policy, &self.policy_db) {
                             Some(r) => r,
@@ -1107,6 +1148,19 @@ impl RibManager {
         }
     }
 
+    /// Re-run the decision process for a single IPv6 prefix against all current Adj-RIB-In-V6 candidates.
+    fn select_and_install_best_for_prefix_v6(&mut self, prefix: ipnetwork::Ipv6Network) {
+        let candidates: Vec<crate::rib::types::RouteV6> = self.adj_rib_in_v6
+            .routes_for_prefix(&prefix)
+            .into_iter()
+            .map(|(_, route)| route.clone())
+            .collect();
+        match select_best_v6(&candidates, self.config.always_compare_med) {
+            Some(best) => self.loc_rib_v6.insert_best(prefix, best.clone()),
+            None => self.loc_rib_v6.remove(&prefix),
+        }
+    }
+
     /// RFC 2918 / RFC 7313: re-advertise full Adj-RIB-Out to the requesting peer.
     ///
     /// Sequence (RFC 7313 §2):
@@ -1230,6 +1284,75 @@ impl RibManager {
             result.insert(peer_sock, (gr_state_str.to_string(), stale_count, stalepath_remaining));
         }
         result
+    }
+
+    /// RFC 6811: batch re-validate all Adj-RIB-In routes after VRP table update.
+    ///
+    /// Called when RpkiManager notifies RibManager via RibCommand::RpkiVrpUpdate.
+    /// Re-validates all IPv4 and IPv6 routes, then re-runs the decision process
+    /// for any prefix whose validation state changed.
+    pub async fn handle_rpki_vrp_update(&mut self) {
+        let vrp_arc = match &self.vrp_table {
+            Some(arc) => arc.clone(),
+            None => return, // RPKI not configured — nothing to do
+        };
+        let table = vrp_arc.read().await;
+        let vrp_count = table.vrp_count();
+        tracing::info!(vrp_count, "RPKI VRP table updated — re-validating all routes");
+
+        // ── IPv4: iterate all Adj-RIB-In routes and re-validate ──────────────
+        let affected_prefixes_v4 = self.adj_rib_in.update_rpki_validity(|prefix, route| {
+            let new_state = validate_route_rpki(&table, prefix, &route.attributes);
+            if new_state != route.rpki_validity {
+                route.rpki_validity = new_state;
+                true // changed
+            } else {
+                false
+            }
+        });
+
+        // ── IPv6: iterate all Adj-RIB-In-V6 routes and re-validate ───────────
+        let affected_prefixes_v6 = self.adj_rib_in_v6.update_rpki_validity(|prefix, route| {
+            let new_state = validate_route_rpki_v6(&table, prefix, &route.attributes);
+            if new_state != route.rpki_validity {
+                route.rpki_validity = new_state;
+                true // changed
+            } else {
+                false
+            }
+        });
+
+        // Release the read lock before running the decision process.
+        drop(table);
+
+        let affected_v4_len = affected_prefixes_v4.len();
+        let affected_v6_len = affected_prefixes_v6.len();
+
+        // ── Re-run decision process for affected IPv4 prefixes ────────────────
+        for prefix in &affected_prefixes_v4 {
+            self.select_and_install_best_for_prefix(*prefix);
+        }
+
+        // ── Re-run decision process for affected IPv6 prefixes ────────────────
+        for prefix in &affected_prefixes_v6 {
+            self.select_and_install_best_for_prefix_v6(*prefix);
+        }
+
+        if affected_v4_len > 0 || affected_v6_len > 0 {
+            // Rebuild Adj-RIB-Out and push updates if any routes changed.
+            let prev_prefixes = self.snapshot_adj_rib_out_prefixes();
+            self.populate_adj_rib_out();
+            self.populate_adj_rib_out_v6();
+            self.send_outbound_updates(&prev_prefixes);
+            self.trigger_fib_sync();
+            self.trigger_fib_sync_v6();
+        }
+
+        tracing::info!(
+            affected_v4 = affected_v4_len,
+            affected_v6 = affected_v6_len,
+            "RPKI re-validation complete"
+        );
     }
 
     /// Snapshot the set of prefixes currently in Adj-RIB-Out for each peer.
@@ -1744,6 +1867,34 @@ fn apply_rr_outbound_attrs(
         route.attributes.push(PathAttribute::ClusterList(vec![own_cluster_id]));
     }
     route
+}
+
+/// RFC 6811 §2: validate an IPv4 route against the VRP table using the route's attributes.
+///
+/// Extracts origin ASN from AS_PATH; returns NotFound when no AS_PATH is present.
+fn validate_route_rpki(
+    vrp_table: &crate::rpki::types::VrpTable,
+    prefix: Ipv4Network,
+    attributes: &[PathAttribute],
+) -> crate::rpki::types::ValidationState {
+    let origin = crate::rpki::types::origin_as(attributes);
+    match origin {
+        Some(asn) => crate::rpki::types::validate_ipv4(vrp_table, prefix, asn),
+        None => crate::rpki::types::ValidationState::NotFound,
+    }
+}
+
+/// RFC 6811 §2: validate an IPv6 route against the VRP table using the route's attributes.
+fn validate_route_rpki_v6(
+    vrp_table: &crate::rpki::types::VrpTable,
+    prefix: ipnetwork::Ipv6Network,
+    attributes: &[PathAttribute],
+) -> crate::rpki::types::ValidationState {
+    let origin = crate::rpki::types::origin_as(attributes);
+    match origin {
+        Some(asn) => crate::rpki::types::validate_ipv6(vrp_table, prefix, asn),
+        None => crate::rpki::types::ValidationState::NotFound,
+    }
 }
 
 /// RFC 9234 §5: Ingress OTC check.
@@ -7098,6 +7249,260 @@ mod otc_tests {
         };
         apply_otc_egress(&mut route, local_as, local_role);
         route.attributes
+    }
+
+    // ── RPKI validation tests ─────────────────────────────────────────────────
+
+    use crate::rpki::types::{VrpTable, ValidationState, RpkiPolicy};
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    fn make_rib_with_vrp(vrp_table: Arc<RwLock<VrpTable>>, peer_rpki_policy: Option<RpkiPolicy>) -> RibManager {
+        let (_, rib_rx) = tokio::sync::mpsc::channel(16);
+        let peer_ip: std::net::IpAddr = "10.0.0.1".parse().unwrap();
+        let config = RouterConfig {
+            router_id: "1.1.1.1".parse().unwrap(),
+            local_as: 65000,
+            hold_time: 90,
+            peers: vec![PeerConfig {
+                address: peer_ip,
+                remote_as: 65001,
+                hold_time: 90,
+                inbound_route_map: Some("PERMIT-ALL".to_string()),
+                outbound_route_map: None,
+                local_address: None,
+                rr_client: false,
+                connect_retry_interval: 30,
+                mrai_interval: None,
+                password: None,
+                stalepath_time: None,
+                enable_ipv6: false,
+                interface_index: None,
+                admin_down: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: peer_rpki_policy,
+            }],
+            prefix_lists: vec![crate::config::types::PrefixList {
+                name: "PERMIT-ALL".to_string(),
+                entries: vec![crate::config::types::PrefixListEntry {
+                    seq: 10,
+                    action: PolicyAction::Permit,
+                    prefix: "0.0.0.0/0".parse().unwrap(),
+                    ge: None,
+                    le: None,
+                }],
+            }],
+            prefix_lists_v6: vec![],
+            route_maps: vec![RouteMap {
+                name: "PERMIT-ALL".to_string(),
+                entries: vec![crate::config::types::RouteMapEntry {
+                    seq: 10,
+                    action: PolicyAction::Permit,
+                    match_clauses: vec![],
+                    set_actions: vec![],
+                }],
+            }],
+            connected_prefixes: vec![],
+            cluster_id: None,
+            management_addr: None,
+            always_compare_med: false,
+            restart_time: None,
+            selection_deferral_time: None,
+            is_restarting: false,
+            rpki_cache: None,
+        };
+        RibManager::new(rib_rx, config)
+            .with_vrp_table(vrp_table)
+    }
+
+    fn rpki_peer() -> SocketAddr {
+        "10.0.0.1:179".parse().unwrap()
+    }
+
+    fn prefix_192_168_1_0_24() -> Ipv4Network {
+        Ipv4Network::new(Ipv4Addr::new(192, 168, 1, 0), 24).unwrap()
+    }
+
+    fn rpki_make_peer_info(peer: SocketAddr) -> PeerInfo {
+        let ip = match peer.ip() {
+            std::net::IpAddr::V4(ip) => ip,
+            _ => panic!("expected IPv4"),
+        };
+        PeerInfo {
+            peer_addr: peer,
+            bgp_id: ip,
+            remote_as: 65001,
+            peer_is_4byte: true,
+            peer_supports_route_refresh: true,
+            peer_supports_gr: false,
+            peer_supports_enhanced_route_refresh: false,
+            peer_supports_ipv6_unicast: false,
+            peer_bgp_role: None,
+        }
+    }
+
+    /// Route gets rpki_validity=Valid when VrpTable has matching VRP.
+    #[test]
+    fn rpki_route_gets_valid_on_insertion_when_vrp_matches() {
+        let vrp_table = Arc::new(RwLock::new(VrpTable::new()));
+        // Pre-populate VrpTable synchronously (no async needed for test setup)
+        {
+            let mut table = vrp_table.blocking_write();
+            // VRP: 192.168.1.0/24, max_length=24, ASN=65001
+            table.insert_v4(Ipv4Addr::new(192, 168, 1, 0), 24, 24, 65001);
+        }
+        let mut rib = make_rib_with_vrp(Arc::clone(&vrp_table), None);
+        let peer = rpki_peer();
+        let prefix = prefix_192_168_1_0_24();
+        let update = crate::bgp::update::ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
+                PathAttribute::NextHop(Ipv4Addr::new(10, 0, 0, 1)),
+                PathAttribute::LocalPref(100),
+            ],
+            nlri: vec![prefix],
+        };
+        let peer_info = rpki_make_peer_info(peer);
+        rib.handle_update(peer, update, peer_info, RouteSource::Ebgp { remote_as: 65001 });
+        // Check the route in Adj-RIB-In has rpki_validity=Valid
+        let routes = rib.adj_rib_in.routes_for_prefix(&prefix);
+        assert_eq!(routes.len(), 1, "should have 1 route in Adj-RIB-In");
+        assert_eq!(routes[0].1.rpki_validity, ValidationState::Valid,
+            "route should have rpki_validity=Valid when VRP matches");
+    }
+
+    /// reject-invalid policy drops Invalid route before Adj-RIB-In insertion.
+    #[test]
+    fn rpki_reject_invalid_drops_route_with_invalid_state() {
+        let vrp_table = Arc::new(RwLock::new(VrpTable::new()));
+        {
+            let mut table = vrp_table.blocking_write();
+            // VRP: 192.168.1.0/24, max_length=24, ASN=65001 — but we'll send from AS 65999
+            table.insert_v4(Ipv4Addr::new(192, 168, 1, 0), 24, 24, 65001);
+        }
+        let mut rib = make_rib_with_vrp(Arc::clone(&vrp_table), Some(RpkiPolicy::RejectInvalid));
+        let peer = rpki_peer();
+        let prefix = prefix_192_168_1_0_24();
+        let update = crate::bgp::update::ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                // ASN=65999 != 65001 → Invalid
+                PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65999])])),
+                PathAttribute::NextHop(Ipv4Addr::new(10, 0, 0, 1)),
+                PathAttribute::LocalPref(100),
+            ],
+            nlri: vec![prefix],
+        };
+        let peer_info = rpki_make_peer_info(peer);
+        rib.handle_update(peer, update, peer_info, RouteSource::Ebgp { remote_as: 65999 });
+        // Route should NOT be in Adj-RIB-In (dropped by reject-invalid policy)
+        let routes = rib.adj_rib_in.routes_for_prefix(&prefix);
+        assert_eq!(routes.len(), 0, "reject-invalid should drop routes with Invalid state");
+    }
+
+    /// prefer-valid policy does NOT drop Invalid route (only uses it as tiebreaker).
+    #[test]
+    fn rpki_prefer_valid_does_not_drop_invalid_route() {
+        let vrp_table = Arc::new(RwLock::new(VrpTable::new()));
+        {
+            let mut table = vrp_table.blocking_write();
+            // VRP: 192.168.1.0/24, max_length=24, ASN=65001 — but we'll send from AS 65999
+            table.insert_v4(Ipv4Addr::new(192, 168, 1, 0), 24, 24, 65001);
+        }
+        let mut rib = make_rib_with_vrp(Arc::clone(&vrp_table), Some(RpkiPolicy::PreferValid));
+        let peer = rpki_peer();
+        let prefix = prefix_192_168_1_0_24();
+        let update = crate::bgp::update::ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65999])])),
+                PathAttribute::NextHop(Ipv4Addr::new(10, 0, 0, 1)),
+                PathAttribute::LocalPref(100),
+            ],
+            nlri: vec![prefix],
+        };
+        let peer_info = rpki_make_peer_info(peer);
+        rib.handle_update(peer, update, peer_info, RouteSource::Ebgp { remote_as: 65999 });
+        // Route SHOULD be in Adj-RIB-In (prefer-valid only uses it as tiebreaker)
+        let routes = rib.adj_rib_in.routes_for_prefix(&prefix);
+        assert_eq!(routes.len(), 1, "prefer-valid should NOT drop routes with Invalid state");
+        assert_eq!(routes[0].1.rpki_validity, ValidationState::Invalid,
+            "route should have rpki_validity=Invalid when ASN mismatch");
+    }
+
+    /// Route with no AS_PATH gets ValidationState::NotFound.
+    #[test]
+    fn rpki_route_without_as_path_gets_not_found() {
+        let vrp_table = Arc::new(RwLock::new(VrpTable::new()));
+        {
+            let mut table = vrp_table.blocking_write();
+            table.insert_v4(Ipv4Addr::new(192, 168, 1, 0), 24, 24, 65001);
+        }
+        let mut rib = make_rib_with_vrp(Arc::clone(&vrp_table), None);
+        let peer = rpki_peer();
+        let prefix = prefix_192_168_1_0_24();
+        let update = crate::bgp::update::ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                // No AS_PATH attribute — origin_as returns None → NotFound
+                PathAttribute::NextHop(Ipv4Addr::new(10, 0, 0, 1)),
+                PathAttribute::LocalPref(100),
+            ],
+            nlri: vec![prefix],
+        };
+        let peer_info = rpki_make_peer_info(peer);
+        rib.handle_update(peer, update, peer_info, RouteSource::Ebgp { remote_as: 65001 });
+        let routes = rib.adj_rib_in.routes_for_prefix(&prefix);
+        assert_eq!(routes.len(), 1, "route without AS_PATH should still be inserted");
+        assert_eq!(routes[0].1.rpki_validity, ValidationState::NotFound,
+            "route with no AS_PATH should have rpki_validity=NotFound");
+    }
+
+    /// RpkiVrpUpdate changes rpki_validity for routes already in Adj-RIB-In.
+    #[tokio::test]
+    async fn rpki_vrp_update_re_validates_existing_routes() {
+        let vrp_table = Arc::new(RwLock::new(VrpTable::new()));
+        // Start with empty VRP table
+        let mut rib = make_rib_with_vrp(Arc::clone(&vrp_table), None);
+        let peer = rpki_peer();
+        let prefix = prefix_192_168_1_0_24();
+        let update = crate::bgp::update::ParsedUpdate {
+            withdrawn: vec![],
+            attributes: vec![
+                PathAttribute::Origin(Origin::Igp),
+                PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
+                PathAttribute::NextHop(Ipv4Addr::new(10, 0, 0, 1)),
+                PathAttribute::LocalPref(100),
+            ],
+            nlri: vec![prefix],
+        };
+        let peer_info = rpki_make_peer_info(peer);
+        rib.handle_update(peer, update, peer_info, RouteSource::Ebgp { remote_as: 65001 });
+        // Initially: VRP table is empty → NotFound
+        {
+            let routes = rib.adj_rib_in.routes_for_prefix(&prefix);
+            assert_eq!(routes[0].1.rpki_validity, ValidationState::NotFound,
+                "should be NotFound before VRP is added");
+        }
+        // Now add a matching VRP and send RpkiVrpUpdate
+        {
+            let mut table = vrp_table.write().await;
+            table.insert_v4(Ipv4Addr::new(192, 168, 1, 0), 24, 24, 65001);
+        }
+        // Simulate RpkiVrpUpdate (calling the internal handler directly)
+        rib.handle_rpki_vrp_update().await;
+        // After re-validation: should be Valid
+        let routes = rib.adj_rib_in.routes_for_prefix(&prefix);
+        assert_eq!(routes[0].1.rpki_validity, ValidationState::Valid,
+            "should be Valid after VRP added and re-validation triggered");
     }
 
 }

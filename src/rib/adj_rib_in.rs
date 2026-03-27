@@ -100,6 +100,26 @@ impl AdjRibIn {
         }
         result
     }
+
+    /// Iterate all routes mutably, yielding (prefix, &mut Route) for each entry.
+    /// Used by RPKI re-validation to update rpki_validity in place.
+    /// Returns the set of prefixes whose rpki_validity changed.
+    pub fn update_rpki_validity<F>(&mut self, mut update_fn: F) -> std::collections::HashSet<Ipv4Network>
+    where
+        F: FnMut(Ipv4Network, &mut Route) -> bool,
+    {
+        let mut changed = std::collections::HashSet::new();
+        for table in self.tables.values_mut() {
+            for ((addr, len), route) in table.iter_mut() {
+                let prefix = Ipv4Network::new(*addr, *len)
+                    .expect("stored key is always a valid prefix");
+                if update_fn(prefix, route) {
+                    changed.insert(prefix);
+                }
+            }
+        }
+        changed
+    }
 }
 
 #[cfg(test)]
