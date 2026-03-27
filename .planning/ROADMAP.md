@@ -148,6 +148,6 @@ Plans:
 | 17-22. IPv6 MP-BGP | v2.1 | 12/12 | Complete | 2026-03-22 |
 | 23-25. CLI & BFD | v2.2 | 7/7 | Complete | 2026-03-23 |
 | 26. Session Hardening | v2.3 | 2/2 | Complete    | 2026-03-24 |
-| 27. Route Leak Prevention | v2.3 | 3/3 | Complete   | 2026-03-24 |
+| 27. Route Leak Prevention | v2.3 | 3/3 | Complete    | 2026-03-27 |
 | 28. Origin Security | v2.3 | 0/3 | Not started | - |
 | 29. Path Diversity | v2.3 | 0/3 | Not started | - |
