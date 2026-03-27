@@ -129,12 +129,12 @@ Plans:
   3. UPDATE messages received from Add-Path receive-capable peers are decoded with path IDs and stored as multiple routes per prefix in Adj-RIB-In
   4. Path IDs are allocated per (peer, AFI, SAFI) — two peers sending path_id=1 for the same prefix produce distinct Loc-RIB entries keyed by peer address
   5. The best path is always included in the set of paths advertised to Add-Path peers
-**Plans**: TBD
+**Plans**: 3 plans
 
 Plans:
-- [ ] 29-01: Add-Path capability (code 69) codec, NegotiatedCapabilities per-session per-AFI/SAFI direction tracking
-- [ ] 29-02: AdjRibIn storage change to Vec<Route> per prefix, per-session path ID allocator (IPv4 + IPv6 parallel structs)
-- [ ] 29-03: AdjRibOut multi-path send with path ID assignment, best-path guarantee, GR stale-route key extension
+- [ ] 29-01-PLAN.md — Capability::AddPath codec, NLRI-with-path-ID decoders, PeerConfig fields, FSM/session negotiation
+- [ ] 29-02-PLAN.md — AdjRibIn key change to (addr, prefix_len, path_id), PathIdAllocator, RibManager wiring
+- [ ] 29-03-PLAN.md — AdjRibOut multi-path send with path ID encoding, best-path guarantee, populate/send gating
 
 ## Progress
 
