@@ -112,12 +112,12 @@ Plans:
   3. When the RTR cache disconnects, the VRP table is retained (stale) and routes keep their last-known validation state rather than flipping to NotFound
   4. Configuring `rpki policy reject-invalid` on a peer causes routes with Invalid state to be dropped before entering Adj-RIB-In for that peer
   5. When the VRP table receives an incremental update, affected routes are re-validated and their validation state updated without clearing unaffected routes
-**Plans**: TBD
+**Plans**: 3 plans
 
 Plans:
-- [ ] 28-01: ValidationState type, Route::rpki_validity field, and decision-process step_rpki_validity tiebreaker
-- [ ] 28-02: RpkiManager actor with RTR client, VRP table (iptrie), Reset/Serial query, stale retention
-- [ ] 28-03: Re-validation on VRP update, per-peer policy enforcement, gRPC/CLI observability
+- [ ] 28-01-PLAN.md — ValidationState type, VrpTable with RFC 6811 validation, Route::rpki_validity field, decision-process tiebreaker, config fields
+- [ ] 28-02-PLAN.md — RTR PDU codec, RpkiManager actor with Reset/Serial query, stale retention, router.rs wiring
+- [ ] 28-03-PLAN.md — Batch re-validation on VRP update, per-peer reject-invalid policy, gRPC/CLI observability
 
 ### Phase 29: Path Diversity
 **Goal**: Multiple paths per prefix are advertised to and received from Add-Path-capable peers, preventing path hiding in route-reflector topologies
