@@ -511,6 +511,30 @@ impl PeerManager {
                         Capability::BgpRole(r) => Some(*r),
                         _ => None,
                     });
+                    // Extract Add-Path direction flags from peer OPEN capabilities
+                    let (peer_add_path_send_v4, peer_add_path_recv_v4,
+                         peer_add_path_send_v6, peer_add_path_recv_v6) = {
+                        let mut send_v4 = false;
+                        let mut recv_v4 = false;
+                        let mut send_v6 = false;
+                        let mut recv_v6 = false;
+                        for cap in &peer_open.capabilities {
+                            if let Capability::AddPath { entries } = cap {
+                                for &(afi, safi, dir) in entries {
+                                    let peer_can_send = dir == 2 || dir == 3;
+                                    let peer_can_recv = dir == 1 || dir == 3;
+                                    if afi == 1 && safi == 1 {
+                                        send_v4 = peer_can_recv;
+                                        recv_v4 = peer_can_send;
+                                    } else if afi == 2 && safi == 1 {
+                                        send_v6 = peer_can_recv;
+                                        recv_v6 = peer_can_send;
+                                    }
+                                }
+                            }
+                        }
+                        (send_v4, recv_v4, send_v6, recv_v6)
+                    };
                     let info = PeerInfo {
                         peer_addr,
                         bgp_id: peer_open.bgp_id,
@@ -521,10 +545,10 @@ impl PeerManager {
                         peer_supports_enhanced_route_refresh,
                         peer_supports_ipv6_unicast,
                         peer_bgp_role,
-                        peer_add_path_send_ipv4: false,
-                        peer_add_path_recv_ipv4: false,
-                        peer_add_path_send_ipv6: false,
-                        peer_add_path_recv_ipv6: false,
+                        peer_add_path_send_ipv4: peer_add_path_send_v4,
+                        peer_add_path_recv_ipv4: peer_add_path_recv_v4,
+                        peer_add_path_send_ipv6: peer_add_path_send_v6,
+                        peer_add_path_recv_ipv6: peer_add_path_recv_v6,
                     };
                     let _ = rib_tx.try_send(RibCommand::PeerUp {
                         peer: peer_addr,
