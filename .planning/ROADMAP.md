@@ -25,7 +25,7 @@ Phases 1-29 complete. See MILESTONES.md for details.
 
 - [x] **Phase 30: Repo Hygiene and Code Cleanup** - Remove committed binaries, fix gitignore, add licenses, and achieve zero clippy warnings with clean formatting (completed 2026-03-28)
 - [x] **Phase 31: CI Pipeline** - Establish GitHub Actions CI with build, test, clippy -D warnings, and fmt check on every push and PR (completed 2026-03-28)
-- [ ] **Phase 32: Documentation and Metadata** - Write README, CHANGELOG, Cargo.toml metadata, and annotated example configs
+- [x] **Phase 32: Documentation and Metadata** - Write README, CHANGELOG, Cargo.toml metadata, and annotated example configs (completed 2026-03-28)
 - [ ] **Phase 33: Release Packaging and Demo** - Tag-triggered release workflow with pre-built binary upload and one-command Containerlab demo topology
 
 ## Phase Details
@@ -69,10 +69,10 @@ Plans:
   3. A reader can follow the getting-started section to build and run OpenRouter against an example config without consulting any other file
   4. CHANGELOG.md lists all six shipped versions (v1.0 through v2.3) with key features per release
   5. `examples/` directory contains at least three commented TOML configs (basic eBGP, iBGP with route reflector, security-hardened)
-**Plans:** 1/2 plans executed
+**Plans:** 2/2 plans complete
 Plans:
 - [x] 32-01-PLAN.md — README expansion and CHANGELOG creation
-- [ ] 32-02-PLAN.md — Cargo.toml metadata and example configs
+- [x] 32-02-PLAN.md — Cargo.toml metadata and example configs
 
 ### Phase 33: Release Packaging and Demo
 **Goal**: A tagged release produces downloadable pre-built Linux binaries automatically, and a first-time user can bring up a live BGP session with FRR using a single script
@@ -92,5 +92,5 @@ Plans:
 |-------|-----------|----------------|--------|-----------|
 | 30. Repo Hygiene and Code Cleanup | v3.0 | 3/3 | Complete    | 2026-03-28 |
 | 31. CI Pipeline | v3.0 | 1/1 | Complete    | 2026-03-28 |
-| 32. Documentation and Metadata | v3.0 | 1/2 | In Progress|  |
+| 32. Documentation and Metadata | v3.0 | 2/2 | Complete   | 2026-03-28 |
 | 33. Release Packaging and Demo | v3.0 | 0/TBD | Not started | - |

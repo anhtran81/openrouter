@@ -1,0 +1,39 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install protobuf compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Upload openrouter binary
+        uses: taiki-e/upload-rust-binary-action@v1
+        with:
+          bin: openrouter
+          target: x86_64-unknown-linux-gnu
+          tar: unix
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload openrouter-cli binary
+        uses: taiki-e/upload-rust-binary-action@v1
+        with:
+          bin: openrouter-cli
+          target: x86_64-unknown-linux-gnu
+          tar: unix
+          token: ${{ secrets.GITHUB_TOKEN }}

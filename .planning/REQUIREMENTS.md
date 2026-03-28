@@ -35,9 +35,9 @@ Polish and package the project for public GitHub publishing. Make an excellent f
 
 ### Packaging & Metadata
 
-- [ ] **PKG-01**: Cargo.toml has description, license, repository, keywords, and categories fields
-- [ ] **PKG-02**: Version bumped from 0.1.0 to appropriate release version
-- [ ] **PKG-03**: Annotated example configs for common BGP topologies (eBGP, iBGP, route reflector)
+- [x] **PKG-01**: Cargo.toml has description, license, repository, keywords, and categories fields
+- [x] **PKG-02**: Version bumped from 0.1.0 to appropriate release version
+- [x] **PKG-03**: Annotated example configs for common BGP topologies (eBGP, iBGP, route reflector)
 - [ ] **PKG-04**: One-command Containerlab demo topology with setup script
 
 ## Future Requirements

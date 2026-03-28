@@ -2,15 +2,15 @@
 gsd_state_version: 1.0
 milestone: v3.0
 milestone_name: GitHub Publishing Readiness
-status: executing
-stopped_at: Completed Phase 32 Plan 01 — README and CHANGELOG
-last_updated: "2026-03-28T03:37:53.542Z"
+status: verifying
+stopped_at: Completed Phase 32 Plan 02 — Cargo.toml v1.0.0 metadata and three example TOML configs
+last_updated: "2026-03-28T03:40:03.269Z"
 last_activity: 2026-03-28
 progress:
   total_phases: 4
-  completed_phases: 2
+  completed_phases: 3
   total_plans: 6
-  completed_plans: 5
+  completed_plans: 6
   percent: 17
 ---
 
@@ -27,7 +27,7 @@ See: .planning/PROJECT.md (updated 2026-03-28)
 
 Phase: 32 (Documentation and Metadata) — EXECUTING
 Plan: 2 of 2
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-03-28
 
 Progress: [██░░░░░░░░] 17% (0/4 phases, 2/3 plans, Phases 30-33)
@@ -49,6 +49,8 @@ Recent decisions relevant to v3.0:
 - [Phase 30-03]: pub(crate) default: all new internal items use pub(crate) not pub; protocol items in lib.rs covered by #![allow(dead_code)] crate attribute
 - [Phase 32]: README expanded from 3-line stub while preserving existing CI badge from Phase 31
 - [Phase 32]: CHANGELOG uses milestone labels v1.0-v2.3 with header note clarifying public version is 1.0.0
+- [Phase 32]: Version bumped to 1.0.0 (first public release; v3.0 is internal milestone label)
+- [Phase 32]: Example configs derived from labs/*.toml (tested) not invented from scratch
 
 ### Pending Todos
 
@@ -60,6 +62,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-03-28T03:37:53.535Z
-Stopped at: Completed Phase 32 Plan 01 — README and CHANGELOG
+Last session: 2026-03-28T03:40:03.262Z
+Stopped at: Completed Phase 32 Plan 02 — Cargo.toml v1.0.0 metadata and three example TOML configs
 Resume file: None
