@@ -1,0 +1,190 @@
+# OpenRouter — Security-Hardened eBGP Example
+#
+# This configuration demonstrates a production-like BGP security posture
+# combining multiple hardening features:
+#
+#   TCP-MD5 (RFC 2385)     — Cryptographic session authentication; protects against
+#                            TCP RST injection and BGP hijacking at the transport layer.
+#   GTSM (RFC 5082)        — Generalized TTL Security Mechanism; sets IP TTL=255 on
+#                            outbound TCP and enforces IP_MINTTL=255 inbound. Off-path
+#                            attackers (TTL < 255) cannot establish or inject into the
+#                            BGP TCP connection.
+#   BGP Roles (RFC 9234)   — Negotiated role capability (provider/customer/peer) that
+#                            enforces OTC (Only-To-Customer) attribute rules to prevent
+#                            route leaks between ASes.
+#   RPKI ROV (RFC 6811)    — Route Origin Validation using the RTR protocol. The router
+#                            connects to an RPKI cache (e.g. Routinator) and validates
+#                            route origins against the RPKI. Policies: reject-invalid,
+#                            prefer-valid.
+#   BFD (RFC 5880)         — Bidirectional Forwarding Detection for sub-second failure
+#                            detection. Triggers BGP Cease (RFC 9384) on BFD Down event.
+#
+# Usage:
+#   # Start an RPKI cache (e.g. Routinator) on 127.0.0.1:3323 first
+#   sudo ./target/release/openrouter --config examples/security-hardened.toml
+
+# ── Router-level settings ─────────────────────────────────────────────────────
+
+router_id = "10.0.1.1"       # BGP router ID — unique IPv4 address
+local_as = 65000             # Local AS number
+hold_time = 90               # BGP hold timer in seconds
+management_addr = "[::]:50051"
+
+# RFC 8210: RTR cache address for RPKI route origin validation.
+# Connect to a local Routinator instance (or any RTR-speaking cache).
+# When set, the router maintains a VRP (Validated ROA Payload) table and
+# validates the origin AS of every received route prefix.
+rpki_cache = "127.0.0.1:3323"
+
+# Prefixes of directly connected interfaces
+connected_prefixes = ["10.0.1.0/30", "10.0.1.4/30"]
+
+# ── Peer 1: customer peer (AS 65001) ─────────────────────────────────────────
+# This is a downstream customer. We use strict security hardening on this peer.
+
+[[peers]]
+address = "10.0.1.1"         # Customer peer IP
+remote_as = 65001            # Customer's AS number (eBGP — different from local_as)
+hold_time = 90
+local_address = "10.0.1.2"  # Our IP on this peering link
+
+# TCP-MD5 authentication (RFC 2385):
+# Both sides must be configured with the same password.
+# The password is used as a key for the TCP MD5 signature option (socket option TCP_MD5SIG).
+# Protects against off-path attackers injecting or resetting BGP TCP connections.
+password = "CHANGEME-USE-STRONG-KEY"  # Max 80 bytes; use a random string in production
+
+# GTSM — TTL Security (RFC 5082):
+# Sets IP_TTL=255 on outbound TCP socket and IP_MINTTL=255 on inbound socket.
+# Any packet arriving with TTL < 255 is silently dropped by the kernel.
+# For single-hop eBGP peers on directly connected links, attacker packets from
+# further away will have TTL < 255 and cannot reach the BGP daemon.
+ttl_security = true
+
+# BGP Role (RFC 9234): We are the "provider", they are the "customer".
+# The role capability is negotiated in the BGP OPEN message.
+# The OTC (Only-To-Customer) attribute is enforced: routes received from a
+# customer are only advertised to other customers or peers, never to our providers.
+bgp_role = "provider"        # Our role on this session: provider / customer / peer / rs / rs_client
+
+# Strict mode: if the peer does not send a BGP Role capability, tear down the session.
+# Recommended for new peering sessions where you control both ends.
+# Disable for legacy peers that don't support RFC 9234.
+strict_mode = true
+
+# BFD liveness detection (RFC 5880):
+# Creates a BFD session to monitor link liveness.
+# BFD sends lightweight control packets at configured intervals (default 300ms).
+# On BFD Down, sends BGP Cease NOTIFICATION with subcode 10 (RFC 9384) and
+# tears down the BGP session immediately — much faster than hold timer expiry.
+bfd = true
+
+# RPKI policy for this peer (RFC 6811):
+# reject-invalid: routes with RPKI state "Invalid" (origin AS mismatch or more specific)
+#   are dropped in the inbound policy. Routes with state "Valid" or "NotFound" are accepted.
+# prefer-valid: Valid routes get a LOCAL_PREF bonus during best-path selection.
+rpki_policy = "reject-invalid"  # Drop prefixes with invalid ROAs from this peer
+
+inbound_route_map = "IMPORT-CUSTOMER"   # Apply import policy
+outbound_route_map = "EXPORT-TO-CUSTOMER"  # Apply export policy
+
+# ── Peer 2: peer (AS 65010) ───────────────────────────────────────────────────
+# Settlement-free peer. Less restrictive RPKI policy (prefer-valid instead of reject-invalid).
+
+[[peers]]
+address = "10.0.1.5"         # Peer IP
+remote_as = 65010            # Peering partner's AS
+hold_time = 90
+local_address = "10.0.1.6"
+password = "CHANGEME-PEER-KEY"   # TCP-MD5 for session authentication
+ttl_security = true              # GTSM for single-hop protection
+bgp_role = "peer"                # Symmetric peer role — OTC not enforced between peers
+bfd = true                       # BFD for fast failure detection
+
+# prefer-valid: instead of rejecting RPKI-invalid routes, use RPKI state as a
+# tiebreaker in best-path selection. Valid routes are preferred over NotFound,
+# which are preferred over Invalid.
+rpki_policy = "prefer-valid"
+
+inbound_route_map = "IMPORT-PEER"
+outbound_route_map = "EXPORT-TO-PEER"
+
+# ── Prefix lists ─────────────────────────────────────────────────────────────
+
+# Accept customer prefixes from the 10.0.0.0/8 range, /24 and longer
+[[prefix_lists]]
+name = "CUSTOMER-PREFIXES"
+
+[[prefix_lists.entries]]
+seq = 10
+action = "permit"
+prefix = "10.0.0.0/8"
+ge = 24                      # Customer prefixes should be /24 or more specific
+le = 32
+
+# Deny the default route and full-table from customers
+[[prefix_lists.entries]]
+seq = 20
+action = "deny"
+prefix = "0.0.0.0/0"        # Block default route from customers
+
+# Accept peer prefixes in typical ISP ranges
+[[prefix_lists]]
+name = "PEER-PREFIXES"
+
+[[prefix_lists.entries]]
+seq = 10
+action = "permit"
+prefix = "0.0.0.0/0"
+ge = 8                       # Accept /8 and more specific from peers
+le = 24                      # Reject overly-specific prefixes (potential route leak)
+
+# ── Route maps ───────────────────────────────────────────────────────────────
+
+# Import policy for customer peer: accept matching prefixes, set LOCAL_PREF
+[[route_maps]]
+name = "IMPORT-CUSTOMER"
+
+[[route_maps.entries]]
+seq = 10
+action = "permit"
+
+[[route_maps.entries.match_clauses]]
+type = "prefix_list"
+name = "CUSTOMER-PREFIXES"  # Only accept customer-range prefixes
+
+[[route_maps.entries.set_actions]]
+type = "local_pref"
+value = 150                  # Prefer customer routes (LOCAL_PREF 150 > peer 100)
+
+# Export policy toward customer: advertise default route and full table
+[[route_maps]]
+name = "EXPORT-TO-CUSTOMER"
+
+[[route_maps.entries]]
+seq = 10
+action = "permit"            # Permit all outbound to customer (apply normal export logic)
+
+# Import policy for peer: accept matching prefixes
+[[route_maps]]
+name = "IMPORT-PEER"
+
+[[route_maps.entries]]
+seq = 10
+action = "permit"
+
+[[route_maps.entries.match_clauses]]
+type = "prefix_list"
+name = "PEER-PREFIXES"
+
+[[route_maps.entries.set_actions]]
+type = "local_pref"
+value = 100                  # Standard preference for peer routes
+
+# Export policy toward peer
+[[route_maps]]
+name = "EXPORT-TO-PEER"
+
+[[route_maps.entries]]
+seq = 10
+action = "permit"            # Permit all outbound to peer

@@ -1,0 +1,59 @@
+# OpenRouter — Basic eBGP Example
+#
+# Topology:
+#   AS 65000 (openrouter) --- eBGP --- AS 65001 (upstream-1)
+#   AS 65000 (openrouter) --- eBGP --- AS 65002 (upstream-2)
+#
+# This is the minimal configuration to peer with two external BGP neighbors.
+# Both peers receive and advertise routes via the PERMIT-ALL route map.
+#
+# Usage:
+#   sudo ./target/release/openrouter --config examples/ebgp-basic.toml
+
+# ── Router-level settings ─────────────────────────────────────────────────────
+
+router_id = "10.0.0.1"       # BGP router ID — must be a unique IPv4 address (RFC 4271)
+local_as = 65000              # Local Autonomous System number (4-byte, RFC 6793)
+hold_time = 90                # BGP hold timer in seconds; peers must agree within this window
+management_addr = "[::]:50051" # gRPC management server listen address (for CLI / show commands)
+
+# Prefixes of directly connected interfaces — used for next-hop reachability validation.
+# Add the /30 (or /31) subnets for each peering link.
+connected_prefixes = ["10.0.0.0/30", "10.0.0.4/30"]
+
+# ── eBGP Peer 1: upstream-1 (AS 65001) ───────────────────────────────────────
+
+[[peers]]
+address = "10.0.0.1"         # Peer's IP address (must be reachable on the peering link)
+remote_as = 65001            # Peer's AS number — different from local_as means eBGP
+hold_time = 90               # Per-peer hold time override (must match or be lower than router default)
+local_address = "10.0.0.2"  # Our IP on this peering link (NEXT_HOP for eBGP outbound)
+inbound_route_map = "PERMIT-ALL"   # Policy applied to routes received from this peer
+outbound_route_map = "PERMIT-ALL"  # Policy applied to routes advertised to this peer
+
+# ── eBGP Peer 2: upstream-2 (AS 65002) ───────────────────────────────────────
+
+[[peers]]
+address = "10.0.0.5"         # Peer's IP address
+remote_as = 65002            # Different remote_as — this is an eBGP session
+hold_time = 90
+local_address = "10.0.0.6"  # Our IP on the second peering link
+inbound_route_map = "PERMIT-ALL"
+outbound_route_map = "PERMIT-ALL"
+
+# ── Policy: PERMIT-ALL route map ─────────────────────────────────────────────
+#
+# A route map is a list of entries evaluated in sequence order (seq).
+# action = "permit" accepts routes that reach this entry.
+# action = "deny" rejects them. Implicit deny at end of list.
+#
+# PERMIT-ALL has a single permit entry with no match clauses — it accepts everything.
+# RFC 8212: eBGP sessions REQUIRE an inbound and outbound route map; without one,
+# routes are implicitly denied for eBGP peers.
+
+[[route_maps]]
+name = "PERMIT-ALL"
+
+[[route_maps.entries]]
+seq = 10
+action = "permit"  # permit with no match_clauses = permit all (implicit match-any)

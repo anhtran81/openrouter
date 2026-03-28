@@ -1,0 +1,114 @@
+# OpenRouter — iBGP Route Reflector Example
+#
+# Topology:
+#
+#   AS 65001 (upstream) --- eBGP --- AS 65000 (openrouter, Route Reflector)
+#                                           |
+#                                    iBGP RR clients
+#                                    /            \
+#                             client-1 (65000)  client-2 (65000)
+#
+# In a full iBGP mesh, every internal router must peer with every other.
+# Route Reflection (RFC 4456) breaks this O(n^2) scaling problem:
+# the Route Reflector (RR) receives iBGP routes and re-advertises them to clients.
+#
+# Key concepts:
+#   cluster_id   — Identifies this RR's cluster (prevents reflection loops)
+#   rr_client    — Marks a peer as an RR client (the RR reflects routes to/from them)
+#   CLUSTER_LIST — Loop prevention: an RR discards routes containing its own cluster_id
+#   ORIGINATOR_ID — Set to the originating peer's router_id on first reflection
+#
+# Usage:
+#   sudo ./target/release/openrouter --config examples/ibgp-route-reflector.toml
+
+# ── Router-level settings ─────────────────────────────────────────────────────
+
+router_id = "192.168.0.1"    # BGP router ID — must be unique across the AS
+local_as = 65000             # Local AS number
+hold_time = 90               # BGP hold timer in seconds
+management_addr = "[::]:50051"
+
+# RFC 4456: Cluster ID for this Route Reflector.
+# All RR clients belong to this cluster. When reflecting routes, the RR prepends
+# this cluster_id to the CLUSTER_LIST attribute to prevent routing loops.
+# Defaults to router_id when not set — set explicitly in production.
+cluster_id = "192.168.0.1"
+
+# Prefixes of directly connected interfaces (for NEXT_HOP reachability)
+connected_prefixes = ["10.0.0.0/30", "10.0.0.4/30", "10.0.0.8/30"]
+
+# ── eBGP Peer: upstream provider (AS 65001) ───────────────────────────────────
+# This is an external (eBGP) peer in a different AS.
+# Routes learned here are reflected to iBGP RR clients.
+
+[[peers]]
+address = "10.0.0.1"         # Upstream provider IP
+remote_as = 65001            # Different from local_as = eBGP session
+hold_time = 90
+local_address = "10.0.0.2"  # Our IP on the upstream peering link
+inbound_route_map = "IMPORT-FROM-UPSTREAM"  # Filter and tag incoming routes
+outbound_route_map = "EXPORT-TO-UPSTREAM"   # Filter what we advertise upstream
+
+# ── iBGP RR Client 1 (same AS = iBGP) ────────────────────────────────────────
+# rr_client = true tells the router to act as Route Reflector for this peer.
+# Routes from this client are reflected to other clients and eBGP peers.
+# iBGP peers are NOT subject to RFC 8212 implicit deny — no route map required.
+
+[[peers]]
+address = "10.0.0.9"         # Internal router 1 address
+remote_as = 65000            # Same as local_as — this is an iBGP session
+hold_time = 90
+local_address = "10.0.0.10" # Our IP toward client 1
+rr_client = true             # RFC 4456: treat this peer as an RR client
+
+# ── iBGP RR Client 2 (same AS = iBGP) ────────────────────────────────────────
+
+[[peers]]
+address = "10.0.0.13"        # Internal router 2 address
+remote_as = 65000            # Same as local_as — iBGP
+hold_time = 90
+local_address = "10.0.0.14"
+rr_client = true             # RFC 4456: reflect routes to/from this client
+
+# ── Prefix lists ─────────────────────────────────────────────────────────────
+# Define prefixes we accept from the upstream provider.
+# ge = minimum prefix length, le = maximum prefix length.
+# This accepts any IPv4 prefix in 0.0.0.0/0 with length between /8 and /24.
+
+[[prefix_lists]]
+name = "VALID-ROUTES"
+
+[[prefix_lists.entries]]
+seq = 10
+action = "permit"
+prefix = "0.0.0.0/0"        # Match any prefix...
+ge = 8                       # ...with prefix length >= /8 (reject default route)
+le = 24                      # ...and prefix length <= /24 (reject overly specific)
+
+# ── Route maps ───────────────────────────────────────────────────────────────
+
+# Applied to routes received from the upstream eBGP peer.
+# Sets LOCAL_PREF=100 on accepted routes so iBGP clients can use it for path selection.
+[[route_maps]]
+name = "IMPORT-FROM-UPSTREAM"
+
+[[route_maps.entries]]
+seq = 10
+action = "permit"
+
+[[route_maps.entries.match_clauses]]
+type = "prefix_list"
+name = "VALID-ROUTES"        # Only accept routes matching our valid-routes prefix list
+
+[[route_maps.entries.set_actions]]
+type = "local_pref"
+value = 100                  # LOCAL_PREF=100: standard preference for learned routes
+
+# Applied to routes advertised toward the upstream eBGP peer.
+# PERMIT-ALL: advertise everything (our own prefixes and reflected iBGP routes).
+[[route_maps]]
+name = "EXPORT-TO-UPSTREAM"
+
+[[route_maps.entries]]
+seq = 10
+action = "permit"            # Permit all with no match clauses = permit everything
