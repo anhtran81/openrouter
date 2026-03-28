@@ -72,15 +72,17 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 - ✓ Configuration persistence (save/load/diff running vs startup) — v2.2
 - ✓ BFD session management for fast failure detection (RFC 5880) — v2.2
 
+<!-- Shipped in v2.3 and confirmed working -->
+
+- ✓ GTSM/TTL Security for eBGP session hardening (RFC 5082) — v2.3
+- ✓ Shutdown Communication with human-readable reason (RFC 9003) — v2.3
+- ✓ BGP Roles and OTC attribute for route leak prevention (RFC 9234) — v2.3
+- ✓ RPKI Route Origin Validation via RTR client (RFC 6811, RFC 8210) — v2.3
+- ✓ BGP Add-Path for multiple paths per prefix (RFC 7911) — v2.3
+
 ### Active
 
-<!-- v2.3 scope -->
-
-- [ ] RPKI Route Origin Validation via RTR client (RFC 6811, RFC 8210)
-- [ ] BGP Add-Path for multiple paths per prefix (RFC 7911)
-- [ ] BGP Roles and OTC attribute for route leak prevention (RFC 9234)
-- [ ] GTSM/TTL Security for eBGP session hardening (RFC 5082)
-- [ ] Shutdown Communication with human-readable reason (RFC 8203)
+<!-- Next milestone scope — TBD -->
 
 ### Out of Scope
 
@@ -100,8 +102,8 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 - Success means running as a router in a simulated ISP topology handling real traffic flows
 - BGP is the starting protocol — it's the most interesting for ISP operations and holds the internet together
 - Testing strategy: unit tests for protocol logic + virtual lab for end-to-end validation
-- Shipped v1.0 (core BGP), v1.1 (production readiness), v2.0 (GR + auth), v2.1 (IPv6 MP-BGP), v2.2 (CLI + BFD) — 21,200 LOC Rust, 561 tests passing
-- 5 milestones shipped, 25 phases, 46 plans executed
+- Shipped v1.0 (core BGP), v1.1 (production readiness), v2.0 (GR + auth), v2.1 (IPv6 MP-BGP), v2.2 (CLI + BFD), v2.3 (security + path diversity) — 27,500 LOC Rust, 734 tests passing
+- 6 milestones shipped, 29 phases, 57 plans executed
 
 ## Constraints
 
@@ -133,21 +135,20 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 | Additive parallel V6 structs, not generics | Preserves 364-test IPv4 suite untouched | ✓ Good — zero IPv4 regressions |
 | AFI dispatch at RibManager boundary | Session/FSM actors stay fully AFI-agnostic | ✓ Good — clean separation |
 | TCP-MD5 short-circuited for IPv6 peers | TCP-AO is the proper IPv6 auth solution | ✓ Good — deferred to v2.2 |
-
-## Current Milestone: v2.3 BGP Security & Path Diversity
-
-**Goal:** Close the highest-value gaps between OpenRouter and production BGP implementations — RPKI validation, multi-path advertisement, route leak prevention, and session hardening.
-
-**Target features:**
-- RPKI/ROV — RTR client (RFC 8210) connecting to external validator, Route Origin Validation in decision process (RFC 6811)
-- Add-Path — Multiple paths per prefix (RFC 7911), capability negotiation, path ID in UPDATE encoding
-- BGP Roles/OTC — Role capability negotiation, Only-to-Customer attribute validation (RFC 9234)
-- GTSM/TTL Security — TTL=255 enforcement for eBGP single-hop sessions (RFC 5082)
-- Shutdown Communication — Human-readable shutdown reason in NOTIFICATION Cease (RFC 8203)
+| OTC type 35 explicit match before Unknown fallthrough | Prevents route leak protection bypass via transitive passthrough | ✓ Good — critical RFC 9234 guard |
+| HashMap VRP table not iptrie for RPKI | iptrie only does LPM; RFC 6811 requires covering-prefix scan (O(32)) | ✓ Good — correct semantics |
+| Parallel nlri_add_path field not type change | Preserves all existing ParsedUpdate callers untouched | ✓ Good — zero blast radius |
+| Add-Path path IDs per-session not global | Two peers sending path_id=1 for same prefix produce distinct entries | ✓ Good — per RFC 7911 |
+| IPv6 Add-Path deferred to future milestone | ParsedUpdate V6 add_path fields not yet needed | — Pending |
 
 ## Current State
 
-Dual-stack BGP speaker with GR, BFD, CLI, and config persistence:
+Production-grade dual-stack BGP speaker with security, path diversity, and operational tooling:
+- GTSM/TTL Security (RFC 5082) — TTL=255 enforcement for eBGP single-hop sessions
+- Shutdown Communication (RFC 9003) — human-readable reasons in NOTIFICATION Cease
+- BGP Roles/OTC (RFC 9234) — route leak prevention via capability negotiation and OTC enforcement
+- RPKI/ROV (RFC 6811/8210) — RTR client connecting to Routinator, per-route validation state, reject-invalid policy
+- Add-Path (RFC 7911) — multiple paths per prefix, path ID encoding, best-path guarantee
 - Complete attribute pipeline (unknown forwarding, Extended/Large Communities, AS4 interop)
 - Per-session capability tracking with IPv6 MP (AFI=2/SAFI=1) negotiation
 - Route Refresh with Enhanced markers (code 70), MRAI timer enforcement
@@ -160,7 +161,7 @@ Dual-stack BGP speaker with GR, BFD, CLI, and config persistence:
 - Configuration persistence (save/load/diff with atomic writes)
 - gRPC management interface with operational state API
 
-**Stats:** ~21,200 LOC Rust, 561 tests passing, 5 milestones shipped (v1.0, v1.1, v2.0, v2.1, v2.2)
+**Stats:** ~27,500 LOC Rust, 734 tests passing, 6 milestones shipped (v1.0 through v2.3)
 
 ## Evolution
 
