@@ -14,3 +14,10 @@ Thumbs.db
 
 # Claude Code worktrees
 .claude/worktrees/
+
+# Compiled binaries in labs/
+labs/openrouter-binary
+labs/openrouter-cli-binary
+
+# Planning documents (internal, not for public repo)
+.planning/
