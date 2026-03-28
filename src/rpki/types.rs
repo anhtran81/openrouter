@@ -1,9 +1,9 @@
+use crate::bgp::attributes::{AsPathSegment, PathAttribute};
+use ipnetwork::{Ipv4Network, Ipv6Network};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use ipnetwork::{Ipv4Network, Ipv6Network};
-use serde::{Deserialize, Serialize};
-use crate::bgp::attributes::{AsPathSegment, PathAttribute};
 
 /// RFC 6811 §2 — Route Origin Validation state.
 /// Default is NotFound (no covering VRP found).
@@ -67,6 +67,12 @@ pub struct VrpTable {
     pub stale: bool,
 }
 
+impl Default for VrpTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl VrpTable {
     pub fn new() -> Self {
         VrpTable {
@@ -81,14 +87,22 @@ impl VrpTable {
     /// Insert an IPv4 VRP. The prefix addr is automatically masked to the prefix_len.
     pub fn insert_v4(&mut self, prefix: Ipv4Addr, prefix_len: u8, max_length: u8, origin_asn: u32) {
         let masked = mask_prefix_v4(prefix, prefix_len);
-        let entry = VrpEntry { prefix_len, max_length, origin_asn };
+        let entry = VrpEntry {
+            prefix_len,
+            max_length,
+            origin_asn,
+        };
         self.v4.entry((masked, prefix_len)).or_default().push(entry);
     }
 
     /// Insert an IPv6 VRP. The prefix addr is automatically masked to the prefix_len.
     pub fn insert_v6(&mut self, prefix: Ipv6Addr, prefix_len: u8, max_length: u8, origin_asn: u32) {
         let masked = mask_prefix_v6(prefix, prefix_len);
-        let entry = VrpEntry { prefix_len, max_length, origin_asn };
+        let entry = VrpEntry {
+            prefix_len,
+            max_length,
+            origin_asn,
+        };
         self.v6.entry((masked, prefix_len)).or_default().push(entry);
     }
 
@@ -115,6 +129,7 @@ impl VrpTable {
     }
 
     /// Remove all VRPs and reset serial/session_id.
+    #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.v4.clear();
         self.v6.clear();
@@ -270,10 +285,18 @@ mod tests {
     fn rpki_policy_serde_roundtrip_reject_invalid() {
         // Test using toml (available in Cargo.toml)
         #[derive(Serialize, Deserialize)]
-        struct Wrapper { policy: RpkiPolicy }
-        let w = Wrapper { policy: RpkiPolicy::RejectInvalid };
+        struct Wrapper {
+            policy: RpkiPolicy,
+        }
+        let w = Wrapper {
+            policy: RpkiPolicy::RejectInvalid,
+        };
         let serialized = toml::to_string(&w).unwrap();
-        assert!(serialized.contains("reject-invalid"), "serialized: {}", serialized);
+        assert!(
+            serialized.contains("reject-invalid"),
+            "serialized: {}",
+            serialized
+        );
         let parsed: Wrapper = toml::from_str(&serialized).unwrap();
         assert_eq!(parsed.policy, RpkiPolicy::RejectInvalid);
     }
@@ -281,10 +304,18 @@ mod tests {
     #[test]
     fn rpki_policy_serde_roundtrip_prefer_valid() {
         #[derive(Serialize, Deserialize)]
-        struct Wrapper { policy: RpkiPolicy }
-        let w = Wrapper { policy: RpkiPolicy::PreferValid };
+        struct Wrapper {
+            policy: RpkiPolicy,
+        }
+        let w = Wrapper {
+            policy: RpkiPolicy::PreferValid,
+        };
         let serialized = toml::to_string(&w).unwrap();
-        assert!(serialized.contains("prefer-valid"), "serialized: {}", serialized);
+        assert!(
+            serialized.contains("prefer-valid"),
+            "serialized: {}",
+            serialized
+        );
         let parsed: Wrapper = toml::from_str(&serialized).unwrap();
         assert_eq!(parsed.policy, RpkiPolicy::PreferValid);
     }
@@ -321,7 +352,10 @@ mod tests {
     fn validate_ipv4_not_found_when_no_vrp_covers_prefix() {
         let table = VrpTable::new();
         let prefix = Ipv4Network::new(Ipv4Addr::new(192, 168, 1, 0), 24).unwrap();
-        assert_eq!(validate_ipv4(&table, prefix, 65001), ValidationState::NotFound);
+        assert_eq!(
+            validate_ipv4(&table, prefix, 65001),
+            ValidationState::NotFound
+        );
     }
 
     #[test]
@@ -338,7 +372,10 @@ mod tests {
         let mut table = VrpTable::new();
         table.insert_v4(Ipv4Addr::new(192, 168, 1, 0), 24, 24, 65001);
         let prefix = Ipv4Network::new(Ipv4Addr::new(192, 168, 1, 0), 24).unwrap();
-        assert_eq!(validate_ipv4(&table, prefix, 65002), ValidationState::Invalid);
+        assert_eq!(
+            validate_ipv4(&table, prefix, 65002),
+            ValidationState::Invalid
+        );
     }
 
     #[test]
@@ -358,7 +395,10 @@ mod tests {
         // Route: 192.168.1.0/25 → route_len=25 > max_length=24 → Invalid
         table.insert_v4(Ipv4Addr::new(192, 168, 1, 0), 24, 24, 65001);
         let prefix = Ipv4Network::new(Ipv4Addr::new(192, 168, 1, 0), 25).unwrap();
-        assert_eq!(validate_ipv4(&table, prefix, 65001), ValidationState::Invalid);
+        assert_eq!(
+            validate_ipv4(&table, prefix, 65001),
+            ValidationState::Invalid
+        );
     }
 
     // ── validate_ipv6 tests ───────────────────────────────────────────────────
@@ -367,13 +407,21 @@ mod tests {
     fn validate_ipv6_not_found_when_no_vrp() {
         let table = VrpTable::new();
         let prefix = Ipv6Network::new(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32).unwrap();
-        assert_eq!(validate_ipv6(&table, prefix, 65001), ValidationState::NotFound);
+        assert_eq!(
+            validate_ipv6(&table, prefix, 65001),
+            ValidationState::NotFound
+        );
     }
 
     #[test]
     fn validate_ipv6_valid_when_vrp_covers_and_asn_matches() {
         let mut table = VrpTable::new();
-        table.insert_v6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32, 48, 65001);
+        table.insert_v6(
+            Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
+            32,
+            48,
+            65001,
+        );
         let prefix = Ipv6Network::new(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32).unwrap();
         assert_eq!(validate_ipv6(&table, prefix, 65001), ValidationState::Valid);
     }
@@ -381,17 +429,31 @@ mod tests {
     #[test]
     fn validate_ipv6_invalid_when_asn_mismatch() {
         let mut table = VrpTable::new();
-        table.insert_v6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32, 48, 65001);
+        table.insert_v6(
+            Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
+            32,
+            48,
+            65001,
+        );
         let prefix = Ipv6Network::new(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32).unwrap();
-        assert_eq!(validate_ipv6(&table, prefix, 65002), ValidationState::Invalid);
+        assert_eq!(
+            validate_ipv6(&table, prefix, 65002),
+            ValidationState::Invalid
+        );
     }
 
     #[test]
     fn validate_ipv6_covering_prefix_valid() {
         let mut table = VrpTable::new();
         // VRP at /32, max_length=48, route at /48 should be Valid
-        table.insert_v6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32, 48, 65001);
-        let prefix = Ipv6Network::new(Ipv6Addr::new(0x2001, 0xdb8, 0x1, 0, 0, 0, 0, 0), 48).unwrap();
+        table.insert_v6(
+            Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
+            32,
+            48,
+            65001,
+        );
+        let prefix =
+            Ipv6Network::new(Ipv6Addr::new(0x2001, 0xdb8, 0x1, 0, 0, 0, 0, 0), 48).unwrap();
         assert_eq!(validate_ipv6(&table, prefix, 65001), ValidationState::Valid);
     }
 
@@ -425,9 +487,9 @@ mod tests {
 
     #[test]
     fn origin_as_returns_none_for_set_only_path() {
-        let attrs = vec![PathAttribute::AsPath(AsPath(vec![
-            AsPathSegment::Set(vec![65001, 65002]),
-        ]))];
+        let attrs = vec![PathAttribute::AsPath(AsPath(vec![AsPathSegment::Set(
+            vec![65001, 65002],
+        )]))];
         assert_eq!(origin_as(&attrs), None);
     }
 

@@ -1,6 +1,6 @@
+use socket2::{Domain, Protocol, Socket, Type};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::os::unix::io::AsRawFd;
-use socket2::{Domain, Protocol, Socket, Type};
 
 // ============================================================================
 // TcpMd5Sig repr-C struct — matches Linux kernel ABI (linux/tcp.h)
@@ -216,7 +216,9 @@ mod tests {
         // This exercises all pre-connect steps without the timing-sensitive TCP connect.
         let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))
             .expect("socket creation failed");
-        socket.set_reuse_address(true).expect("set_reuse_address failed");
+        socket
+            .set_reuse_address(true)
+            .expect("set_reuse_address failed");
         let peer_ip: Ipv4Addr = "127.0.0.1".parse().unwrap();
         let result = set_tcp_md5sig(&socket, peer_ip, "testkey");
         assert!(
@@ -225,6 +227,8 @@ mod tests {
             result
         );
         // Verify socket can be set non-blocking (pre-connect step)
-        socket.set_nonblocking(true).expect("set_nonblocking failed");
+        socket
+            .set_nonblocking(true)
+            .expect("set_nonblocking failed");
     }
 }

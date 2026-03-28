@@ -1,8 +1,8 @@
-use std::path::Path;
+use super::types::RouterConfig;
+use anyhow::{Context, Result};
 use std::fs;
 use std::io::Write;
-use anyhow::{Context, Result};
-use super::types::RouterConfig;
+use std::path::Path;
 
 /// Load and validate a RouterConfig from a TOML file.
 /// If the file does not exist, returns RouterConfig::default() with a warning log
@@ -20,17 +20,14 @@ pub fn load_config(path: &Path) -> Result<RouterConfig> {
             tracing::warn!(path = %path.display(), "startup.toml not found, starting with empty default config");
             Ok(RouterConfig::default())
         }
-        Err(e) => {
-            Err(anyhow::anyhow!(e).context(format!("failed to read config file {:?}", path)))
-        }
+        Err(e) => Err(anyhow::anyhow!(e).context(format!("failed to read config file {:?}", path))),
     }
 }
 
 /// Serialize running config to TOML and write atomically to `path`.
 /// Writes to `{path}.tmp` first, then renames (atomic on ext4/xfs).
 pub fn save_config(config: &RouterConfig, path: &Path) -> Result<()> {
-    let toml_str = toml::to_string_pretty(config)
-        .context("failed to serialize config to TOML")?;
+    let toml_str = toml::to_string_pretty(config).context("failed to serialize config to TOML")?;
     let tmp_path = path.with_extension("toml.tmp");
     let mut f = fs::File::create(&tmp_path)
         .with_context(|| format!("failed to create temp file {:?}", tmp_path))?;
@@ -51,14 +48,17 @@ pub fn config_diff(old: &RouterConfig, new: &RouterConfig) -> Result<String> {
     if old_toml == new_toml {
         return Ok(String::new());
     }
-    Ok(unified_diff(&old_toml, &new_toml, "startup.toml", "running-config"))
+    Ok(unified_diff(
+        &old_toml,
+        &new_toml,
+        "startup.toml",
+        "running-config",
+    ))
 }
 
 fn unified_diff(old: &str, new: &str, old_label: &str, new_label: &str) -> String {
     let diff = similar::TextDiff::from_lines(old, new);
-    diff.unified_diff()
-        .header(old_label, new_label)
-        .to_string()
+    diff.unified_diff().header(old_label, new_label).to_string()
 }
 
 fn validate_config(config: &RouterConfig) -> Result<()> {
@@ -78,7 +78,7 @@ fn validate_config(config: &RouterConfig) -> Result<()> {
                     peer.address
                 );
             }
-            if pw.as_bytes().len() > 80 {
+            if pw.len() > 80 {
                 anyhow::bail!(
                     "peer {} ({}) password exceeds 80 bytes (TCP_MD5SIG_MAXKEYLEN limit)",
                     i,
@@ -120,7 +120,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nonexistent.toml");
         let result = load_config(&path);
-        assert!(result.is_ok(), "missing file should return Ok, got: {:?}", result.err());
+        assert!(
+            result.is_ok(),
+            "missing file should return Ok, got: {:?}",
+            result.err()
+        );
         let config = result.unwrap();
         assert_eq!(config.router_id, Ipv4Addr::new(0, 0, 0, 0));
         assert_eq!(config.local_as, 0);
@@ -148,7 +152,10 @@ mod tests {
         assert!(path.exists(), "startup.toml should exist after save");
         // Temp file should be gone
         let tmp = path.with_extension("toml.tmp");
-        assert!(!tmp.exists(), "temp file should be removed after atomic rename");
+        assert!(
+            !tmp.exists(),
+            "temp file should be removed after atomic rename"
+        );
     }
 
     #[test]
@@ -167,7 +174,11 @@ mod tests {
     fn config_diff_returns_empty_for_identical_configs() {
         let config = sample_config();
         let diff = config_diff(&config, &config).unwrap();
-        assert!(diff.is_empty(), "diff of identical configs should be empty, got: {}", diff);
+        assert!(
+            diff.is_empty(),
+            "diff of identical configs should be empty, got: {}",
+            diff
+        );
     }
 
     #[test]
@@ -176,8 +187,15 @@ mod tests {
         let mut new = sample_config();
         new.hold_time = 180;
         let diff = config_diff(&old, &new).unwrap();
-        assert!(!diff.is_empty(), "diff should not be empty when hold_time changes");
-        assert!(diff.contains("hold_time"), "diff should mention hold_time, got: {}", diff);
+        assert!(
+            !diff.is_empty(),
+            "diff should not be empty when hold_time changes"
+        );
+        assert!(
+            diff.contains("hold_time"),
+            "diff should mention hold_time, got: {}",
+            diff
+        );
     }
 
     #[test]
@@ -208,7 +226,14 @@ mod tests {
             add_path_receive: false,
         });
         let diff = config_diff(&old, &new).unwrap();
-        assert!(!diff.is_empty(), "diff should not be empty when peer is added");
-        assert!(diff.contains("10.0.0.2") || diff.contains("peers"), "diff should mention added peer: {}", diff);
+        assert!(
+            !diff.is_empty(),
+            "diff should not be empty when peer is added"
+        );
+        assert!(
+            diff.contains("10.0.0.2") || diff.contains("peers"),
+            "diff should mention added peer: {}",
+            diff
+        );
     }
 }

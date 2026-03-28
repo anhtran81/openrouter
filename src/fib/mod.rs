@@ -42,4 +42,4 @@ pub trait FibSinkV6: Send + 'static {
     ) -> anyhow::Result<()>;
 }
 
-pub use task::{FibCommand, FibSyncTask, FibCommandV6, FibSyncTaskV6};
+pub use task::{FibCommand, FibCommandV6, FibSyncTask, FibSyncTaskV6};

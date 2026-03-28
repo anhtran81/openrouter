@@ -1,20 +1,21 @@
+use crate::bgp::capabilities::Capability;
+use crate::config::types::{PeerConfig, RouterConfig};
+use crate::gtsm::{set_gtsm_options_v4, set_gtsm_options_v6};
+use crate::rib::manager::RibCommand;
+use crate::rib::types::PeerInfo;
+use crate::session::{peer_session_task, PeerCommand, PeerEvent};
+use crate::tcp_md5::{build_listener_with_md5, connect_with_md5};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use crate::bgp::capabilities::Capability;
-use crate::config::types::{RouterConfig, PeerConfig};
-use crate::rib::manager::RibCommand;
-use crate::rib::types::PeerInfo;
-use crate::session::{PeerCommand, PeerEvent, peer_session_task};
-use crate::tcp_md5::{connect_with_md5, build_listener_with_md5};
-use crate::gtsm::{set_gtsm_options_v4, set_gtsm_options_v6};
 
 // ============================================================================
 // Collision resolution
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code)]
 pub enum CollisionOutcome {
     KeepThis,
     DumpThis,
@@ -26,6 +27,7 @@ pub enum CollisionOutcome {
 /// The peer with the higher BGP Identifier wins.
 /// If local ID wins: keep the outgoing connection (DumpThis if we're passive).
 /// If peer ID wins: keep the incoming connection (DumpThis if we're outgoing).
+#[allow(dead_code)]
 pub fn resolve_collision(
     local_bgp_id: Ipv4Addr,
     peer_bgp_id: Ipv4Addr,
@@ -86,7 +88,7 @@ struct SessionHandle {
 
 pub struct PeerManager {
     router_config: RouterConfig,
-    peer_tx: mpsc::Sender<PeerEvent>,   // Router coordinator's event channel
+    peer_tx: mpsc::Sender<PeerEvent>, // Router coordinator's event channel
     pm_event_tx: Option<mpsc::Sender<PeerEvent>>, // PeerManager's own event channel (set in run())
     sessions: HashMap<IpAddr, SessionHandle>,
     rib_tx: Option<mpsc::Sender<RibCommand>>,
@@ -140,7 +142,10 @@ impl PeerManager {
                 })
                 .collect();
             // Check if any IPv4 peer has GTSM enabled.
-            let any_gtsm_v4 = self.router_config.peers.iter()
+            let any_gtsm_v4 = self
+                .router_config
+                .peers
+                .iter()
                 .any(|p| p.ttl_security && p.address.is_ipv4());
 
             if !any_gtsm_v4 && auth_peers.is_empty() {
@@ -191,7 +196,10 @@ impl PeerManager {
                 // MD5-only listener (no GTSM).
                 match build_listener_with_md5("0.0.0.0:179".parse().unwrap(), &auth_peers) {
                     Ok(l) => {
-                        tracing::info!(auth_peer_count = auth_peers.len(), "listener bound with TCP-MD5 keys");
+                        tracing::info!(
+                            auth_peer_count = auth_peers.len(),
+                            "listener bound with TCP-MD5 keys"
+                        );
                         l
                     }
                     Err(e) => {
@@ -208,9 +216,15 @@ impl PeerManager {
         // Bind IPv6 listener on [::]:179 with IPV6_V6ONLY=true so both listeners coexist.
         // If any IPv6 peer has ttl_security=true, apply IPV6_MINHOPCOUNT=255 on the listener.
         // Failure is non-fatal — IPv4 still works; IPv6 incoming connections are disabled.
-        let any_gtsm_v6 = self.router_config.peers.iter()
+        let any_gtsm_v6 = self
+            .router_config
+            .peers
+            .iter()
             .any(|p| p.ttl_security && p.address.is_ipv6());
-        let v6_listener: Option<TcpListener> = match build_v6_listener("[::]:179".parse().unwrap(), any_gtsm_v6) {
+        let v6_listener: Option<TcpListener> = match build_v6_listener(
+            "[::]:179".parse().unwrap(),
+            any_gtsm_v6,
+        ) {
             Ok(l) => {
                 tracing::info!("IPv6 listener bound on [::]:179 with IPV6_V6ONLY=true");
                 Some(l)
@@ -313,7 +327,9 @@ impl PeerManager {
         let router_config = self.router_config.clone();
         // Session tasks send events to PeerManager's own channel (pm_event_tx), not directly to Router.
         // PeerManager processes them (PeerUp wiring) and forwards to Router's peer_tx.
-        let pm_event_tx = self.pm_event_tx.clone()
+        let pm_event_tx = self
+            .pm_event_tx
+            .clone()
             .expect("pm_event_tx must be set before spawn_peer is called");
         let peer_addr = config.address;
 
@@ -356,7 +372,11 @@ impl PeerManager {
                     // (or IPV6_MINHOPCOUNT) BEFORE connect() — kernel needs it at SYN time.
                     let connect_result = if config.ttl_security {
                         use socket2::{Domain, Protocol, Socket, Type};
-                        let domain = if peer_addr.is_ipv6() { Domain::IPV6 } else { Domain::IPV4 };
+                        let domain = if peer_addr.is_ipv6() {
+                            Domain::IPV6
+                        } else {
+                            Domain::IPV4
+                        };
                         match Socket::new(domain, Type::STREAM, Some(Protocol::TCP)) {
                             Err(e) => Err(e),
                             Ok(socket) => {
@@ -381,7 +401,8 @@ impl PeerManager {
                                     socket.set_nonblocking(true)?;
                                     let std_stream: std::net::TcpStream = socket.into();
                                     Ok(tokio::net::TcpSocket::from_std_stream(std_stream))
-                                })();
+                                })(
+                                );
                                 match setup {
                                     Err(e) => Err(e),
                                     Ok(tokio_socket) => tokio_socket.connect(addr).await,
@@ -441,10 +462,12 @@ impl PeerManager {
                             // Create a fresh command channel for this session attempt.
                             let (cmd_tx, cmd_rx) = mpsc::channel::<PeerCommand>(16);
                             // Register new cmd_tx with PeerManager before session starts.
-                            let _ = pm_event_tx.send(PeerEvent::SessionCmdTxUpdated {
-                                peer_addr,
-                                cmd_tx: cmd_tx.clone(),
-                            }).await;
+                            let _ = pm_event_tx
+                                .send(PeerEvent::SessionCmdTxUpdated {
+                                    peer_addr,
+                                    cmd_tx: cmd_tx.clone(),
+                                })
+                                .await;
                             peer_session_task(
                                 config.clone(),
                                 router_config.clone(),
@@ -462,7 +485,10 @@ impl PeerManager {
                         }
                         Err(e) => {
                             tracing::warn!(?peer_addr, error = %e, "TCP connect failed, retrying in {}s", config.connect_retry_interval);
-                            tokio::time::sleep(std::time::Duration::from_secs(config.connect_retry_interval)).await;
+                            tokio::time::sleep(std::time::Duration::from_secs(
+                                config.connect_retry_interval,
+                            ))
+                            .await;
                         }
                     }
                 }
@@ -497,23 +523,36 @@ impl PeerManager {
                 }
                 // Send real cmd_tx to RibManager so outbound UPDATEs reach the actual session task
                 if let Some(ref rib_tx) = self.rib_tx {
-                    let peer_is_4byte = peer_open.capabilities.iter()
+                    let peer_is_4byte = peer_open
+                        .capabilities
+                        .iter()
                         .any(|c| matches!(c, Capability::FourOctetAsn(_)));
-                    let peer_supports_route_refresh = peer_open.capabilities.iter()
+                    let peer_supports_route_refresh = peer_open
+                        .capabilities
+                        .iter()
                         .any(|c| matches!(c, Capability::RouteRefresh));
-                    let peer_supports_gr = peer_open.capabilities.iter()
+                    let peer_supports_gr = peer_open
+                        .capabilities
+                        .iter()
                         .any(|c| matches!(c, Capability::GracefulRestart { .. }));
-                    let peer_supports_enhanced_route_refresh = peer_open.capabilities.iter()
+                    let peer_supports_enhanced_route_refresh = peer_open
+                        .capabilities
+                        .iter()
                         .any(|c| matches!(c, Capability::EnhancedRouteRefresh));
-                    let peer_supports_ipv6_unicast = peer_open.capabilities.iter()
-                        .any(|c| matches!(c, Capability::MultiprotocolExtensions { afi: 2, safi: 1 }));
+                    let peer_supports_ipv6_unicast = peer_open.capabilities.iter().any(|c| {
+                        matches!(c, Capability::MultiprotocolExtensions { afi: 2, safi: 1 })
+                    });
                     let peer_bgp_role = peer_open.capabilities.iter().find_map(|c| match c {
                         Capability::BgpRole(r) => Some(*r),
                         _ => None,
                     });
                     // Extract Add-Path direction flags from peer OPEN capabilities
-                    let (peer_add_path_send_v4, peer_add_path_recv_v4,
-                         peer_add_path_send_v6, peer_add_path_recv_v6) = {
+                    let (
+                        peer_add_path_send_v4,
+                        peer_add_path_recv_v4,
+                        peer_add_path_send_v6,
+                        peer_add_path_recv_v6,
+                    ) = {
                         let mut send_v4 = false;
                         let mut recv_v4 = false;
                         let mut send_v6 = false;
@@ -557,20 +596,37 @@ impl PeerManager {
                     });
                 }
                 // Forward event to Router coordinator for observation
-                let _ = self.peer_tx.send(PeerEvent::SessionEstablished {
-                    peer_addr,
-                    negotiated_hold_time,
-                    peer_open,
-                    cmd_tx,
-                }).await;
+                let _ = self
+                    .peer_tx
+                    .send(PeerEvent::SessionEstablished {
+                        peer_addr,
+                        negotiated_hold_time,
+                        peer_open,
+                        cmd_tx,
+                    })
+                    .await;
             }
-            PeerEvent::SessionDown { peer_addr, reason, shutdown_reason } => {
+            PeerEvent::SessionDown {
+                peer_addr,
+                reason,
+                shutdown_reason,
+            } => {
                 tracing::info!(?peer_addr, ?reason, "BGP session down");
-                let _ = self.peer_tx.send(PeerEvent::SessionDown { peer_addr, reason, shutdown_reason }).await;
+                let _ = self
+                    .peer_tx
+                    .send(PeerEvent::SessionDown {
+                        peer_addr,
+                        reason,
+                        shutdown_reason,
+                    })
+                    .await;
             }
             PeerEvent::UpdateReceived { peer_addr, update } => {
                 // Router coordinator observes UpdateReceived; RIB is updated directly by peer_session_task
-                let _ = self.peer_tx.send(PeerEvent::UpdateReceived { peer_addr, update }).await;
+                let _ = self
+                    .peer_tx
+                    .send(PeerEvent::UpdateReceived { peer_addr, update })
+                    .await;
             }
             PeerEvent::SessionCmdTxUpdated { peer_addr, cmd_tx } => {
                 // Outgoing retry loop created a fresh session — update the stored cmd_tx so
@@ -661,7 +717,10 @@ mod tests {
         // IPv6 peer with ttl_security routes to IPv6 GTSM path.
         let toml = "address=\"2001:db8::1\"\nremote_as=65001\nttl_security=true\nenable_ipv6=true";
         let config_v6: PeerConfig = toml::from_str(toml).unwrap();
-        assert!(config_v6.ttl_security, "ttl_security should be true for IPv6 peer");
+        assert!(
+            config_v6.ttl_security,
+            "ttl_security should be true for IPv6 peer"
+        );
         assert!(config_v6.address.is_ipv6(), "address should be IPv6");
         // This proves: config.ttl_security && peer_addr.is_ipv6() -> IPv6 GTSM path
     }

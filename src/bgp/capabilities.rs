@@ -1,9 +1,12 @@
-use thiserror::Error;
 use crate::config::types::BgpRole;
+use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Capability {
-    MultiprotocolExtensions { afi: u16, safi: u8 }, // RFC 4760, code 1
+    MultiprotocolExtensions {
+        afi: u16,
+        safi: u8,
+    }, // RFC 4760, code 1
     FourOctetAsn(u32), // RFC 6793, code 65
     RouteRefresh,      // RFC 2918, code 2
     /// RFC 4724 Graceful Restart capability (code 64).
@@ -21,7 +24,9 @@ pub enum Capability {
     BgpRole(BgpRole),
     /// RFC 7911 Add-Path capability (code 69).
     /// entries: Vec of (AFI, SAFI, send_receive) where send_receive: 1=receive, 2=send, 3=both.
-    AddPath { entries: Vec<(u16, u8, u8)> },
+    AddPath {
+        entries: Vec<(u16, u8, u8)>,
+    },
     // Unknown codes are silently skipped -- not stored
 }
 
@@ -97,7 +102,7 @@ pub fn parse_capabilities(mut data: &[u8]) -> Result<Vec<Capability>, Capability
                     69 => {
                         // RFC 7911: Add-Path capability (code 69)
                         // Value is N*4 bytes: AFI(2) + SAFI(1) + send_receive(1) per entry
-                        if cap_len % 4 == 0 && cap_len > 0 {
+                        if cap_len.is_multiple_of(4) && cap_len > 0 {
                             let mut entries = Vec::new();
                             let mut i = 0;
                             while i + 3 < cap_len {
@@ -120,7 +125,10 @@ pub fn parse_capabilities(mut data: &[u8]) -> Result<Vec<Capability>, Capability
                                 3 => Some(BgpRole::Customer),
                                 4 => Some(BgpRole::Peer),
                                 _ => {
-                                    tracing::debug!(value = cap_value[0], "ignoring unknown BGP Role value");
+                                    tracing::debug!(
+                                        value = cap_value[0],
+                                        "ignoring unknown BGP Role value"
+                                    );
                                     None
                                 }
                             };
@@ -153,10 +161,10 @@ pub fn encode_capabilities(caps: &[Capability]) -> Vec<u8> {
     for cap in caps {
         match cap {
             Capability::MultiprotocolExtensions { afi, safi } => {
-                inner.push(1u8);   // code
-                inner.push(4u8);   // length: AFI(2) + Reserved(1) + SAFI(1)
+                inner.push(1u8); // code
+                inner.push(4u8); // length: AFI(2) + Reserved(1) + SAFI(1)
                 inner.extend_from_slice(&afi.to_be_bytes());
-                inner.push(0u8);   // reserved
+                inner.push(0u8); // reserved
                 inner.push(*safi);
             }
             Capability::FourOctetAsn(asn) => {
@@ -168,13 +176,22 @@ pub fn encode_capabilities(caps: &[Capability]) -> Vec<u8> {
                 inner.push(2u8);
                 inner.push(0u8);
             }
-            Capability::GracefulRestart { restart_time, restart_state, notification, afis } => {
+            Capability::GracefulRestart {
+                restart_time,
+                restart_state,
+                notification,
+                afis,
+            } => {
                 inner.push(64u8); // code
                 let value_len = 2 + 4 * afis.len();
                 inner.push(value_len as u8); // length
                 let mut flags_and_time: u16 = restart_time & 0x0FFF;
-                if *restart_state { flags_and_time |= 0x8000; } // R bit
-                if *notification { flags_and_time |= 0x4000; }  // N bit (RFC 8538)
+                if *restart_state {
+                    flags_and_time |= 0x8000;
+                } // R bit
+                if *notification {
+                    flags_and_time |= 0x4000;
+                } // N bit (RFC 8538)
                 inner.extend_from_slice(&flags_and_time.to_be_bytes());
                 for (afi, safi, forwarding) in afis {
                     inner.extend_from_slice(&afi.to_be_bytes());
@@ -187,8 +204,8 @@ pub fn encode_capabilities(caps: &[Capability]) -> Vec<u8> {
                 inner.push(0u8);
             }
             Capability::BgpRole(role) => {
-                inner.push(9u8);  // code
-                inner.push(1u8);  // length: 1 byte
+                inner.push(9u8); // code
+                inner.push(1u8); // length: 1 byte
                 inner.push(*role as u8);
             }
             Capability::AddPath { entries } => {
@@ -226,7 +243,10 @@ mod tests {
             0, 0, 0, 0, 0, 0, // 6 bytes of data
         ];
         let result = parse_capabilities(&data).expect("should not error");
-        assert!(result.is_empty(), "unknown capability should be silently ignored");
+        assert!(
+            result.is_empty(),
+            "unknown capability should be silently ignored"
+        );
     }
 
     #[test]
@@ -284,12 +304,15 @@ mod tests {
             0x00, // forwarding_state flags = 0
         ];
         let result = parse_capabilities(&data).expect("should not error");
-        assert_eq!(result, vec![Capability::GracefulRestart {
-            restart_time: 120,
-            restart_state: false,
-            notification: false,
-            afis: vec![(1, 1, false)],
-        }]);
+        assert_eq!(
+            result,
+            vec![Capability::GracefulRestart {
+                restart_time: 120,
+                restart_state: false,
+                notification: false,
+                afis: vec![(1, 1, false)],
+            }]
+        );
     }
 
     #[test]
@@ -304,29 +327,34 @@ mod tests {
             0x00, 0x01, 0x01, 0x00,
         ];
         let result = parse_capabilities(&data).expect("should not error");
-        assert_eq!(result, vec![Capability::GracefulRestart {
-            restart_time: 120,
-            restart_state: true,
-            notification: false,
-            afis: vec![(1, 1, false)],
-        }]);
+        assert_eq!(
+            result,
+            vec![Capability::GracefulRestart {
+                restart_time: 120,
+                restart_state: true,
+                notification: false,
+                afis: vec![(1, 1, false)],
+            }]
+        );
     }
 
     #[test]
     fn test_gr_capability_with_n_bit() {
         // N bit set: 0x40, 0x78 => notification=true, restart_time=120
         let data = [
-            2u8, 8u8, 64u8, 6u8,
-            0x40, 0x78, // N bit set, time=120
+            2u8, 8u8, 64u8, 6u8, 0x40, 0x78, // N bit set, time=120
             0x00, 0x01, 0x01, 0x00,
         ];
         let result = parse_capabilities(&data).expect("should not error");
-        assert_eq!(result, vec![Capability::GracefulRestart {
-            restart_time: 120,
-            restart_state: false,
-            notification: true,
-            afis: vec![(1, 1, false)],
-        }]);
+        assert_eq!(
+            result,
+            vec![Capability::GracefulRestart {
+                restart_time: 120,
+                restart_state: false,
+                notification: true,
+                afis: vec![(1, 1, false)],
+            }]
+        );
     }
 
     #[test]
@@ -339,7 +367,10 @@ mod tests {
             afis: vec![(1, 1, false)],
         };
         let result = encode_capabilities(&[cap]);
-        assert_eq!(result, vec![2u8, 8, 64, 6, 0x00, 0x78, 0x00, 0x01, 0x01, 0x00]);
+        assert_eq!(
+            result,
+            vec![2u8, 8, 64, 6, 0x00, 0x78, 0x00, 0x01, 0x01, 0x00]
+        );
     }
 
     #[test]
@@ -353,17 +384,20 @@ mod tests {
         };
         let result = encode_capabilities(&[cap]);
         // N bit = 0x4000, time = 0x0078 → flags_and_time = 0x4078
-        assert_eq!(result, vec![2u8, 8, 64, 6, 0x40, 0x78, 0x00, 0x01, 0x01, 0x00]);
+        assert_eq!(
+            result,
+            vec![2u8, 8, 64, 6, 0x40, 0x78, 0x00, 0x01, 0x01, 0x00]
+        );
     }
 
     #[test]
     fn test_enhanced_route_refresh_parsed() {
         // param: type=2, len=2, inner: code=70, len=0
         let data = [
-            2u8, // param type
-            2u8, // param len
+            2u8,  // param type
+            2u8,  // param len
             70u8, // cap code = EnhancedRouteRefresh
-            0u8, // cap len = 0
+            0u8,  // cap len = 0
         ];
         let result = parse_capabilities(&data).expect("should not error");
         assert_eq!(result, vec![Capability::EnhancedRouteRefresh]);
@@ -425,7 +459,12 @@ mod tests {
         for role in &roles {
             let encoded = encode_capabilities(&[Capability::BgpRole(*role)]);
             let decoded = parse_capabilities(&encoded).expect("should parse");
-            assert_eq!(decoded, vec![Capability::BgpRole(*role)], "round-trip failed for {:?}", role);
+            assert_eq!(
+                decoded,
+                vec![Capability::BgpRole(*role)],
+                "round-trip failed for {:?}",
+                role
+            );
         }
     }
 
@@ -440,7 +479,10 @@ mod tests {
             5u8, // unknown role value
         ];
         let result = parse_capabilities(&data).expect("should not error");
-        assert!(result.is_empty(), "unknown role value should be silently skipped");
+        assert!(
+            result.is_empty(),
+            "unknown role value should be silently skipped"
+        );
     }
 
     #[test]
@@ -466,7 +508,9 @@ mod tests {
     #[test]
     fn add_path_single_entry_round_trips() {
         // IPv4 unicast send+receive (AFI=1, SAFI=1, dir=3)
-        let caps = vec![Capability::AddPath { entries: vec![(1u16, 1u8, 3u8)] }];
+        let caps = vec![Capability::AddPath {
+            entries: vec![(1u16, 1u8, 3u8)],
+        }];
         let encoded = encode_capabilities(&caps);
         let decoded = parse_capabilities(&encoded).unwrap();
         assert_eq!(decoded, caps, "AddPath single entry round-trip failed");
@@ -475,7 +519,9 @@ mod tests {
     #[test]
     fn add_path_two_entries_round_trip() {
         // IPv4 both (dir=3) + IPv6 receive (dir=1)
-        let caps = vec![Capability::AddPath { entries: vec![(1u16, 1u8, 3u8), (2u16, 1u8, 1u8)] }];
+        let caps = vec![Capability::AddPath {
+            entries: vec![(1u16, 1u8, 3u8), (2u16, 1u8, 1u8)],
+        }];
         let encoded = encode_capabilities(&caps);
         let decoded = parse_capabilities(&encoded).unwrap();
         assert_eq!(decoded, caps, "AddPath two entries round-trip failed");
@@ -485,21 +531,26 @@ mod tests {
     fn add_path_code69_non_divisible_by_4_is_skipped() {
         // cap_len=5 is not divisible by 4 — should be silently skipped
         let data = [
-            2u8, // param type = Capabilities
-            7u8, // param len = 7 (code=1 + len=1 + data=5)
+            2u8,  // param type = Capabilities
+            7u8,  // param len = 7 (code=1 + len=1 + data=5)
             69u8, // cap code = AddPath
-            5u8, // cap len = 5 (not divisible by 4 — malformed)
+            5u8,  // cap len = 5 (not divisible by 4 — malformed)
             0, 1, 1, 3, 99, // 5 bytes of malformed data
         ];
         let result = parse_capabilities(&data).unwrap();
-        assert!(result.is_empty(), "malformed Add-Path cap (non-div-by-4 len) should be silently skipped");
+        assert!(
+            result.is_empty(),
+            "malformed Add-Path cap (non-div-by-4 len) should be silently skipped"
+        );
     }
 
     #[test]
     fn add_path_encode_ipv4_send_only() {
         // AFI=1, SAFI=1, dir=2 (send only)
         // Expected: param_type=2, param_len=6, cap_code=69, cap_len=4, [0,1, 1, 2]
-        let caps = vec![Capability::AddPath { entries: vec![(1u16, 1u8, 2u8)] }];
+        let caps = vec![Capability::AddPath {
+            entries: vec![(1u16, 1u8, 2u8)],
+        }];
         let encoded = encode_capabilities(&caps);
         assert_eq!(encoded, vec![2u8, 6, 69, 4, 0, 1, 1, 2]);
     }
@@ -510,16 +561,18 @@ mod tests {
     fn test_gr_with_r_and_n_bits() {
         // Both R bit and N bit set: 0xC0, 0x78
         let data = [
-            2u8, 8u8, 64u8, 6u8,
-            0xC0, 0x78, // R+N bits set, time=120
+            2u8, 8u8, 64u8, 6u8, 0xC0, 0x78, // R+N bits set, time=120
             0x00, 0x01, 0x01, 0x80, // forwarding preserved
         ];
         let result = parse_capabilities(&data).expect("should not error");
-        assert_eq!(result, vec![Capability::GracefulRestart {
-            restart_time: 120,
-            restart_state: true,
-            notification: true,
-            afis: vec![(1, 1, true)],
-        }]);
+        assert_eq!(
+            result,
+            vec![Capability::GracefulRestart {
+                restart_time: 120,
+                restart_state: true,
+                notification: true,
+                afis: vec![(1, 1, true)],
+            }]
+        );
     }
 }

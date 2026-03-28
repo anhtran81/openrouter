@@ -1,20 +1,22 @@
+use crate::bgp::attributes::{AsPath, AsPathSegment, PathAttribute};
+use crate::bgp::update::{
+    encode_update, encode_update_add_path, reconstruct_as4_path, ParsedUpdate,
+};
+use crate::config::types::RouterConfig;
+use crate::decision::{select_best, select_best_v6};
+use crate::fib::{FibCommand, FibCommandV6};
+use crate::policy::{self, PeerPolicyConfig, PolicyDb};
+use crate::rib::types::{PeerInfo, Route, RouteSource};
+use crate::rib::{AdjRibIn, AdjRibOut, LocRib};
+use crate::rib::{AdjRibInV6, AdjRibOutV6, LocRibV6};
+use ipnetwork::Ipv4Network;
+use ipnetwork::Ipv6Network;
 use std::collections::HashMap;
+use std::net::Ipv6Addr;
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
-use ipnetwork::Ipv4Network;
-use crate::bgp::attributes::{PathAttribute, AsPath, AsPathSegment};
-use crate::bgp::update::{ParsedUpdate, encode_update, encode_update_add_path, encode_attribute_pub, reconstruct_as4_path};
-use crate::rib::types::{Route, RouteSource, PeerInfo};
-use crate::rib::{AdjRibIn, LocRib, AdjRibOut};
-use crate::rib::{AdjRibInV6, LocRibV6, AdjRibOutV6};
-use crate::decision::{select_best, select_best_v6};
-use crate::config::types::RouterConfig;
-use crate::policy::{self, PolicyDb, PeerPolicyConfig};
-use crate::fib::{FibCommand, FibCommandV6};
-use ipnetwork::Ipv6Network;
-use std::net::Ipv6Addr;
 
 /// Per-peer Graceful Restart state (RFC 4724 §4.2 — helper role).
 #[derive(Debug, Clone, PartialEq)]
@@ -25,9 +27,7 @@ pub enum GrState {
     Normal,
     /// Session dropped; stale routes retained; stalepath timer running.
     /// Timer deadline stored separately in RibManager::stalepath_timers.
-    StaleRetention {
-        peer_afis: Vec<(u16, u8)>,
-    },
+    StaleRetention { peer_afis: Vec<(u16, u8)> },
     /// EoR received; stale marking cleared; session fully converged.
     Converged,
 }
@@ -58,18 +58,14 @@ pub enum RibCommand {
     },
     /// Apply a new RouterConfig without tearing down BGP sessions.
     /// Replays all Adj-RIB-In routes through the new policy to rebuild Loc-RIB.
-    SoftReconfig {
-        new_config: RouterConfig,
-    },
+    SoftReconfig { new_config: RouterConfig },
     /// Query the entire Loc-RIB for the management Get RPC.
     GetLocRib {
         reply_tx: tokio::sync::oneshot::Sender<Vec<(Ipv4Network, crate::rib::types::Route)>>,
     },
     /// RFC 2918 / RFC 7313: peer sent a ROUTE-REFRESH message.
     /// RibManager responds by re-advertising full Adj-RIB-Out with BoRR/EoRR markers.
-    RouteRefreshReceived {
-        peer: SocketAddr,
-    },
+    RouteRefreshReceived { peer: SocketAddr },
     /// gRPC-triggered outbound ROUTE-REFRESH send (SoftReconfigIn RPC).
     /// Gated on peer_supports_route_refresh capability.
     SoftReconfigIn {
@@ -135,7 +131,8 @@ impl RibManager {
         // RFC 4724 §4.1: if this is a graceful restart, activate the Selection_Deferral_Timer.
         let (deferral_active, deferral_deadline) = if config.is_restarting {
             let deferral_secs = config.selection_deferral_time.unwrap_or(360);
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(deferral_secs);
+            let deadline =
+                std::time::Instant::now() + std::time::Duration::from_secs(deferral_secs);
             (true, Some(deadline))
         } else {
             (false, None)
@@ -200,7 +197,11 @@ impl RibManager {
             .all_routes()
             .filter_map(|(prefix, route)| {
                 let nh = route.next_hop()?;
-                let reachable = self.config.connected_prefixes.iter().any(|net| net.contains(nh));
+                let reachable = self
+                    .config
+                    .connected_prefixes
+                    .iter()
+                    .any(|net| net.contains(nh));
                 if !reachable {
                     tracing::warn!(
                         %prefix,
@@ -249,7 +250,9 @@ impl RibManager {
     /// - Link-local next-hops: included with oif=Some(interface_index) when peer config has
     ///   interface_index set; excluded with a warning when interface_index is absent.
     /// - Routes without next_hop_v6(): excluded.
-    fn build_fib_snapshot_v6(&self) -> std::collections::HashMap<Ipv6Network, (Ipv6Addr, Option<u32>)> {
+    fn build_fib_snapshot_v6(
+        &self,
+    ) -> std::collections::HashMap<Ipv6Network, (Ipv6Addr, Option<u32>)> {
         self.loc_rib_v6
             .all_routes()
             .filter_map(|(prefix, route)| {
@@ -299,7 +302,7 @@ impl RibManager {
                 }
                 // RFC default: 30s eBGP, 5s iBGP
                 if cfg.remote_as == self.config.local_as {
-                    Duration::from_secs(5)  // iBGP
+                    Duration::from_secs(5) // iBGP
                 } else {
                     Duration::from_secs(30) // eBGP
                 }
@@ -326,7 +329,8 @@ impl RibManager {
     /// Called from the tokio::select! timer branch in run().
     fn flush_mrai_pending(&mut self) {
         let now = Instant::now();
-        let pending_peers: Vec<SocketAddr> = self.mrai_pending
+        let pending_peers: Vec<SocketAddr> = self
+            .mrai_pending
             .iter()
             .filter(|(_, &p)| p)
             .map(|(addr, _)| *addr)
@@ -354,7 +358,8 @@ impl RibManager {
             None => return,
         };
 
-        let add_path_send = self.peer_capabilities
+        let add_path_send = self
+            .peer_capabilities
             .get(&peer_addr)
             .map(|pi| pi.peer_add_path_send_ipv4)
             .unwrap_or(false);
@@ -370,14 +375,22 @@ impl RibManager {
             // Use a Vec of (path_id, prefix, attrs) tuples grouped by next_hop.
             use std::collections::HashMap as PrefixMap;
             type Key = Vec<u8>; // serialized attrs key for grouping
-            let mut groups: PrefixMap<Key, Vec<(u32, Ipv4Network, Vec<crate::bgp::attributes::PathAttribute>)>> = PrefixMap::new();
+            let mut groups: PrefixMap<
+                Key,
+                Vec<(u32, Ipv4Network, Vec<crate::bgp::attributes::PathAttribute>)>,
+            > = PrefixMap::new();
             for (pid, route) in ap_routes {
-                let key: Vec<u8> = route.attributes.iter()
-                    .flat_map(|a| crate::bgp::update::encode_attribute_pub(a))
+                let key: Vec<u8> = route
+                    .attributes
+                    .iter()
+                    .flat_map(crate::bgp::update::encode_attribute_pub)
                     .collect();
-                groups.entry(key).or_default().push((*pid, route.prefix, route.attributes.clone()));
+                groups
+                    .entry(key)
+                    .or_default()
+                    .push((*pid, route.prefix, route.attributes.clone()));
             }
-            for (_key, routes) in &groups {
+            for routes in groups.values() {
                 let buf = encode_update_add_path(routes, &[]);
                 let msg = crate::bgp::messages::BgpMessage::Update(buf);
                 let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(msg));
@@ -391,9 +404,8 @@ impl RibManager {
             if routes.is_empty() {
                 return;
             }
-            let route_pairs: Vec<(Ipv4Network, &Route)> = routes.iter()
-                .map(|r| (r.prefix, r))
-                .collect();
+            let route_pairs: Vec<(Ipv4Network, &Route)> =
+                routes.iter().map(|r| (r.prefix, r)).collect();
             let update_bufs = pack_updates(&route_pairs);
             for buf in update_bufs {
                 let msg = crate::bgp::messages::BgpMessage::Update(buf);
@@ -408,8 +420,7 @@ impl RibManager {
             // Sleep for up to 1 hour when no timers are pending.
             let mrai_deadline = self.next_mrai_deadline();
             let stalepath_deadline = self.next_stalepath_deadline();
-            let deferral_deadline = self.deferral_deadline
-                .map(|d| Instant::from_std(d));
+            let deferral_deadline = self.deferral_deadline.map(Instant::from_std);
             let next_deadline = [mrai_deadline, stalepath_deadline, deferral_deadline]
                 .into_iter()
                 .flatten()
@@ -479,7 +490,7 @@ impl RibManager {
                                             withdrawn: vec![],
                                             attributes: vec![],
                                             nlri: vec![],
-                                        
+
                                             nlri_add_path: vec![],
                                             withdrawn_add_path: vec![],
                                         }),
@@ -566,7 +577,8 @@ impl RibManager {
         let peer_addrs: Vec<SocketAddr> = self.peer_senders.keys().cloned().collect();
         for peer_addr in peer_addrs {
             let peer_policy = self.peer_policy_config(peer_addr);
-            let add_path_send = self.peer_capabilities
+            let add_path_send = self
+                .peer_capabilities
                 .get(&peer_addr)
                 .map(|pi| pi.peer_add_path_send_ipv4)
                 .unwrap_or(false);
@@ -585,19 +597,28 @@ impl RibManager {
                         continue;
                     }
                 }
-                if let Some(out_route) = policy::apply_outbound(best_route, &peer_policy, &self.policy_db) {
+                if let Some(out_route) =
+                    policy::apply_outbound(best_route, &peer_policy, &self.policy_db)
+                {
                     let mut out_route = if peer_policy.is_ebgp {
                         let local_address = self.local_address_for_peer(peer_addr);
-                        let outbound_peer_is_4byte = self.peer_capabilities
+                        let outbound_peer_is_4byte = self
+                            .peer_capabilities
                             .get(&peer_addr)
                             .map(|info| info.peer_is_4byte)
                             .unwrap_or(true); // fallback to true if unknown
-                        apply_ebgp_outbound_attrs(out_route, self.config.local_as, local_address, outbound_peer_is_4byte)
+                        apply_ebgp_outbound_attrs(
+                            out_route,
+                            self.config.local_as,
+                            local_address,
+                            outbound_peer_is_4byte,
+                        )
                     } else {
                         // RR: add ORIGINATOR_ID and prepend CLUSTER_ID before next-hop-self
                         let own_cluster_id = self.effective_cluster_id();
                         let originator_bgp_id = out_route.peer_info.bgp_id;
-                        let out_route = apply_rr_outbound_attrs(out_route, originator_bgp_id, own_cluster_id);
+                        let out_route =
+                            apply_rr_outbound_attrs(out_route, originator_bgp_id, own_cluster_id);
                         let local_address = self.local_address_for_peer(peer_addr);
                         apply_ibgp_outbound_attrs(out_route, local_address)
                     };
@@ -626,14 +647,18 @@ impl RibManager {
     /// APATH-05: The best path (from Loc-RIB) is always included. Since AdjRibIn holds
     /// all received routes including the best-path source, and we iterate all of them,
     /// the best path will naturally be present. Any routes that pass policy are included.
-    fn populate_adj_rib_out_add_path(&mut self, peer_addr: SocketAddr, peer_policy: &crate::policy::PeerPolicyConfig) {
+    fn populate_adj_rib_out_add_path(
+        &mut self,
+        peer_addr: SocketAddr,
+        peer_policy: &crate::policy::PeerPolicyConfig,
+    ) {
         // Gather all routes from AdjRibIn across all source peers.
         // adj_rib_in.peer_routes iterates one source peer at a time.
         // We need routes_for_prefix per prefix. Instead, iterate all source peers' routes.
-        let all_prefixes: std::collections::HashSet<Ipv4Network> = self.adj_rib_in
-            .all_prefixes();
+        let all_prefixes: std::collections::HashSet<Ipv4Network> = self.adj_rib_in.all_prefixes();
 
-        let outbound_peer_is_4byte = self.peer_capabilities
+        let outbound_peer_is_4byte = self
+            .peer_capabilities
             .get(&peer_addr)
             .map(|info| info.peer_is_4byte)
             .unwrap_or(true);
@@ -645,20 +670,29 @@ impl RibManager {
         let mut add_path_routes: Vec<Route> = Vec::new();
 
         for prefix in &all_prefixes {
-            let candidates: Vec<(SocketAddr, u32, Route)> = self.adj_rib_in
+            let candidates: Vec<(SocketAddr, u32, Route)> = self
+                .adj_rib_in
                 .routes_for_prefix(prefix)
                 .into_iter()
                 .map(|(src_peer, _path_id, route)| (src_peer, _path_id, route.clone()))
                 .collect();
 
             for (_src_peer, _orig_path_id, route) in candidates {
-                if let Some(out_route) = policy::apply_outbound(&route, peer_policy, &self.policy_db) {
+                if let Some(out_route) =
+                    policy::apply_outbound(&route, peer_policy, &self.policy_db)
+                {
                     let mut out_route = if peer_policy.is_ebgp {
-                        apply_ebgp_outbound_attrs(out_route, self.config.local_as, local_address, outbound_peer_is_4byte)
+                        apply_ebgp_outbound_attrs(
+                            out_route,
+                            self.config.local_as,
+                            local_address,
+                            outbound_peer_is_4byte,
+                        )
                     } else {
                         let own_cluster_id = self.effective_cluster_id();
                         let originator_bgp_id = out_route.peer_info.bgp_id;
-                        let out_route = apply_rr_outbound_attrs(out_route, originator_bgp_id, own_cluster_id);
+                        let out_route =
+                            apply_rr_outbound_attrs(out_route, originator_bgp_id, own_cluster_id);
                         apply_ibgp_outbound_attrs(out_route, local_address)
                     };
                     if peer_policy.is_ebgp {
@@ -680,7 +714,8 @@ impl RibManager {
             })
             .collect();
 
-        self.adj_rib_out.set_routes_add_path(peer_addr, add_path_with_ids);
+        self.adj_rib_out
+            .set_routes_add_path(peer_addr, add_path_with_ids);
     }
 
     /// Populate Adj-RIB-Out-V6 from Loc-RIB-V6 for all IPv6-capable peers.
@@ -688,7 +723,8 @@ impl RibManager {
     pub fn populate_adj_rib_out_v6(&mut self) {
         let peer_addrs: Vec<SocketAddr> = self.peer_senders.keys().cloned().collect();
         for peer_addr in peer_addrs {
-            let supports_ipv6 = self.peer_capabilities
+            let supports_ipv6 = self
+                .peer_capabilities
                 .get(&peer_addr)
                 .map(|pi| pi.peer_supports_ipv6_unicast)
                 .unwrap_or(false);
@@ -700,7 +736,8 @@ impl RibManager {
             }
 
             let peer_policy = self.peer_policy_config(peer_addr);
-            let outbound_peer_is_4byte = self.peer_capabilities
+            let outbound_peer_is_4byte = self
+                .peer_capabilities
                 .get(&peer_addr)
                 .map(|info| info.peer_is_4byte)
                 .unwrap_or(true);
@@ -711,10 +748,16 @@ impl RibManager {
                     continue;
                 }
                 // Apply outbound policy (RFC 8212: eBGP requires explicit policy, iBGP passes through)
-                if let Some(out_route) = policy::apply_outbound_v6(best_route, &peer_policy, &self.policy_db) {
+                if let Some(out_route) =
+                    policy::apply_outbound_v6(best_route, &peer_policy, &self.policy_db)
+                {
                     // Apply eBGP outbound attribute transformations (AS_PATH prepend, strip LOCAL_PREF, etc.)
                     let mut out_route = if peer_policy.is_ebgp {
-                        apply_ebgp_outbound_attrs_v6(out_route, self.config.local_as, outbound_peer_is_4byte)
+                        apply_ebgp_outbound_attrs_v6(
+                            out_route,
+                            self.config.local_as,
+                            outbound_peer_is_4byte,
+                        )
                     } else {
                         out_route
                     };
@@ -735,7 +778,9 @@ impl RibManager {
     /// Used for next-hop-self rewrite in V6 eBGP outbound (RFC 4760 §5).
     fn local_address_v6_for_peer(&self, peer: SocketAddr) -> Option<std::net::Ipv6Addr> {
         let peer_ip = peer.ip();
-        self.config.peers.iter()
+        self.config
+            .peers
+            .iter()
             .find(|p| p.address == peer_ip)
             .and_then(|cfg| match cfg.local_address {
                 Some(std::net::IpAddr::V6(addr)) => Some(addr),
@@ -750,7 +795,12 @@ impl RibManager {
             std::net::IpAddr::V4(ip) => ip,
             _ => return self.config.router_id,
         };
-        match self.config.peers.iter().find(|p| p.address == std::net::IpAddr::V4(peer_ip)) {
+        match self
+            .config
+            .peers
+            .iter()
+            .find(|p| p.address == std::net::IpAddr::V4(peer_ip))
+        {
             Some(cfg) => match cfg.local_address {
                 Some(std::net::IpAddr::V4(addr)) => addr,
                 Some(std::net::IpAddr::V6(_)) => {
@@ -789,7 +839,8 @@ impl RibManager {
         for prefix in &update.withdrawn {
             self.adj_rib_in.withdraw(peer, prefix);
             // Re-run decision for this prefix
-            let candidates: Vec<Route> = self.adj_rib_in
+            let candidates: Vec<Route> = self
+                .adj_rib_in
                 .routes_for_prefix(prefix)
                 .into_iter()
                 .map(|(_, _path_id, r)| r.clone())
@@ -807,7 +858,8 @@ impl RibManager {
                 self.adj_rib_in.withdraw_path(peer, prefix, *path_id);
             }
             // Re-run decision for this prefix after Add-Path withdrawal
-            let candidates: Vec<Route> = self.adj_rib_in
+            let candidates: Vec<Route> = self
+                .adj_rib_in
                 .routes_for_prefix(prefix)
                 .into_iter()
                 .map(|(_, _path_id, r)| r.clone())
@@ -840,7 +892,10 @@ impl RibManager {
             return;
         }
         // Look up peer RPKI policy (reject-invalid or prefer-valid) once per UPDATE.
-        let peer_rpki_policy = self.config.peers.iter()
+        let peer_rpki_policy = self
+            .config
+            .peers
+            .iter()
             .find(|p| p.address == peer.ip())
             .and_then(|p| p.rpki_policy);
 
@@ -887,9 +942,10 @@ impl RibManager {
                 let own_bgp_id = self.config.router_id;
                 let own_cluster_id = self.effective_cluster_id();
                 // RR-04: drop if ORIGINATOR_ID == own BGP ID
-                let has_own_orig = route.attributes.iter().any(|a| {
-                    matches!(a, PathAttribute::OriginatorId(id) if *id == own_bgp_id)
-                });
+                let has_own_orig = route
+                    .attributes
+                    .iter()
+                    .any(|a| matches!(a, PathAttribute::OriginatorId(id) if *id == own_bgp_id));
                 if has_own_orig {
                     continue;
                 }
@@ -904,7 +960,8 @@ impl RibManager {
 
             self.adj_rib_in.insert(peer, *prefix, route);
             // Re-run decision for this prefix
-            let candidates: Vec<Route> = self.adj_rib_in
+            let candidates: Vec<Route> = self
+                .adj_rib_in
                 .routes_for_prefix(prefix)
                 .into_iter()
                 .map(|(_, _path_id, r)| r.clone())
@@ -955,9 +1012,10 @@ impl RibManager {
             if self.is_route_reflector() {
                 let own_bgp_id = self.config.router_id;
                 let own_cluster_id = self.effective_cluster_id();
-                let has_own_orig = route.attributes.iter().any(|a| {
-                    matches!(a, PathAttribute::OriginatorId(id) if *id == own_bgp_id)
-                });
+                let has_own_orig = route
+                    .attributes
+                    .iter()
+                    .any(|a| matches!(a, PathAttribute::OriginatorId(id) if *id == own_bgp_id));
                 if has_own_orig {
                     continue;
                 }
@@ -969,9 +1027,11 @@ impl RibManager {
                 }
             }
 
-            self.adj_rib_in.insert_with_path_id(peer, *prefix, *path_id, route);
+            self.adj_rib_in
+                .insert_with_path_id(peer, *prefix, *path_id, route);
             // Re-run decision for this prefix (all path_ids compete via best-path selection)
-            let candidates: Vec<Route> = self.adj_rib_in
+            let candidates: Vec<Route> = self
+                .adj_rib_in
                 .routes_for_prefix(prefix)
                 .into_iter()
                 .map(|(_, _pid, r)| r.clone())
@@ -983,7 +1043,14 @@ impl RibManager {
         // 3. Process IPv6 NLRI from MP_REACH_NLRI attributes (AFI=2, SAFI=1)
         // RFC 9234 §5: OTC ingress check also applies to IPv6 paths
         for attr in &update.attributes {
-            if let PathAttribute::MpReachNlri { afi, safi, nlri, next_hop_global, next_hop_link_local } = attr {
+            if let PathAttribute::MpReachNlri {
+                afi,
+                safi,
+                nlri,
+                next_hop_global,
+                next_hop_link_local,
+            } = attr
+            {
                 if *afi == 2 && *safi == 1 {
                     if should_reject_otc_ingress(&update.attributes, local_bgp_role) {
                         tracing::warn!(
@@ -1005,12 +1072,17 @@ impl RibManager {
                         // RFC 6811: validate IPv6 route against VRP table if RPKI is configured.
                         if let Some(ref vrp_table_arc) = self.vrp_table {
                             if let Ok(table) = vrp_table_arc.try_read() {
-                                v6_route.rpki_validity = validate_route_rpki_v6(&table, *v6_prefix, &v6_route.attributes);
+                                v6_route.rpki_validity = validate_route_rpki_v6(
+                                    &table,
+                                    *v6_prefix,
+                                    &v6_route.attributes,
+                                );
                             }
                         }
                         // RFC 6811 §5: reject-invalid policy gate for IPv6 routes.
                         if peer_rpki_policy == Some(crate::rpki::types::RpkiPolicy::RejectInvalid)
-                            && v6_route.rpki_validity == crate::rpki::types::ValidationState::Invalid
+                            && v6_route.rpki_validity
+                                == crate::rpki::types::ValidationState::Invalid
                         {
                             tracing::debug!(
                                 %peer,
@@ -1020,18 +1092,25 @@ impl RibManager {
                             continue;
                         }
                         let peer_policy = self.peer_policy_config(peer);
-                        let v6_route = match policy::apply_inbound_v6(&v6_route, &peer_policy, &self.policy_db) {
+                        let v6_route = match policy::apply_inbound_v6(
+                            &v6_route,
+                            &peer_policy,
+                            &self.policy_db,
+                        ) {
                             Some(r) => r,
-                            None => continue,  // filtered by inbound policy (RFC 8212 or route map)
+                            None => continue, // filtered by inbound policy (RFC 8212 or route map)
                         };
                         self.adj_rib_in_v6.insert(peer, *v6_prefix, v6_route);
                         // Re-run V6 decision for this prefix
-                        let candidates: Vec<crate::rib::types::RouteV6> = self.adj_rib_in_v6
+                        let candidates: Vec<crate::rib::types::RouteV6> = self
+                            .adj_rib_in_v6
                             .routes_for_prefix(v6_prefix)
                             .into_iter()
                             .map(|(_, _path_id, r)| r.clone())
                             .collect();
-                        if let Some(best) = select_best_v6(&candidates, self.config.always_compare_med) {
+                        if let Some(best) =
+                            select_best_v6(&candidates, self.config.always_compare_med)
+                        {
                             self.loc_rib_v6.insert_best(*v6_prefix, best.clone());
                         }
                     }
@@ -1042,11 +1121,17 @@ impl RibManager {
 
         // 4. Process IPv6 withdrawals from MP_UNREACH_NLRI attributes (AFI=2, SAFI=1)
         for attr in &update.attributes {
-            if let PathAttribute::MpUnreachNlri { afi, safi, withdrawn } = attr {
+            if let PathAttribute::MpUnreachNlri {
+                afi,
+                safi,
+                withdrawn,
+            } = attr
+            {
                 if *afi == 2 && *safi == 1 {
                     for v6_prefix in withdrawn {
                         self.adj_rib_in_v6.withdraw(peer, v6_prefix);
-                        let candidates: Vec<crate::rib::types::RouteV6> = self.adj_rib_in_v6
+                        let candidates: Vec<crate::rib::types::RouteV6> = self
+                            .adj_rib_in_v6
                             .routes_for_prefix(v6_prefix)
                             .into_iter()
                             .map(|(_, _path_id, r)| r.clone())
@@ -1075,7 +1160,9 @@ impl RibManager {
     /// RFC 9234: Look up local bgp_role configured for this peer session.
     fn local_bgp_role_for_peer(&self, peer: SocketAddr) -> Option<crate::config::types::BgpRole> {
         let peer_ip = peer.ip();
-        self.config.peers.iter()
+        self.config
+            .peers
+            .iter()
             .find(|p| p.address == peer_ip)
             .and_then(|p| p.bgp_role)
     }
@@ -1113,15 +1200,18 @@ impl RibManager {
     /// Flush all expired stalepath timers: remove stale routes, send withdrawals, sync FIB.
     fn flush_expired_stalepath_timers(&mut self) {
         let now = std::time::Instant::now();
-        let expired_peers: Vec<SocketAddr> = self.stalepath_timers
+        let expired_peers: Vec<SocketAddr> = self
+            .stalepath_timers
             .iter()
-            .filter_map(|(peer, deadline)| {
-                if now >= *deadline {
-                    Some(*peer)
-                } else {
-                    None
-                }
-            })
+            .filter_map(
+                |(peer, deadline)| {
+                    if now >= *deadline {
+                        Some(*peer)
+                    } else {
+                        None
+                    }
+                },
+            )
             .collect();
 
         for peer in expired_peers {
@@ -1137,7 +1227,8 @@ impl RibManager {
     /// Also used for stalepath timer expiry.
     pub fn handle_peer_down_non_gr(&mut self, peer: SocketAddr) {
         // Collect affected prefixes before mutating
-        let affected: Vec<Ipv4Network> = self.adj_rib_in
+        let affected: Vec<Ipv4Network> = self
+            .adj_rib_in
             .peer_routes(peer)
             .into_iter()
             .map(|(prefix, _path_id, _)| prefix)
@@ -1158,7 +1249,8 @@ impl RibManager {
         // RFC 7911: reset Add-Path path ID allocator for this peer (IDs are per-session)
         self.path_id_allocator.reset_peer(peer);
         for prefix in affected {
-            let candidates: Vec<Route> = self.adj_rib_in
+            let candidates: Vec<Route> = self
+                .adj_rib_in
                 .routes_for_prefix(&prefix)
                 .into_iter()
                 .map(|(_, _path_id, r)| r.clone())
@@ -1190,7 +1282,11 @@ impl RibManager {
         reason: crate::bgp::fsm::SessionDownReason,
     ) {
         use crate::bgp::fsm::SessionDownReason;
-        let gr_state = self.gr_states.get(&peer).cloned().unwrap_or(GrState::NotCapable);
+        let gr_state = self
+            .gr_states
+            .get(&peer)
+            .cloned()
+            .unwrap_or(GrState::NotCapable);
 
         // Hard Reset NOTIFICATION on a GR-capable peer → flush immediately (RFC 8538 §5.1)
         let is_hard_reset_flush = matches!(reason, SessionDownReason::NotificationReceived)
@@ -1206,7 +1302,11 @@ impl RibManager {
     }
 
     pub fn handle_peer_down(&mut self, peer: SocketAddr) {
-        let gr_state = self.gr_states.get(&peer).cloned().unwrap_or(GrState::NotCapable);
+        let gr_state = self
+            .gr_states
+            .get(&peer)
+            .cloned()
+            .unwrap_or(GrState::NotCapable);
         match gr_state {
             GrState::Normal => {
                 // GR-capable peer dropped — retain stale routes, start stalepath timer
@@ -1216,9 +1316,8 @@ impl RibManager {
                 let peer_afis = self.gr_afis_for_peer(peer);
                 let deadline = std::time::Instant::now() + Duration::from_secs(stalepath_secs);
                 self.stalepath_timers.insert(peer, deadline);
-                self.gr_states.insert(peer, GrState::StaleRetention {
-                    peer_afis,
-                });
+                self.gr_states
+                    .insert(peer, GrState::StaleRetention { peer_afis });
                 // Remove sender (session is down) but keep adj_rib_in routes
                 self.peer_senders.remove(&peer);
                 // Remove adj_rib_out for this peer (can't send to it)
@@ -1242,9 +1341,8 @@ impl RibManager {
                     Some(GrState::StaleRetention { peer_afis }) => peer_afis,
                     _ => vec![(1u16, 1u8)],
                 };
-                self.gr_states.insert(peer, GrState::StaleRetention {
-                    peer_afis,
-                });
+                self.gr_states
+                    .insert(peer, GrState::StaleRetention { peer_afis });
                 self.peer_senders.remove(&peer);
                 self.adj_rib_out.remove_peer(peer);
                 self.mrai_pending.remove(&peer);
@@ -1287,7 +1385,9 @@ impl RibManager {
         if self.deferral_active {
             self.deferral_pending_peers.remove(&peer);
             if self.deferral_pending_peers.is_empty() {
-                tracing::info!("GR: all pending peers sent EoR — ending Selection_Deferral_Timer early");
+                tracing::info!(
+                    "GR: all pending peers sent EoR — ending Selection_Deferral_Timer early"
+                );
                 self.end_deferral();
             }
         }
@@ -1334,7 +1434,8 @@ impl RibManager {
     /// Re-run the decision process for a single prefix against all current Adj-RIB-In candidates.
     /// Applies inbound policy for each candidate under the current policy_db; installs winner into Loc-RIB.
     fn select_and_install_best_for_prefix(&mut self, prefix: Ipv4Network) {
-        let candidates: Vec<(SocketAddr, Route)> = self.adj_rib_in
+        let candidates: Vec<(SocketAddr, Route)> = self
+            .adj_rib_in
             .routes_for_prefix(&prefix)
             .into_iter()
             .map(|(peer, _path_id, route)| (peer, route.clone()))
@@ -1356,7 +1457,8 @@ impl RibManager {
 
     /// Re-run the decision process for a single IPv6 prefix against all current Adj-RIB-In-V6 candidates.
     fn select_and_install_best_for_prefix_v6(&mut self, prefix: ipnetwork::Ipv6Network) {
-        let candidates: Vec<crate::rib::types::RouteV6> = self.adj_rib_in_v6
+        let candidates: Vec<crate::rib::types::RouteV6> = self
+            .adj_rib_in_v6
             .routes_for_prefix(&prefix)
             .into_iter()
             .map(|(_, _path_id, route)| route.clone())
@@ -1416,14 +1518,15 @@ impl RibManager {
             withdrawn: vec![],
             attributes: vec![],
             nlri: vec![],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         });
         let _ = sender.try_send(PeerCommand::SendUpdate(
             crate::bgp::messages::BgpMessage::Update(end_of_rib),
         ));
-        let supports_ipv6 = self.peer_capabilities
+        let supports_ipv6 = self
+            .peer_capabilities
             .get(&peer)
             .map(|pi| pi.peer_supports_ipv6_unicast)
             .unwrap_or(false);
@@ -1484,13 +1587,17 @@ impl RibManager {
 
             let stale_count = self.adj_rib_in.stale_count_for_peer(peer_sock) as u32;
 
-            let stalepath_remaining = self.stalepath_timers
+            let stalepath_remaining = self
+                .stalepath_timers
                 .get(&peer_sock)
                 .and_then(|deadline| deadline.checked_duration_since(std::time::Instant::now()))
                 .map(|d| d.as_secs() as u32)
                 .unwrap_or(0);
 
-            result.insert(peer_sock, (gr_state_str.to_string(), stale_count, stalepath_remaining));
+            result.insert(
+                peer_sock,
+                (gr_state_str.to_string(), stale_count, stalepath_remaining),
+            );
         }
         result
     }
@@ -1507,7 +1614,10 @@ impl RibManager {
         };
         let table = vrp_arc.read().await;
         let vrp_count = table.vrp_count();
-        tracing::info!(vrp_count, "RPKI VRP table updated — re-validating all routes");
+        tracing::info!(
+            vrp_count,
+            "RPKI VRP table updated — re-validating all routes"
+        );
 
         // ── IPv4: iterate all Adj-RIB-In routes and re-validate ──────────────
         let affected_prefixes_v4 = self.adj_rib_in.update_rpki_validity(|prefix, route| {
@@ -1566,10 +1676,13 @@ impl RibManager {
 
     /// Snapshot the set of prefixes currently in Adj-RIB-Out for each peer.
     /// Used to compute withdrawals after populating Adj-RIB-Out from Loc-RIB.
-    fn snapshot_adj_rib_out_prefixes(&self) -> HashMap<SocketAddr, std::collections::HashSet<Ipv4Network>> {
+    fn snapshot_adj_rib_out_prefixes(
+        &self,
+    ) -> HashMap<SocketAddr, std::collections::HashSet<Ipv4Network>> {
         let mut snapshot = HashMap::new();
         for peer_addr in self.peer_senders.keys() {
-            let prefixes: std::collections::HashSet<Ipv4Network> = self.adj_rib_out
+            let prefixes: std::collections::HashSet<Ipv4Network> = self
+                .adj_rib_out
                 .get_routes(*peer_addr)
                 .map(|routes| routes.iter().map(|r| r.prefix).collect())
                 .unwrap_or_default();
@@ -1588,7 +1701,10 @@ impl RibManager {
     ///
     /// `prev_prefixes`: snapshot of adj_rib_out prefix sets BEFORE populate_adj_rib_out() was called.
     ///   Needed to detect which prefixes were removed (= withdrawals).
-    fn send_outbound_updates(&mut self, prev_prefixes: &HashMap<SocketAddr, std::collections::HashSet<Ipv4Network>>) {
+    fn send_outbound_updates(
+        &mut self,
+        prev_prefixes: &HashMap<SocketAddr, std::collections::HashSet<Ipv4Network>>,
+    ) {
         let now = Instant::now();
         let peer_addrs: Vec<SocketAddr> = self.peer_senders.keys().cloned().collect();
 
@@ -1599,35 +1715,34 @@ impl RibManager {
             };
 
             // CAP-02: IPv6 route dispatch gate — only send V6 routes to IPv6-capable peers.
-            let supports_ipv6 = self.peer_capabilities
+            let supports_ipv6 = self
+                .peer_capabilities
                 .get(&peer_addr)
                 .map(|pi| pi.peer_supports_ipv6_unicast)
                 .unwrap_or(false);
 
             // --- Compute withdrawals (prefixes removed from Adj-RIB-Out) ---
-            let new_prefixes: std::collections::HashSet<Ipv4Network> = self.adj_rib_out
+            let new_prefixes: std::collections::HashSet<Ipv4Network> = self
+                .adj_rib_out
                 .get_routes(peer_addr)
                 .map(|routes| routes.iter().map(|r| r.prefix).collect())
                 .unwrap_or_default();
             let empty_set = std::collections::HashSet::new();
             let old_prefixes = prev_prefixes.get(&peer_addr).unwrap_or(&empty_set);
-            let withdrawn: Vec<Ipv4Network> = old_prefixes
-                .difference(&new_prefixes)
-                .cloned()
-                .collect();
+            let withdrawn: Vec<Ipv4Network> =
+                old_prefixes.difference(&new_prefixes).cloned().collect();
 
             // Send withdrawals immediately — ALWAYS bypass MRAI
             if !withdrawn.is_empty() {
-                let withdrawal_update = crate::bgp::update::encode_update(
-                    &crate::bgp::update::ParsedUpdate {
+                let withdrawal_update =
+                    crate::bgp::update::encode_update(&crate::bgp::update::ParsedUpdate {
                         withdrawn,
                         attributes: vec![],
                         nlri: vec![],
-                    
+
                         nlri_add_path: vec![],
                         withdrawn_add_path: vec![],
-                    }
-                );
+                    });
                 let msg = crate::bgp::messages::BgpMessage::Update(withdrawal_update);
                 let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(msg));
             }
@@ -1635,15 +1750,17 @@ impl RibManager {
             // --- Announcements: subject to MRAI ---
             if let Some(routes) = self.adj_rib_out.get_routes(peer_addr) {
                 if !routes.is_empty() {
-                    let last_flush = self.mrai_last_flush.get(&peer_addr).cloned()
+                    let last_flush = self
+                        .mrai_last_flush
+                        .get(&peer_addr)
+                        .cloned()
                         .unwrap_or_else(|| now - Duration::from_secs(3600)); // treat as long ago if missing
                     let mrai = self.effective_mrai(&peer_addr);
 
                     if now >= last_flush + mrai {
                         // MRAI elapsed — send immediately
-                        let route_pairs: Vec<(Ipv4Network, &Route)> = routes.iter()
-                            .map(|r| (r.prefix, r))
-                            .collect();
+                        let route_pairs: Vec<(Ipv4Network, &Route)> =
+                            routes.iter().map(|r| (r.prefix, r)).collect();
                         let update_bufs = pack_updates(&route_pairs);
                         let sender = match self.peer_senders.get(&peer_addr) {
                             Some(s) => s,
@@ -1693,9 +1810,18 @@ impl RibManager {
                                 Some(local) => (local, None),
                                 None => {
                                     // Extract original next-hop from stored MpReachNlri attribute
-                                    route.attributes.iter()
+                                    route
+                                        .attributes
+                                        .iter()
                                         .find_map(|a| {
-                                            if let PathAttribute::MpReachNlri { afi: 2, safi: 1, next_hop_global, next_hop_link_local, .. } = a {
+                                            if let PathAttribute::MpReachNlri {
+                                                afi: 2,
+                                                safi: 1,
+                                                next_hop_global,
+                                                next_hop_link_local,
+                                                ..
+                                            } = a
+                                            {
                                                 Some((*next_hop_global, *next_hop_link_local))
                                             } else {
                                                 None
@@ -1706,8 +1832,16 @@ impl RibManager {
                             };
 
                             // Build outbound attributes: filter out MP attributes, then add fresh MpReachNlri
-                            let mut out_attrs: Vec<PathAttribute> = route.attributes.iter()
-                                .filter(|a| !matches!(a, PathAttribute::MpReachNlri { .. } | PathAttribute::MpUnreachNlri { .. }))
+                            let mut out_attrs: Vec<PathAttribute> = route
+                                .attributes
+                                .iter()
+                                .filter(|a| {
+                                    !matches!(
+                                        a,
+                                        PathAttribute::MpReachNlri { .. }
+                                            | PathAttribute::MpUnreachNlri { .. }
+                                    )
+                                })
                                 .cloned()
                                 .collect();
                             out_attrs.push(PathAttribute::MpReachNlri {
@@ -1723,10 +1857,10 @@ impl RibManager {
                                     withdrawn: vec![],
                                     attributes: out_attrs,
                                     nlri: vec![],
-                                
+
                                     nlri_add_path: vec![],
                                     withdrawn_add_path: vec![],
-                                }
+                                },
                             );
                             let msg = crate::bgp::messages::BgpMessage::Update(v6_update);
                             let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(msg));
@@ -1750,11 +1884,15 @@ impl RibManager {
         }
         // During deferral: only send to GR-capable peers
         // Build a restricted peer set — only include GR-capable peers
-        let gr_peers: Vec<SocketAddr> = self.peer_senders.keys()
+        let gr_peers: Vec<SocketAddr> = self
+            .peer_senders
+            .keys()
             .filter(|peer| {
                 matches!(
                     self.gr_states.get(*peer),
-                    Some(GrState::Normal) | Some(GrState::Converged) | Some(GrState::StaleRetention { .. })
+                    Some(GrState::Normal)
+                        | Some(GrState::Converged)
+                        | Some(GrState::StaleRetention { .. })
                 )
             })
             .cloned()
@@ -1769,27 +1907,25 @@ impl RibManager {
                 None => continue,
             };
             // Always send withdrawals
-            let new_prefixes: std::collections::HashSet<Ipv4Network> = self.adj_rib_out
+            let new_prefixes: std::collections::HashSet<Ipv4Network> = self
+                .adj_rib_out
                 .get_routes(peer_addr)
                 .map(|routes| routes.iter().map(|r| r.prefix).collect())
                 .unwrap_or_default();
             let empty_set = std::collections::HashSet::new();
             let old_prefixes = prev_prefixes.get(&peer_addr).unwrap_or(&empty_set);
-            let withdrawn: Vec<Ipv4Network> = old_prefixes
-                .difference(&new_prefixes)
-                .cloned()
-                .collect();
+            let withdrawn: Vec<Ipv4Network> =
+                old_prefixes.difference(&new_prefixes).cloned().collect();
             if !withdrawn.is_empty() {
-                let withdrawal_update = crate::bgp::update::encode_update(
-                    &crate::bgp::update::ParsedUpdate {
+                let withdrawal_update =
+                    crate::bgp::update::encode_update(&crate::bgp::update::ParsedUpdate {
                         withdrawn,
                         attributes: vec![],
                         nlri: vec![],
-                    
+
                         nlri_add_path: vec![],
                         withdrawn_add_path: vec![],
-                    }
-                );
+                    });
                 let msg = crate::bgp::messages::BgpMessage::Update(withdrawal_update);
                 let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(msg));
             }
@@ -1803,13 +1939,15 @@ impl RibManager {
                 Some(r) if !r.is_empty() => r,
                 _ => continue,
             };
-            let last_flush = self.mrai_last_flush.get(&peer_addr).cloned()
+            let last_flush = self
+                .mrai_last_flush
+                .get(&peer_addr)
+                .cloned()
                 .unwrap_or_else(|| now - std::time::Duration::from_secs(3600));
             let mrai = self.effective_mrai(&peer_addr);
             if now >= last_flush + mrai {
-                let route_pairs: Vec<(Ipv4Network, &Route)> = routes.iter()
-                    .map(|r| (r.prefix, r))
-                    .collect();
+                let route_pairs: Vec<(Ipv4Network, &Route)> =
+                    routes.iter().map(|r| (r.prefix, r)).collect();
                 let update_bufs = pack_updates(&route_pairs);
                 let sender = match self.peer_senders.get(&peer_addr) {
                     Some(s) => s,
@@ -1865,7 +2003,7 @@ impl RibManager {
             withdrawn: vec![],
             attributes: vec![],
             nlri: vec![],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         });
@@ -1874,7 +2012,8 @@ impl RibManager {
         for (peer_addr, sender) in &self.peer_senders {
             let _ = sender.try_send(crate::session::PeerCommand::SendUpdate(ipv4_eor.clone()));
             // RFC 4724 §2: IPv6 EoR is a separate marker per AFI/SAFI
-            let supports_ipv6 = self.peer_capabilities
+            let supports_ipv6 = self
+                .peer_capabilities
                 .get(peer_addr)
                 .map(|pi| pi.peer_supports_ipv6_unicast)
                 .unwrap_or(false);
@@ -1899,7 +2038,7 @@ impl RibManager {
                 withdrawn: vec![],
             }],
             nlri: vec![],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         });
@@ -1914,18 +2053,35 @@ pub fn pack_updates(routes: &[(Ipv4Network, &Route)]) -> Vec<Vec<u8>> {
     let mut groups: HashMap<Vec<u8>, (Vec<PathAttribute>, Vec<Ipv4Network>)> = HashMap::new();
     for (prefix, route) in routes {
         let key = encode_attr_key(&route.attributes);
-        let entry = groups.entry(key).or_insert_with(|| (route.attributes.clone(), Vec::new()));
+        let entry = groups
+            .entry(key)
+            .or_insert_with(|| (route.attributes.clone(), Vec::new()));
         entry.1.push(*prefix);
     }
-    groups.into_values().map(|(attrs, prefixes)| {
-        let update = ParsedUpdate { withdrawn: vec![], attributes: attrs, nlri: prefixes, nlri_add_path: vec![], withdrawn_add_path: vec![] };
-        encode_update(&update)
-    }).collect()
+    groups
+        .into_values()
+        .map(|(attrs, prefixes)| {
+            let update = ParsedUpdate {
+                withdrawn: vec![],
+                attributes: attrs,
+                nlri: prefixes,
+                nlri_add_path: vec![],
+                withdrawn_add_path: vec![],
+            };
+            encode_update(&update)
+        })
+        .collect()
 }
 
 fn encode_attr_key(attrs: &[PathAttribute]) -> Vec<u8> {
     // Use encode_update on a minimal ParsedUpdate with no NLRI as the fingerprint
-    let update = ParsedUpdate { withdrawn: vec![], attributes: attrs.to_vec(), nlri: vec![], nlri_add_path: vec![], withdrawn_add_path: vec![] };
+    let update = ParsedUpdate {
+        withdrawn: vec![],
+        attributes: attrs.to_vec(),
+        nlri: vec![],
+        nlri_add_path: vec![],
+        withdrawn_add_path: vec![],
+    };
     encode_update(&update)
 }
 
@@ -1934,7 +2090,9 @@ fn encode_attr_key(attrs: &[PathAttribute]) -> Vec<u8> {
 /// iBGP routes: pass through unchanged — LOCAL_PREF already set by originating router.
 fn normalize_local_pref(mut route: Route) -> Route {
     if route.source.is_ebgp() {
-        route.attributes.retain(|a| !matches!(a, PathAttribute::LocalPref(_)));
+        route
+            .attributes
+            .retain(|a| !matches!(a, PathAttribute::LocalPref(_)));
         route.attributes.push(PathAttribute::LocalPref(100));
     }
     route
@@ -1945,6 +2103,7 @@ fn normalize_local_pref(mut route: Route) -> Route {
 ///      iBGP peers need a reachable next-hop; the eBGP peer's original address is unreachable.
 ///   2. Do NOT modify AS_PATH — IBG-02.
 ///   3. LOCAL_PREF is preserved as-is (already normalized at inbound).
+///
 /// Always operates on a clone — never mutates Loc-RIB.
 fn apply_ibgp_outbound_attrs(mut route: Route, local_address: std::net::Ipv4Addr) -> Route {
     let mut nh_found = false;
@@ -1964,8 +2123,14 @@ fn apply_ibgp_outbound_attrs(mut route: Route, local_address: std::net::Ipv4Addr
 ///   1. Prepend own AS to AS_PATH (or create AS_PATH if absent).
 ///   2. Rewrite NEXT_HOP to local interface address (or add it if absent).
 ///   3. Strip LOCAL_PREF — MUST NOT be sent to eBGP peers (RFC 4271 §5.1.5).
+///
 /// Always operates on a clone — never mutates Loc-RIB.
-fn apply_ebgp_outbound_attrs(mut route: crate::rib::types::Route, local_as: u32, local_address: std::net::Ipv4Addr, peer_is_4byte: bool) -> crate::rib::types::Route {
+fn apply_ebgp_outbound_attrs(
+    mut route: crate::rib::types::Route,
+    local_as: u32,
+    local_address: std::net::Ipv4Addr,
+    peer_is_4byte: bool,
+) -> crate::rib::types::Route {
     let mut as_path_found = false;
     let mut next_hop_found = false;
 
@@ -1990,7 +2155,7 @@ fn apply_ebgp_outbound_attrs(mut route: crate::rib::types::Route, local_as: u32,
 
     if !as_path_found {
         route.attributes.push(PathAttribute::AsPath(AsPath(vec![
-            AsPathSegment::Sequence(vec![local_as])
+            AsPathSegment::Sequence(vec![local_as]),
         ])));
     }
     if !next_hop_found {
@@ -1998,16 +2163,25 @@ fn apply_ebgp_outbound_attrs(mut route: crate::rib::types::Route, local_as: u32,
     }
 
     // Strip LOCAL_PREF — MUST NOT be sent to eBGP peers (RFC 4271 §5.1.5)
-    route.attributes.retain(|a| !matches!(a, PathAttribute::LocalPref(_)));
+    route
+        .attributes
+        .retain(|a| !matches!(a, PathAttribute::LocalPref(_)));
     // Strip RR attributes (OPTIONAL | non-transitive — MUST NOT cross AS boundary per RFC 4456)
-    route.attributes.retain(|a| !matches!(a, PathAttribute::OriginatorId(_) | PathAttribute::ClusterList(_)));
+    route.attributes.retain(|a| {
+        !matches!(
+            a,
+            PathAttribute::OriginatorId(_) | PathAttribute::ClusterList(_)
+        )
+    });
     // RFC 6793: strip AS4_PATH and AS4_AGGREGATOR for 4-byte-capable peers
     // (they understand native 4-byte ASNs; AS4_ attrs are only for 2-byte intermediaries)
     if peer_is_4byte {
-        route.attributes.retain(|a| !matches!(
-            a,
-            PathAttribute::As4Path(_) | PathAttribute::As4Aggregator { .. }
-        ));
+        route.attributes.retain(|a| {
+            !matches!(
+                a,
+                PathAttribute::As4Path(_) | PathAttribute::As4Aggregator { .. }
+            )
+        });
     }
 
     route
@@ -2020,7 +2194,11 @@ fn apply_ebgp_outbound_attrs(mut route: crate::rib::types::Route, local_as: u32,
 ///
 /// Unlike the IPv4 variant, NEXT_HOP (type 3) is NOT touched — IPv6 next-hop
 /// is carried in MP_REACH_NLRI and rewritten in send_outbound_updates().
-fn apply_ebgp_outbound_attrs_v6(mut route: crate::rib::types::RouteV6, local_as: u32, peer_is_4byte: bool) -> crate::rib::types::RouteV6 {
+fn apply_ebgp_outbound_attrs_v6(
+    mut route: crate::rib::types::RouteV6,
+    local_as: u32,
+    peer_is_4byte: bool,
+) -> crate::rib::types::RouteV6 {
     let mut as_path_found = false;
 
     for attr in route.attributes.iter_mut() {
@@ -2037,20 +2215,29 @@ fn apply_ebgp_outbound_attrs_v6(mut route: crate::rib::types::RouteV6, local_as:
 
     if !as_path_found {
         route.attributes.push(PathAttribute::AsPath(AsPath(vec![
-            AsPathSegment::Sequence(vec![local_as])
+            AsPathSegment::Sequence(vec![local_as]),
         ])));
     }
 
     // Strip LOCAL_PREF — MUST NOT be sent to eBGP peers (RFC 4271 §5.1.5)
-    route.attributes.retain(|a| !matches!(a, PathAttribute::LocalPref(_)));
+    route
+        .attributes
+        .retain(|a| !matches!(a, PathAttribute::LocalPref(_)));
     // Strip RR attributes (OPTIONAL | non-transitive — MUST NOT cross AS boundary per RFC 4456)
-    route.attributes.retain(|a| !matches!(a, PathAttribute::OriginatorId(_) | PathAttribute::ClusterList(_)));
+    route.attributes.retain(|a| {
+        !matches!(
+            a,
+            PathAttribute::OriginatorId(_) | PathAttribute::ClusterList(_)
+        )
+    });
     // RFC 6793: strip AS4_PATH and AS4_AGGREGATOR for 4-byte-capable peers
     if peer_is_4byte {
-        route.attributes.retain(|a| !matches!(
-            a,
-            PathAttribute::As4Path(_) | PathAttribute::As4Aggregator { .. }
-        ));
+        route.attributes.retain(|a| {
+            !matches!(
+                a,
+                PathAttribute::As4Path(_) | PathAttribute::As4Aggregator { .. }
+            )
+        });
     }
 
     route
@@ -2058,15 +2245,27 @@ fn apply_ebgp_outbound_attrs_v6(mut route: crate::rib::types::RouteV6, local_as:
 
 /// RFC 4456 §8: should this route be reflected to target_peer_addr?
 /// Called only for iBGP target peers.
-fn should_reflect(route: &Route, target_peer_addr: std::net::Ipv4Addr, config: &RouterConfig) -> bool {
-    let target_is_client = config.peers.iter()
+fn should_reflect(
+    route: &Route,
+    target_peer_addr: std::net::Ipv4Addr,
+    config: &RouterConfig,
+) -> bool {
+    let target_is_client = config
+        .peers
+        .iter()
         .any(|p| p.address == target_peer_addr && p.rr_client);
     match &route.source {
         RouteSource::Ebgp { .. } => true,
         RouteSource::Ibgp { peer_addr, .. } => {
-            let source_is_client = config.peers.iter()
+            let source_is_client = config
+                .peers
+                .iter()
                 .any(|p| p.address == *peer_addr && p.rr_client);
-            if source_is_client { true } else { target_is_client }
+            if source_is_client {
+                true
+            } else {
+                target_is_client
+            }
         }
     }
 }
@@ -2079,16 +2278,26 @@ fn apply_rr_outbound_attrs(
     own_cluster_id: std::net::Ipv4Addr,
 ) -> Route {
     // Add ORIGINATOR_ID only if not already present (RFC 4456 §8: first RR sets it)
-    if !route.attributes.iter().any(|a| matches!(a, PathAttribute::OriginatorId(_))) {
-        route.attributes.push(PathAttribute::OriginatorId(originator_bgp_id));
+    if !route
+        .attributes
+        .iter()
+        .any(|a| matches!(a, PathAttribute::OriginatorId(_)))
+    {
+        route
+            .attributes
+            .push(PathAttribute::OriginatorId(originator_bgp_id));
     }
     // Prepend own CLUSTER_ID to CLUSTER_LIST
-    if let Some(PathAttribute::ClusterList(ref mut ids)) =
-        route.attributes.iter_mut().find(|a| matches!(a, PathAttribute::ClusterList(_)))
+    if let Some(PathAttribute::ClusterList(ref mut ids)) = route
+        .attributes
+        .iter_mut()
+        .find(|a| matches!(a, PathAttribute::ClusterList(_)))
     {
         ids.insert(0, own_cluster_id);
     } else {
-        route.attributes.push(PathAttribute::ClusterList(vec![own_cluster_id]));
+        route
+            .attributes
+            .push(PathAttribute::ClusterList(vec![own_cluster_id]));
     }
     route
 }
@@ -2126,12 +2335,17 @@ fn validate_route_rpki_v6(
 /// local role indicates the peer is a Customer or RS-Client (i.e., a downlink sending upstream).
 ///
 /// Specifically:
-/// - local=Provider means peer is Customer → reject OTC (route leak)
-/// - local=Rs means peer is RS-Client → reject OTC (route leak)
-/// All other local roles: accept.
-pub fn should_reject_otc_ingress(attrs: &[PathAttribute], local_role: Option<crate::config::types::BgpRole>) -> bool {
+///   - local=Provider means peer is Customer → reject OTC (route leak)
+///   - local=Rs means peer is RS-Client → reject OTC (route leak)
+///   - All other local roles: accept.
+pub fn should_reject_otc_ingress(
+    attrs: &[PathAttribute],
+    local_role: Option<crate::config::types::BgpRole>,
+) -> bool {
     use crate::config::types::BgpRole;
-    let has_otc = attrs.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(_)));
+    let has_otc = attrs
+        .iter()
+        .any(|a| matches!(a, PathAttribute::OnlyToCustomer(_)));
     if !has_otc {
         return false;
     }
@@ -2143,45 +2357,69 @@ pub fn should_reject_otc_ingress(attrs: &[PathAttribute], local_role: Option<cra
 /// - local_role is Provider (sending to Customer)
 /// - local_role is Peer (sending to Peer)
 /// - local_role is Rs (sending to RS-Client)
-/// Does NOT add OTC when local_role is Customer, RS-Client, or None.
-/// Does NOT duplicate OTC if already present.
-pub fn apply_otc_egress(route: &mut Route, local_as: u32, local_role: Option<crate::config::types::BgpRole>) {
+///   Does NOT add OTC when local_role is Customer, RS-Client, or None.
+///   Does NOT duplicate OTC if already present.
+pub fn apply_otc_egress(
+    route: &mut Route,
+    local_as: u32,
+    local_role: Option<crate::config::types::BgpRole>,
+) {
     use crate::config::types::BgpRole;
-    let should_add = matches!(local_role, Some(BgpRole::Provider) | Some(BgpRole::Peer) | Some(BgpRole::Rs));
+    let should_add = matches!(
+        local_role,
+        Some(BgpRole::Provider) | Some(BgpRole::Peer) | Some(BgpRole::Rs)
+    );
     if !should_add {
         return;
     }
     // Only add if OTC not already present
-    let already_has_otc = route.attributes.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(_)));
+    let already_has_otc = route
+        .attributes
+        .iter()
+        .any(|a| matches!(a, PathAttribute::OnlyToCustomer(_)));
     if !already_has_otc {
-        route.attributes.push(PathAttribute::OnlyToCustomer(local_as));
+        route
+            .attributes
+            .push(PathAttribute::OnlyToCustomer(local_as));
     }
 }
 
 /// RFC 9234 §5: Same as apply_otc_egress but for V6 routes.
-pub fn apply_otc_egress_v6(route: &mut crate::rib::types::RouteV6, local_as: u32, local_role: Option<crate::config::types::BgpRole>) {
+pub fn apply_otc_egress_v6(
+    route: &mut crate::rib::types::RouteV6,
+    local_as: u32,
+    local_role: Option<crate::config::types::BgpRole>,
+) {
     use crate::config::types::BgpRole;
-    let should_add = matches!(local_role, Some(BgpRole::Provider) | Some(BgpRole::Peer) | Some(BgpRole::Rs));
+    let should_add = matches!(
+        local_role,
+        Some(BgpRole::Provider) | Some(BgpRole::Peer) | Some(BgpRole::Rs)
+    );
     if !should_add {
         return;
     }
-    let already_has_otc = route.attributes.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(_)));
+    let already_has_otc = route
+        .attributes
+        .iter()
+        .any(|a| matches!(a, PathAttribute::OnlyToCustomer(_)));
     if !already_has_otc {
-        route.attributes.push(PathAttribute::OnlyToCustomer(local_as));
+        route
+            .attributes
+            .push(PathAttribute::OnlyToCustomer(local_as));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bgp::attributes::{AsPath, AsPathSegment, Origin, PathAttribute};
+    use crate::config::types::{PeerConfig, PolicyAction, RouteMap, RouteMapEntry};
+    use crate::fib::FibCommand;
+    use crate::rib::types::{PeerInfo, Route, RouteSource};
+    use ipnetwork::Ipv4Network;
     use std::net::{Ipv4Addr, SocketAddr};
     use std::str::FromStr;
     use std::time::Instant;
-    use ipnetwork::Ipv4Network;
-    use crate::bgp::attributes::{PathAttribute, Origin, AsPath, AsPathSegment};
-    use crate::rib::types::{PeerInfo, Route, RouteSource};
-    use crate::config::types::{PeerConfig, PolicyAction, RouteMap, RouteMapEntry};
-    use crate::fib::FibCommand;
 
     fn peer_a() -> SocketAddr {
         SocketAddr::from_str("10.0.0.1:179").unwrap()
@@ -2228,19 +2466,23 @@ mod tests {
             source: RouteSource::Ebgp { remote_as: 65001 },
             peer_info: make_peer_info(peer),
             received_at: Instant::now(),
-                is_stale: false,
+            is_stale: false,
             rpki_validity: Default::default(),
         }
     }
 
-    fn make_route_with_attrs(peer: SocketAddr, prefix: Ipv4Network, attrs: Vec<PathAttribute>) -> Route {
+    fn make_route_with_attrs(
+        peer: SocketAddr,
+        prefix: Ipv4Network,
+        attrs: Vec<PathAttribute>,
+    ) -> Route {
         Route {
             prefix,
             attributes: attrs,
             source: RouteSource::Ebgp { remote_as: 65001 },
             peer_info: make_peer_info(peer),
             received_at: Instant::now(),
-                is_stale: false,
+            is_stale: false,
             rpki_validity: Default::default(),
         }
     }
@@ -2259,7 +2501,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -2272,31 +2514,29 @@ mod tests {
             router_id: "10.0.0.1".parse().unwrap(),
             local_as: 65000,
             hold_time: 90,
-            peers: vec![
-                PeerConfig {
-                    address: "10.0.0.1".parse().unwrap(), // peer_a IP
-                    remote_as: 65000,                      // same AS → iBGP
-                    hold_time: 90,
-                    inbound_route_map: None,
-                    outbound_route_map: None,
-                    local_address: None,
-                    rr_client: false,
-                    connect_retry_interval: 30,
-                    mrai_interval: None,
-                    password: None,
-                    stalepath_time: None,
-                    enable_ipv6: false,
-                    interface_index: None,
-                    admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
-                },
-            ],
+            peers: vec![PeerConfig {
+                address: "10.0.0.1".parse().unwrap(), // peer_a IP
+                remote_as: 65000,                     // same AS → iBGP
+                hold_time: 90,
+                inbound_route_map: None,
+                outbound_route_map: None,
+                local_address: None,
+                rr_client: false,
+                connect_retry_interval: 30,
+                mrai_interval: None,
+                password: None,
+                stalepath_time: None,
+                enable_ipv6: false,
+                interface_index: None,
+                admin_down: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: None,
+                add_path_send: false,
+                add_path_receive: false,
+            }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
             route_maps: vec![],
@@ -2304,7 +2544,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -2317,49 +2557,45 @@ mod tests {
             router_id: "10.0.0.1".parse().unwrap(),
             local_as: 65000,
             hold_time: 90,
-            peers: vec![
-                PeerConfig {
-                    address: "10.0.0.1".parse().unwrap(),
-                    remote_as: 65001, // different AS → eBGP
-                    hold_time: 90,
-                    inbound_route_map: Some("PERMIT-ALL".to_string()),
-                    outbound_route_map: None,
-                    local_address: None,
-                    rr_client: false,
-                    connect_retry_interval: 30,
-                    mrai_interval: None,
-                    password: None,
-                    stalepath_time: None,
-                    enable_ipv6: false,
-                    interface_index: None,
-                    admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
-                },
-            ],
+            peers: vec![PeerConfig {
+                address: "10.0.0.1".parse().unwrap(),
+                remote_as: 65001, // different AS → eBGP
+                hold_time: 90,
+                inbound_route_map: Some("PERMIT-ALL".to_string()),
+                outbound_route_map: None,
+                local_address: None,
+                rr_client: false,
+                connect_retry_interval: 30,
+                mrai_interval: None,
+                password: None,
+                stalepath_time: None,
+                enable_ipv6: false,
+                interface_index: None,
+                admin_down: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: None,
+                add_path_send: false,
+                add_path_receive: false,
+            }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
-            route_maps: vec![
-                RouteMap {
-                    name: "PERMIT-ALL".to_string(),
-                    entries: vec![RouteMapEntry {
-                        seq: 10,
-                        action: PolicyAction::Permit,
-                        match_clauses: vec![],
-                        set_actions: vec![],
-                    }],
-                },
-            ],
+            route_maps: vec![RouteMap {
+                name: "PERMIT-ALL".to_string(),
+                entries: vec![RouteMapEntry {
+                    seq: 10,
+                    action: PolicyAction::Permit,
+                    match_clauses: vec![],
+                    set_actions: vec![],
+                }],
+            }],
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -2372,49 +2608,45 @@ mod tests {
             router_id: "10.0.0.1".parse().unwrap(),
             local_as: 65000,
             hold_time: 90,
-            peers: vec![
-                PeerConfig {
-                    address: "10.0.0.1".parse().unwrap(),
-                    remote_as: 65001,
-                    hold_time: 90,
-                    inbound_route_map: Some("DENY-ALL".to_string()),
-                    outbound_route_map: None,
-                    local_address: None,
-                    rr_client: false,
-                    connect_retry_interval: 30,
-                    mrai_interval: None,
-                    password: None,
-                    stalepath_time: None,
-                    enable_ipv6: false,
-                    interface_index: None,
-                    admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
-                },
-            ],
+            peers: vec![PeerConfig {
+                address: "10.0.0.1".parse().unwrap(),
+                remote_as: 65001,
+                hold_time: 90,
+                inbound_route_map: Some("DENY-ALL".to_string()),
+                outbound_route_map: None,
+                local_address: None,
+                rr_client: false,
+                connect_retry_interval: 30,
+                mrai_interval: None,
+                password: None,
+                stalepath_time: None,
+                enable_ipv6: false,
+                interface_index: None,
+                admin_down: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: None,
+                add_path_send: false,
+                add_path_receive: false,
+            }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
-            route_maps: vec![
-                RouteMap {
-                    name: "DENY-ALL".to_string(),
-                    entries: vec![RouteMapEntry {
-                        seq: 10,
-                        action: PolicyAction::Deny,
-                        match_clauses: vec![],
-                        set_actions: vec![],
-                    }],
-                },
-            ],
+            route_maps: vec![RouteMap {
+                name: "DENY-ALL".to_string(),
+                entries: vec![RouteMapEntry {
+                    seq: 10,
+                    action: PolicyAction::Deny,
+                    match_clauses: vec![],
+                    set_actions: vec![],
+                }],
+            }],
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -2478,7 +2710,7 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
@@ -2486,7 +2718,10 @@ mod tests {
             peer_a(),
             update,
             make_peer_info(peer_a()),
-            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
         );
         // adj_rib_in should have 1 entry for this prefix
         let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
@@ -2506,7 +2741,7 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
@@ -2518,8 +2753,14 @@ mod tests {
             RouteSource::Ebgp { remote_as: 65001 },
         );
         let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
-        assert!(routes.is_empty(), "eBGP route with no policy must be rejected (RFC 8212)");
-        assert!(mgr.loc_rib.best_for_prefix(&prefix).is_none(), "loc_rib must be empty when inbound rejected");
+        assert!(
+            routes.is_empty(),
+            "eBGP route with no policy must be rejected (RFC 8212)"
+        );
+        assert!(
+            mgr.loc_rib.best_for_prefix(&prefix).is_none(),
+            "loc_rib must be empty when inbound rejected"
+        );
     }
 
     #[test]
@@ -2531,7 +2772,7 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
@@ -2539,10 +2780,17 @@ mod tests {
             peer_a(),
             update,
             make_peer_info(peer_a()),
-            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
         );
         let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
-        assert_eq!(routes.len(), 1, "iBGP route with no policy must pass through");
+        assert_eq!(
+            routes.len(),
+            1,
+            "iBGP route with no policy must pass through"
+        );
         assert!(mgr.loc_rib.best_for_prefix(&prefix).is_some());
     }
 
@@ -2556,7 +2804,7 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
@@ -2567,7 +2815,11 @@ mod tests {
             RouteSource::Ebgp { remote_as: 65001 },
         );
         let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
-        assert_eq!(routes.len(), 1, "eBGP route with permit-all policy must be accepted");
+        assert_eq!(
+            routes.len(),
+            1,
+            "eBGP route with permit-all policy must be accepted"
+        );
         drop(tx);
     }
 
@@ -2581,7 +2833,7 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
@@ -2592,7 +2844,10 @@ mod tests {
             RouteSource::Ebgp { remote_as: 65001 },
         );
         let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
-        assert!(routes.is_empty(), "eBGP route with deny-all policy must be rejected");
+        assert!(
+            routes.is_empty(),
+            "eBGP route with deny-all policy must be rejected"
+        );
         drop(tx);
     }
 
@@ -2622,13 +2877,13 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with outbound permit-all
@@ -2645,33 +2900,31 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
-            route_maps: vec![
-                RouteMap {
-                    name: "OUT-PERMIT".to_string(),
-                    entries: vec![RouteMapEntry {
-                        seq: 10,
-                        action: PolicyAction::Permit,
-                        match_clauses: vec![],
-                        set_actions: vec![],
-                    }],
-                },
-            ],
+            route_maps: vec![RouteMap {
+                name: "OUT-PERMIT".to_string(),
+                entries: vec![RouteMapEntry {
+                    seq: 10,
+                    action: PolicyAction::Permit,
+                    match_clauses: vec![],
+                    set_actions: vec![],
+                }],
+            }],
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -2685,7 +2938,7 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
@@ -2693,7 +2946,10 @@ mod tests {
             peer_a(),
             update,
             make_peer_info(peer_a()),
-            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
         );
     }
 
@@ -2722,13 +2978,13 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP (route source, permit-all in)
@@ -2745,33 +3001,31 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
-            route_maps: vec![
-                RouteMap {
-                    name: "PERMIT-ALL".to_string(),
-                    entries: vec![RouteMapEntry {
-                        seq: 10,
-                        action: PolicyAction::Permit,
-                        match_clauses: vec![],
-                        set_actions: vec![],
-                    }],
-                },
-            ],
+            route_maps: vec![RouteMap {
+                name: "PERMIT-ALL".to_string(),
+                entries: vec![RouteMapEntry {
+                    seq: 10,
+                    action: PolicyAction::Permit,
+                    match_clauses: vec![],
+                    set_actions: vec![],
+                }],
+            }],
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -2787,7 +3041,7 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix_10_24()],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
@@ -2800,7 +3054,10 @@ mod tests {
 
         // peer_a is iBGP with no outbound policy → eBGP-learned route appears in adj_rib_out
         let routes = mgr.adj_rib_out.get_routes(peer_a());
-        assert!(routes.is_some(), "peer_a (iBGP, no outbound policy) must appear in adj_rib_out for eBGP-learned routes");
+        assert!(
+            routes.is_some(),
+            "peer_a (iBGP, no outbound policy) must appear in adj_rib_out for eBGP-learned routes"
+        );
         assert_eq!(routes.unwrap().len(), 1, "exactly one route for peer_a");
         drop(tx);
     }
@@ -2830,13 +3087,13 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP, no outbound policy
@@ -2853,13 +3110,13 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -2869,7 +3126,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -2910,7 +3167,10 @@ mod tests {
         insert_ibgp_route_via_handle_update(&mut mgr, prefix_10_24());
 
         let routes_b = mgr.adj_rib_out.get_routes(peer_b());
-        assert!(routes_b.is_some(), "peer_b (eBGP, permit-all outbound) must appear in adj_rib_out");
+        assert!(
+            routes_b.is_some(),
+            "peer_b (eBGP, permit-all outbound) must appear in adj_rib_out"
+        );
         assert_eq!(routes_b.unwrap().len(), 1);
         drop(tx);
     }
@@ -2925,7 +3185,7 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
@@ -2934,14 +3194,20 @@ mod tests {
             peer_a(),
             update,
             make_peer_info(peer_a()),
-            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
         );
         assert_eq!(mgr.adj_rib_in.routes_for_prefix(&prefix).len(), 1);
         // Now peer_a goes down
         mgr.handle_peer_down(peer_a());
         // adj_rib_in should have no routes for this prefix
         let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
-        assert!(routes.is_empty(), "adj_rib_in must be empty after peer down");
+        assert!(
+            routes.is_empty(),
+            "adj_rib_in must be empty after peer down"
+        );
     }
 
     #[test]
@@ -2967,13 +3233,13 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -2990,13 +3256,13 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3006,7 +3272,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -3019,7 +3285,7 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
@@ -3027,12 +3293,28 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Egp)],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
-        mgr.handle_update(peer_a(), update_a, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
-        mgr.handle_update(peer_b(), update_b, make_peer_info(peer_b()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
+        mgr.handle_update(
+            peer_a(),
+            update_a,
+            make_peer_info(peer_a()),
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
+        );
+        mgr.handle_update(
+            peer_b(),
+            update_b,
+            make_peer_info(peer_b()),
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
+        );
         assert_eq!(mgr.adj_rib_in.routes_for_prefix(&prefix).len(), 2);
         // Bring down peer_a
         mgr.handle_peer_down(peer_a());
@@ -3053,41 +3335,37 @@ mod tests {
             router_id: "10.0.0.1".parse().unwrap(),
             local_as: 65000,
             hold_time: 90,
-            peers: vec![
-                PeerConfig {
-                    address: "10.0.0.1".parse().unwrap(),
-                    remote_as: 65000,
-                    hold_time: 90,
-                    inbound_route_map: None,
-                    outbound_route_map: None,
-                    local_address: None,
-                    rr_client: false,
-                    connect_retry_interval: 30,
-                    mrai_interval: None,
-                    password: None,
-                    stalepath_time: None,
-                    enable_ipv6: false,
-                    interface_index: None,
-                    admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
-                },
-            ],
+            peers: vec![PeerConfig {
+                address: "10.0.0.1".parse().unwrap(),
+                remote_as: 65000,
+                hold_time: 90,
+                inbound_route_map: None,
+                outbound_route_map: None,
+                local_address: None,
+                rr_client: false,
+                connect_retry_interval: 30,
+                mrai_interval: None,
+                password: None,
+                stalepath_time: None,
+                enable_ipv6: false,
+                interface_index: None,
+                admin_down: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: None,
+                add_path_send: false,
+                add_path_receive: false,
+            }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
             route_maps: vec![],
-            connected_prefixes: vec![
-                Ipv4Network::new("10.0.0.0".parse().unwrap(), 24).unwrap(),
-            ],
+            connected_prefixes: vec![Ipv4Network::new("10.0.0.0".parse().unwrap(), 24).unwrap()],
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -3098,8 +3376,8 @@ mod tests {
     fn fib_sync_triggered_after_handle_update() {
         let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
         let (rib_tx, rib_rx) = mpsc::channel(16);
-        let mut mgr = RibManager::new(rib_rx, config_with_ibgp_and_connected_prefix())
-            .with_fib(fib_tx);
+        let mut mgr =
+            RibManager::new(rib_rx, config_with_ibgp_and_connected_prefix()).with_fib(fib_tx);
 
         let prefix = prefix_10_24();
         let next_hop: Ipv4Addr = "10.0.0.2".parse().unwrap(); // within 10.0.0.0/24 connected prefix
@@ -3110,18 +3388,34 @@ mod tests {
                 PathAttribute::NextHop(next_hop),
             ],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
-        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
+        mgr.handle_update(
+            peer_a(),
+            update,
+            make_peer_info(peer_a()),
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
+        );
 
         // FibCommand::Sync should be queued
-        let cmd = fib_rx.try_recv().expect("FibCommand::Sync must be sent after handle_update");
+        let cmd = fib_rx
+            .try_recv()
+            .expect("FibCommand::Sync must be sent after handle_update");
         match cmd {
             FibCommand::Sync(snapshot) => {
-                assert!(snapshot.contains_key(&prefix), "snapshot must contain the announced prefix");
-                assert_eq!(snapshot[&prefix], next_hop, "snapshot must have correct next-hop");
+                assert!(
+                    snapshot.contains_key(&prefix),
+                    "snapshot must contain the announced prefix"
+                );
+                assert_eq!(
+                    snapshot[&prefix], next_hop,
+                    "snapshot must have correct next-hop"
+                );
             }
         }
         drop(rib_tx);
@@ -3131,8 +3425,8 @@ mod tests {
     fn fib_sync_excludes_route_without_next_hop() {
         let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
         let (rib_tx, rib_rx) = mpsc::channel(16);
-        let mut mgr = RibManager::new(rib_rx, config_with_ibgp_and_connected_prefix())
-            .with_fib(fib_tx);
+        let mut mgr =
+            RibManager::new(rib_rx, config_with_ibgp_and_connected_prefix()).with_fib(fib_tx);
 
         let prefix = prefix_10_24();
         // Route with no NextHop attribute
@@ -3140,16 +3434,27 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
-        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
+        mgr.handle_update(
+            peer_a(),
+            update,
+            make_peer_info(peer_a()),
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
+        );
 
         let cmd = fib_rx.try_recv().expect("FibCommand::Sync must be sent");
         match cmd {
             FibCommand::Sync(snapshot) => {
-                assert!(snapshot.is_empty(), "route with no next-hop must be excluded from FIB snapshot");
+                assert!(
+                    snapshot.is_empty(),
+                    "route with no next-hop must be excluded from FIB snapshot"
+                );
             }
         }
         drop(rib_tx);
@@ -3161,31 +3466,29 @@ mod tests {
             router_id: "10.0.0.1".parse().unwrap(),
             local_as: 65000,
             hold_time: 90,
-            peers: vec![
-                PeerConfig {
-                    address: "10.0.0.1".parse().unwrap(),
-                    remote_as: 65000,
-                    hold_time: 90,
-                    inbound_route_map: None,
-                    outbound_route_map: None,
-                    local_address: None,
-                    rr_client: false,
-                    connect_retry_interval: 30,
-                    mrai_interval: None,
-                    password: None,
-                    stalepath_time: None,
-                    enable_ipv6: false,
-                    interface_index: None,
-                    admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
-                },
-            ],
+            peers: vec![PeerConfig {
+                address: "10.0.0.1".parse().unwrap(),
+                remote_as: 65000,
+                hold_time: 90,
+                inbound_route_map: None,
+                outbound_route_map: None,
+                local_address: None,
+                rr_client: false,
+                connect_retry_interval: 30,
+                mrai_interval: None,
+                password: None,
+                stalepath_time: None,
+                enable_ipv6: false,
+                interface_index: None,
+                admin_down: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: None,
+                add_path_send: false,
+                add_path_receive: false,
+            }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
             route_maps: vec![],
@@ -3195,7 +3498,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -3213,16 +3516,27 @@ mod tests {
                 PathAttribute::NextHop(unreachable_nh),
             ],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
-        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
+        mgr.handle_update(
+            peer_a(),
+            update,
+            make_peer_info(peer_a()),
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
+        );
 
         let cmd = fib_rx.try_recv().expect("FibCommand::Sync must be sent");
         match cmd {
             FibCommand::Sync(snapshot) => {
-                assert!(snapshot.is_empty(), "route with unreachable next-hop must be excluded from FIB snapshot");
+                assert!(
+                    snapshot.is_empty(),
+                    "route with unreachable next-hop must be excluded from FIB snapshot"
+                );
             }
         }
         drop(rib_tx);
@@ -3234,31 +3548,29 @@ mod tests {
             router_id: "10.0.0.1".parse().unwrap(),
             local_as: 65000,
             hold_time: 90,
-            peers: vec![
-                PeerConfig {
-                    address: "10.0.0.1".parse().unwrap(),
-                    remote_as: 65000,
-                    hold_time: 90,
-                    inbound_route_map: None,
-                    outbound_route_map: None,
-                    local_address: None,
-                    rr_client: false,
-                    connect_retry_interval: 30,
-                    mrai_interval: None,
-                    password: None,
-                    stalepath_time: None,
-                    enable_ipv6: false,
-                    interface_index: None,
-                    admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
-                },
-            ],
+            peers: vec![PeerConfig {
+                address: "10.0.0.1".parse().unwrap(),
+                remote_as: 65000,
+                hold_time: 90,
+                inbound_route_map: None,
+                outbound_route_map: None,
+                local_address: None,
+                rr_client: false,
+                connect_retry_interval: 30,
+                mrai_interval: None,
+                password: None,
+                stalepath_time: None,
+                enable_ipv6: false,
+                interface_index: None,
+                admin_down: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: None,
+                add_path_send: false,
+                add_path_receive: false,
+            }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
             route_maps: vec![],
@@ -3268,7 +3580,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -3286,16 +3598,27 @@ mod tests {
                 PathAttribute::NextHop(reachable_nh),
             ],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
-        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
+        mgr.handle_update(
+            peer_a(),
+            update,
+            make_peer_info(peer_a()),
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
+        );
 
         let cmd = fib_rx.try_recv().expect("FibCommand::Sync must be sent");
         match cmd {
             FibCommand::Sync(snapshot) => {
-                assert!(snapshot.contains_key(&prefix), "route with reachable next-hop must be in FIB snapshot");
+                assert!(
+                    snapshot.contains_key(&prefix),
+                    "route with reachable next-hop must be in FIB snapshot"
+                );
                 assert_eq!(snapshot[&prefix], reachable_nh);
             }
         }
@@ -3306,8 +3629,8 @@ mod tests {
     fn fib_sync_triggered_after_peer_down() {
         let (fib_tx, mut fib_rx) = mpsc::channel::<FibCommand>(16);
         let (rib_tx, rib_rx) = mpsc::channel(16);
-        let mut mgr = RibManager::new(rib_rx, config_with_ibgp_and_connected_prefix())
-            .with_fib(fib_tx);
+        let mut mgr =
+            RibManager::new(rib_rx, config_with_ibgp_and_connected_prefix()).with_fib(fib_tx);
 
         let prefix = prefix_10_24();
         let next_hop: Ipv4Addr = "10.0.0.2".parse().unwrap();
@@ -3318,11 +3641,19 @@ mod tests {
                 PathAttribute::NextHop(next_hop),
             ],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
-        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
+        mgr.handle_update(
+            peer_a(),
+            update,
+            make_peer_info(peer_a()),
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
+        );
         // Drain first sync from handle_update
         let _ = fib_rx.try_recv().expect("first sync after handle_update");
 
@@ -3330,10 +3661,15 @@ mod tests {
         mgr.handle_peer_down(peer_a());
 
         // Second FibCommand::Sync should arrive with empty snapshot (route removed)
-        let cmd = fib_rx.try_recv().expect("FibCommand::Sync must be sent after peer_down");
+        let cmd = fib_rx
+            .try_recv()
+            .expect("FibCommand::Sync must be sent after peer_down");
         match cmd {
             FibCommand::Sync(snapshot) => {
-                assert!(snapshot.is_empty(), "FIB snapshot must be empty after peer goes down");
+                assert!(
+                    snapshot.is_empty(),
+                    "FIB snapshot must be empty after peer goes down"
+                );
             }
         }
         drop(rib_tx);
@@ -3350,12 +3686,20 @@ mod tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
         // Must not panic
-        mgr.handle_update(peer_a(), update, make_peer_info(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
+        mgr.handle_update(
+            peer_a(),
+            update,
+            make_peer_info(peer_a()),
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
+        );
         mgr.handle_peer_down(peer_a());
         drop(rib_tx);
     }
@@ -3383,9 +3727,17 @@ mod tests {
         let local_address: std::net::Ipv4Addr = "10.0.0.5".parse().unwrap();
         let result = apply_ebgp_outbound_attrs(route, 65000, local_address, true);
 
-        let as_path = result.attributes.iter().find_map(|a| {
-            if let PathAttribute::AsPath(p) = a { Some(p) } else { None }
-        }).expect("AsPath must be present");
+        let as_path = result
+            .attributes
+            .iter()
+            .find_map(|a| {
+                if let PathAttribute::AsPath(p) = a {
+                    Some(p)
+                } else {
+                    None
+                }
+            })
+            .expect("AsPath must be present");
 
         assert_eq!(as_path.0.len(), 1);
         if let AsPathSegment::Sequence(asns) = &as_path.0[0] {
@@ -3397,20 +3749,28 @@ mod tests {
 
     #[test]
     fn apply_ebgp_outbound_attrs_creates_as_path_when_absent() {
-        let route = make_minimal_route(vec![
-            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
-        ]);
+        let route = make_minimal_route(vec![PathAttribute::NextHop("10.0.0.1".parse().unwrap())]);
         let local_address: std::net::Ipv4Addr = "10.0.0.5".parse().unwrap();
         let result = apply_ebgp_outbound_attrs(route, 65000, local_address, true);
 
-        let as_path_count = result.attributes.iter()
+        let as_path_count = result
+            .attributes
+            .iter()
             .filter(|a| matches!(a, PathAttribute::AsPath(_)))
             .count();
         assert_eq!(as_path_count, 1, "exactly one AsPath must be present");
 
-        let as_path = result.attributes.iter().find_map(|a| {
-            if let PathAttribute::AsPath(p) = a { Some(p) } else { None }
-        }).unwrap();
+        let as_path = result
+            .attributes
+            .iter()
+            .find_map(|a| {
+                if let PathAttribute::AsPath(p) = a {
+                    Some(p)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
         assert_eq!(as_path.0.len(), 1);
         if let AsPathSegment::Sequence(asns) = &as_path.0[0] {
             assert_eq!(asns, &vec![65000u32]);
@@ -3428,48 +3788,83 @@ mod tests {
         let local_address: std::net::Ipv4Addr = "10.0.0.5".parse().unwrap();
         let result = apply_ebgp_outbound_attrs(route, 65000, local_address, true);
 
-        let as_path = result.attributes.iter().find_map(|a| {
-            if let PathAttribute::AsPath(p) = a { Some(p) } else { None }
-        }).expect("AsPath must be present");
+        let as_path = result
+            .attributes
+            .iter()
+            .find_map(|a| {
+                if let PathAttribute::AsPath(p) = a {
+                    Some(p)
+                } else {
+                    None
+                }
+            })
+            .expect("AsPath must be present");
 
-        assert_eq!(as_path.0.len(), 2, "should have Sequence prepended before Set");
-        assert!(matches!(as_path.0[0], AsPathSegment::Sequence(_)), "first segment must be Sequence");
+        assert_eq!(
+            as_path.0.len(),
+            2,
+            "should have Sequence prepended before Set"
+        );
+        assert!(
+            matches!(as_path.0[0], AsPathSegment::Sequence(_)),
+            "first segment must be Sequence"
+        );
         if let AsPathSegment::Sequence(asns) = &as_path.0[0] {
             assert_eq!(asns, &vec![65000u32]);
         }
-        assert!(matches!(as_path.0[1], AsPathSegment::Set(_)), "second segment must be the original Set");
+        assert!(
+            matches!(as_path.0[1], AsPathSegment::Set(_)),
+            "second segment must be the original Set"
+        );
     }
 
     #[test]
     fn apply_ebgp_outbound_attrs_rewrites_next_hop() {
-        let route = make_minimal_route(vec![
-            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
-        ]);
+        let route = make_minimal_route(vec![PathAttribute::NextHop("10.0.0.1".parse().unwrap())]);
         let local_address: std::net::Ipv4Addr = "10.0.0.2".parse().unwrap();
         let result = apply_ebgp_outbound_attrs(route, 65000, local_address, true);
 
-        let nh = result.attributes.iter().find_map(|a| {
-            if let PathAttribute::NextHop(ip) = a { Some(ip) } else { None }
-        }).expect("NextHop must be present");
-        assert_eq!(*nh, local_address, "NextHop must be rewritten to local_address");
+        let nh = result
+            .attributes
+            .iter()
+            .find_map(|a| {
+                if let PathAttribute::NextHop(ip) = a {
+                    Some(ip)
+                } else {
+                    None
+                }
+            })
+            .expect("NextHop must be present");
+        assert_eq!(
+            *nh, local_address,
+            "NextHop must be rewritten to local_address"
+        );
     }
 
     #[test]
     fn apply_ebgp_outbound_attrs_adds_next_hop_when_absent() {
-        let route = make_minimal_route(vec![
-            PathAttribute::Origin(Origin::Igp),
-        ]);
+        let route = make_minimal_route(vec![PathAttribute::Origin(Origin::Igp)]);
         let local_address: std::net::Ipv4Addr = "10.0.0.2".parse().unwrap();
         let result = apply_ebgp_outbound_attrs(route, 65000, local_address, true);
 
-        let nh_count = result.attributes.iter()
+        let nh_count = result
+            .attributes
+            .iter()
             .filter(|a| matches!(a, PathAttribute::NextHop(_)))
             .count();
         assert_eq!(nh_count, 1, "exactly one NextHop must be present");
 
-        let nh = result.attributes.iter().find_map(|a| {
-            if let PathAttribute::NextHop(ip) = a { Some(ip) } else { None }
-        }).unwrap();
+        let nh = result
+            .attributes
+            .iter()
+            .find_map(|a| {
+                if let PathAttribute::NextHop(ip) = a {
+                    Some(ip)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
         assert_eq!(*nh, local_address);
     }
 
@@ -3483,12 +3878,27 @@ mod tests {
         let local_address: std::net::Ipv4Addr = "10.0.0.2".parse().unwrap();
         let result = apply_ebgp_outbound_attrs(route, 65000, local_address, true);
 
-        assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::Origin(Origin::Igp))),
-            "Origin must be unchanged");
-        assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::Med(100))),
-            "Med must be unchanged");
-        assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::Community(c) if c == &vec![0xFFFF_FF01u32])),
-            "Community must be unchanged");
+        assert!(
+            result
+                .attributes
+                .iter()
+                .any(|a| matches!(a, PathAttribute::Origin(Origin::Igp))),
+            "Origin must be unchanged"
+        );
+        assert!(
+            result
+                .attributes
+                .iter()
+                .any(|a| matches!(a, PathAttribute::Med(100))),
+            "Med must be unchanged"
+        );
+        assert!(
+            result
+                .attributes
+                .iter()
+                .any(|a| matches!(a, PathAttribute::Community(c) if c == &vec![0xFFFF_FF01u32])),
+            "Community must be unchanged"
+        );
     }
 
     // ── send_outbound_updates tests ──────────────────────────────────────────
@@ -3520,8 +3930,14 @@ mod tests {
         mgr.adj_rib_out.set_routes(peer_a(), vec![route_a]);
         mgr.adj_rib_out.set_routes(peer_b(), vec![route_b]);
         // Initialize MRAI state: set last flush to long ago so sends are not deferred
-        mgr.mrai_last_flush.insert(peer_a(), tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
-        mgr.mrai_last_flush.insert(peer_b(), tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        mgr.mrai_last_flush.insert(
+            peer_a(),
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600),
+        );
+        mgr.mrai_last_flush.insert(
+            peer_b(),
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600),
+        );
 
         mgr.send_outbound_updates(&HashMap::new());
 
@@ -3544,11 +3960,13 @@ mod tests {
         mgr.peer_senders.insert(peer_b(), peer_b_tx);
         // No routes in adj_rib_out for peer_b
         // Initialize MRAI state: set last flush to long ago so sends are not deferred
-        mgr.mrai_last_flush.insert(peer_b(), tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        mgr.mrai_last_flush.insert(
+            peer_b(),
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600),
+        );
 
         mgr.send_outbound_updates(&HashMap::new());
 
-        use crate::session::PeerCommand;
         use tokio::sync::mpsc::error::TryRecvError;
         assert!(
             matches!(peer_b_rx.try_recv(), Err(TryRecvError::Empty)),
@@ -3567,7 +3985,14 @@ mod tests {
 
         // Now register a new eBGP peer (peer_b) via RibCommand::PeerUp
         let (peer_b_tx, mut peer_b_rx) = mpsc::channel::<crate::session::PeerCommand>(16);
-        rib_tx.send(RibCommand::PeerUp { peer: peer_b(), sender: peer_b_tx, peer_info: make_peer_info(peer_b()) }).await.unwrap();
+        rib_tx
+            .send(RibCommand::PeerUp {
+                peer: peer_b(),
+                sender: peer_b_tx,
+                peer_info: make_peer_info(peer_b()),
+            })
+            .await
+            .unwrap();
 
         // Drive the RibManager run() for one iteration
         // We use a task here since run() owns the channel
@@ -3598,7 +4023,10 @@ mod tests {
         let (peer_b_tx, mut peer_b_rx) = mpsc::channel::<crate::session::PeerCommand>(16);
         mgr.peer_senders.insert(peer_b(), peer_b_tx);
         // Initialize MRAI state: set last flush to long ago so sends are not deferred
-        mgr.mrai_last_flush.insert(peer_b(), tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        mgr.mrai_last_flush.insert(
+            peer_b(),
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600),
+        );
         let prev = mgr.snapshot_adj_rib_out_prefixes();
         mgr.populate_adj_rib_out();
         mgr.send_outbound_updates(&prev);
@@ -3625,7 +4053,11 @@ mod tests {
         };
         let result = normalize_local_pref(route);
         let lp = result.attributes.iter().find_map(|a| {
-            if let PathAttribute::LocalPref(v) = a { Some(*v) } else { None }
+            if let PathAttribute::LocalPref(v) = a {
+                Some(*v)
+            } else {
+                None
+            }
         });
         assert_eq!(lp, Some(100u32), "eBGP route must have LocalPref=100 added");
     }
@@ -3642,12 +4074,27 @@ mod tests {
             rpki_validity: Default::default(),
         };
         let result = normalize_local_pref(route);
-        let lp_count = result.attributes.iter().filter(|a| matches!(a, PathAttribute::LocalPref(_))).count();
-        assert_eq!(lp_count, 1, "exactly one LocalPref must be present after normalization");
+        let lp_count = result
+            .attributes
+            .iter()
+            .filter(|a| matches!(a, PathAttribute::LocalPref(_)))
+            .count();
+        assert_eq!(
+            lp_count, 1,
+            "exactly one LocalPref must be present after normalization"
+        );
         let lp = result.attributes.iter().find_map(|a| {
-            if let PathAttribute::LocalPref(v) = a { Some(*v) } else { None }
+            if let PathAttribute::LocalPref(v) = a {
+                Some(*v)
+            } else {
+                None
+            }
         });
-        assert_eq!(lp, Some(100), "LocalPref must be reset to 100 for eBGP routes");
+        assert_eq!(
+            lp,
+            Some(100),
+            "LocalPref must be reset to 100 for eBGP routes"
+        );
     }
 
     #[test]
@@ -3655,7 +4102,10 @@ mod tests {
         let route = Route {
             prefix: Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap(),
             attributes: vec![PathAttribute::LocalPref(200)],
-            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            source: RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
             is_stale: false,
@@ -3663,7 +4113,11 @@ mod tests {
         };
         let result = normalize_local_pref(route);
         let lp = result.attributes.iter().find_map(|a| {
-            if let PathAttribute::LocalPref(v) = a { Some(*v) } else { None }
+            if let PathAttribute::LocalPref(v) = a {
+                Some(*v)
+            } else {
+                None
+            }
         });
         assert_eq!(lp, Some(200), "iBGP LocalPref must be preserved unchanged");
     }
@@ -3673,7 +4127,10 @@ mod tests {
         let route = Route {
             prefix: Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap(),
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
-            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            source: RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
             is_stale: false,
@@ -3681,24 +4138,40 @@ mod tests {
         };
         let result = normalize_local_pref(route);
         let lp = result.attributes.iter().find_map(|a| {
-            if let PathAttribute::LocalPref(v) = a { Some(*v) } else { None }
+            if let PathAttribute::LocalPref(v) = a {
+                Some(*v)
+            } else {
+                None
+            }
         });
-        assert!(lp.is_none(), "normalize must not add LocalPref to iBGP routes that lack it");
+        assert!(
+            lp.is_none(),
+            "normalize must not add LocalPref to iBGP routes that lack it"
+        );
     }
 
     // ── apply_ibgp_outbound_attrs tests ─────────────────────────────────────
 
     #[test]
     fn apply_ibgp_outbound_attrs_rewrites_next_hop() {
-        let route = make_minimal_route(vec![
-            PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
-        ]);
+        let route = make_minimal_route(vec![PathAttribute::NextHop("10.0.0.1".parse().unwrap())]);
         let local_addr: std::net::Ipv4Addr = "10.0.0.10".parse().unwrap();
         let result = apply_ibgp_outbound_attrs(route, local_addr);
-        let nh = result.attributes.iter().find_map(|a| {
-            if let PathAttribute::NextHop(ip) = a { Some(*ip) } else { None }
-        }).expect("NextHop must be present");
-        assert_eq!(nh, local_addr, "NextHop must be rewritten to local_address (next-hop-self)");
+        let nh = result
+            .attributes
+            .iter()
+            .find_map(|a| {
+                if let PathAttribute::NextHop(ip) = a {
+                    Some(*ip)
+                } else {
+                    None
+                }
+            })
+            .expect("NextHop must be present");
+        assert_eq!(
+            nh, local_addr,
+            "NextHop must be rewritten to local_address (next-hop-self)"
+        );
     }
 
     #[test]
@@ -3706,9 +4179,17 @@ mod tests {
         let route = make_minimal_route(vec![PathAttribute::Origin(Origin::Igp)]);
         let local_addr: std::net::Ipv4Addr = "10.0.0.10".parse().unwrap();
         let result = apply_ibgp_outbound_attrs(route, local_addr);
-        let nh = result.attributes.iter().find_map(|a| {
-            if let PathAttribute::NextHop(ip) = a { Some(*ip) } else { None }
-        }).expect("NextHop must be added when absent");
+        let nh = result
+            .attributes
+            .iter()
+            .find_map(|a| {
+                if let PathAttribute::NextHop(ip) = a {
+                    Some(*ip)
+                } else {
+                    None
+                }
+            })
+            .expect("NextHop must be added when absent");
         assert_eq!(nh, local_addr);
     }
 
@@ -3720,11 +4201,23 @@ mod tests {
         ]);
         let local_addr: std::net::Ipv4Addr = "10.0.0.10".parse().unwrap();
         let result = apply_ibgp_outbound_attrs(route, local_addr);
-        let as_path = result.attributes.iter().find_map(|a| {
-            if let PathAttribute::AsPath(p) = a { Some(p) } else { None }
-        }).expect("AsPath must be present");
+        let as_path = result
+            .attributes
+            .iter()
+            .find_map(|a| {
+                if let PathAttribute::AsPath(p) = a {
+                    Some(p)
+                } else {
+                    None
+                }
+            })
+            .expect("AsPath must be present");
         if let AsPathSegment::Sequence(asns) = &as_path.0[0] {
-            assert_eq!(asns, &vec![65001u32, 65002u32], "AS_PATH must not be modified for iBGP (IBG-02)");
+            assert_eq!(
+                asns,
+                &vec![65001u32, 65002u32],
+                "AS_PATH must not be modified for iBGP (IBG-02)"
+            );
         } else {
             panic!("expected Sequence segment");
         }
@@ -3739,9 +4232,17 @@ mod tests {
         let local_addr: std::net::Ipv4Addr = "10.0.0.10".parse().unwrap();
         let result = apply_ibgp_outbound_attrs(route, local_addr);
         let lp = result.attributes.iter().find_map(|a| {
-            if let PathAttribute::LocalPref(v) = a { Some(*v) } else { None }
+            if let PathAttribute::LocalPref(v) = a {
+                Some(*v)
+            } else {
+                None
+            }
         });
-        assert_eq!(lp, Some(150), "LocalPref must be preserved in iBGP outbound");
+        assert_eq!(
+            lp,
+            Some(150),
+            "LocalPref must be preserved in iBGP outbound"
+        );
     }
 
     // ── apply_ebgp_outbound_attrs LOCAL_PREF strip test ──────────────────────
@@ -3754,8 +4255,14 @@ mod tests {
         ]);
         let local_addr: std::net::Ipv4Addr = "10.0.0.5".parse().unwrap();
         let result = apply_ebgp_outbound_attrs(route, 65000, local_addr, true);
-        let has_lp = result.attributes.iter().any(|a| matches!(a, PathAttribute::LocalPref(_)));
-        assert!(!has_lp, "LocalPref MUST NOT be sent to eBGP peers (RFC 4271 §5.1.5)");
+        let has_lp = result
+            .attributes
+            .iter()
+            .any(|a| matches!(a, PathAttribute::LocalPref(_)));
+        assert!(
+            !has_lp,
+            "LocalPref MUST NOT be sent to eBGP peers (RFC 4271 §5.1.5)"
+        );
     }
 
     // ── iBGP split horizon tests ─────────────────────────────────────────────
@@ -3784,13 +4291,13 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP
@@ -3807,13 +4314,13 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -3823,7 +4330,7 @@ mod tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -3844,7 +4351,7 @@ mod tests {
                 PathAttribute::LocalPref(100),
             ],
             nlri: vec![prefix_10_24()],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
@@ -3852,7 +4359,10 @@ mod tests {
             peer_a(),
             update,
             make_peer_info(peer_a()),
-            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
         );
 
         // peer_b is iBGP — iBGP-learned route must NOT appear in adj_rib_out for peer_b
@@ -3887,13 +4397,13 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → eBGP with permit-all out
@@ -3910,33 +4420,31 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
-            route_maps: vec![
-                RouteMap {
-                    name: "PERMIT-ALL".to_string(),
-                    entries: vec![RouteMapEntry {
-                        seq: 10,
-                        action: PolicyAction::Permit,
-                        match_clauses: vec![],
-                        set_actions: vec![],
-                    }],
-                },
-            ],
+            route_maps: vec![RouteMap {
+                name: "PERMIT-ALL".to_string(),
+                entries: vec![RouteMapEntry {
+                    seq: 10,
+                    action: PolicyAction::Permit,
+                    match_clauses: vec![],
+                    set_actions: vec![],
+                }],
+            }],
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -3955,7 +4463,7 @@ mod tests {
                 PathAttribute::LocalPref(100),
             ],
             nlri: vec![prefix_10_24()],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
@@ -3963,13 +4471,18 @@ mod tests {
             peer_a(),
             update,
             make_peer_info(peer_a()),
-            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
         );
 
         // peer_b is eBGP with permit-all out → iBGP-learned route IS included
         let routes_b = mgr.adj_rib_out.get_routes(peer_b());
-        assert!(routes_b.is_some() && !routes_b.unwrap().is_empty(),
-            "iBGP-learned routes must be readvertised to eBGP peers");
+        assert!(
+            routes_b.is_some() && !routes_b.unwrap().is_empty(),
+            "iBGP-learned routes must be readvertised to eBGP peers"
+        );
         drop(tx);
     }
 
@@ -3996,13 +4509,13 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP (outbound target)
@@ -4019,33 +4532,31 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
-            route_maps: vec![
-                RouteMap {
-                    name: "PERMIT-ALL".to_string(),
-                    entries: vec![RouteMapEntry {
-                        seq: 10,
-                        action: PolicyAction::Permit,
-                        match_clauses: vec![],
-                        set_actions: vec![],
-                    }],
-                },
-            ],
+            route_maps: vec![RouteMap {
+                name: "PERMIT-ALL".to_string(),
+                entries: vec![RouteMapEntry {
+                    seq: 10,
+                    action: PolicyAction::Permit,
+                    match_clauses: vec![],
+                    set_actions: vec![],
+                }],
+            }],
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -4064,7 +4575,7 @@ mod tests {
                 PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
             ],
             nlri: vec![prefix_10_24()],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
@@ -4076,10 +4587,19 @@ mod tests {
         );
 
         // adj_rib_out for iBGP peer_b must include LocalPref attribute
-        let routes_b = mgr.adj_rib_out.get_routes(peer_b()).expect("peer_b must have routes");
+        let routes_b = mgr
+            .adj_rib_out
+            .get_routes(peer_b())
+            .expect("peer_b must have routes");
         assert!(!routes_b.is_empty());
-        let has_lp = routes_b[0].attributes.iter().any(|a| matches!(a, PathAttribute::LocalPref(_)));
-        assert!(has_lp, "iBGP outbound route must include LocalPref attribute (IBG-04)");
+        let has_lp = routes_b[0]
+            .attributes
+            .iter()
+            .any(|a| matches!(a, PathAttribute::LocalPref(_)));
+        assert!(
+            has_lp,
+            "iBGP outbound route must include LocalPref attribute (IBG-04)"
+        );
         drop(tx);
     }
 
@@ -4109,13 +4629,13 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
                 },
                 PeerConfig {
                     address: "10.0.0.2".parse().unwrap(), // peer_b → iBGP non-client
@@ -4132,13 +4652,13 @@ mod tests {
                     enable_ipv6: false,
                     interface_index: None,
                     admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
@@ -4148,7 +4668,7 @@ mod tests {
             cluster_id: Some("10.0.0.100".parse().unwrap()),
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -4171,7 +4691,7 @@ mod tests {
                 PathAttribute::OriginatorId("10.0.0.1".parse().unwrap()),
             ],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
@@ -4179,11 +4699,20 @@ mod tests {
             peer_a(),
             update,
             make_peer_info(peer_a()),
-            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::new(10, 0, 0, 1) },
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::new(10, 0, 0, 1),
+            },
         );
         let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
-        assert!(routes.is_empty(), "RR-04: route with own ORIGINATOR_ID must be dropped");
-        assert!(mgr.loc_rib.best_for_prefix(&prefix).is_none(), "loc_rib must be empty");
+        assert!(
+            routes.is_empty(),
+            "RR-04: route with own ORIGINATOR_ID must be dropped"
+        );
+        assert!(
+            mgr.loc_rib.best_for_prefix(&prefix).is_none(),
+            "loc_rib must be empty"
+        );
         drop(tx);
     }
 
@@ -4201,7 +4730,7 @@ mod tests {
                 PathAttribute::ClusterList(vec!["10.0.0.100".parse().unwrap()]),
             ],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
@@ -4209,10 +4738,16 @@ mod tests {
             peer_a(),
             update,
             make_peer_info(peer_a()),
-            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::new(10, 0, 0, 1) },
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::new(10, 0, 0, 1),
+            },
         );
         let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
-        assert!(routes.is_empty(), "RR-05: route with own cluster_id in CLUSTER_LIST must be dropped");
+        assert!(
+            routes.is_empty(),
+            "RR-05: route with own cluster_id in CLUSTER_LIST must be dropped"
+        );
         drop(tx);
     }
 
@@ -4232,8 +4767,10 @@ mod tests {
             is_stale: false,
             rpki_validity: Default::default(),
         };
-        assert!(should_reflect(&route, target_ip, &config),
-            "eBGP-sourced route must be reflected to non-client");
+        assert!(
+            should_reflect(&route, target_ip, &config),
+            "eBGP-sourced route must be reflected to non-client"
+        );
     }
 
     #[test]
@@ -4245,14 +4782,19 @@ mod tests {
             prefix: prefix_10_24(),
             attributes: vec![],
             // Source = peer_a (10.0.0.1) which is a client
-            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::new(10, 0, 0, 1) },
+            source: RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::new(10, 0, 0, 1),
+            },
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
             is_stale: false,
             rpki_validity: Default::default(),
         };
-        assert!(should_reflect(&route, target_ip, &config),
-            "client-sourced route must be reflected to non-client");
+        assert!(
+            should_reflect(&route, target_ip, &config),
+            "client-sourced route must be reflected to non-client"
+        );
     }
 
     #[test]
@@ -4265,16 +4807,23 @@ mod tests {
             prefix: prefix_10_24(),
             attributes: vec![],
             // Source = peer_b (10.0.0.2) which is a non-client
-            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::new(10, 0, 0, 2) },
+            source: RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::new(10, 0, 0, 2),
+            },
             peer_info: make_peer_info(peer_b()),
             received_at: std::time::Instant::now(),
             is_stale: false,
             rpki_validity: Default::default(),
         };
-        assert!(should_reflect(&route, client_ip, &config),
-            "non-client-sourced route must be reflected to client");
-        assert!(!should_reflect(&route, nonclient_ip, &config),
-            "non-client-sourced route must NOT be reflected to non-client");
+        assert!(
+            should_reflect(&route, client_ip, &config),
+            "non-client-sourced route must be reflected to client"
+        );
+        assert!(
+            !should_reflect(&route, nonclient_ip, &config),
+            "non-client-sourced route must NOT be reflected to non-client"
+        );
     }
 
     // ── apply_rr_outbound_attrs tests ────────────────────────────────────────
@@ -4283,7 +4832,10 @@ mod tests {
         Route {
             prefix: prefix_10_24(),
             attributes: attrs,
-            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            source: RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
             peer_info: make_peer_info(peer_a()),
             received_at: std::time::Instant::now(),
             is_stale: false,
@@ -4297,9 +4849,12 @@ mod tests {
         let bgp_id: Ipv4Addr = "10.0.0.5".parse().unwrap();
         let cluster_id: Ipv4Addr = "10.0.0.100".parse().unwrap();
         let result = apply_rr_outbound_attrs(route, bgp_id, cluster_id);
-        assert!(result.attributes.iter().any(|a| matches!(a,
-            PathAttribute::OriginatorId(id) if *id == bgp_id
-        )), "ORIGINATOR_ID must be added when absent");
+        assert!(
+            result.attributes.iter().any(|a| matches!(a,
+                PathAttribute::OriginatorId(id) if *id == bgp_id
+            )),
+            "ORIGINATOR_ID must be added when absent"
+        );
     }
 
     #[test]
@@ -4310,10 +4865,22 @@ mod tests {
         let cluster_id: Ipv4Addr = "10.0.0.100".parse().unwrap();
         let result = apply_rr_outbound_attrs(route, bgp_id, cluster_id);
         // Must still be the original ID, not overwritten
-        let orig_ids: Vec<_> = result.attributes.iter().filter_map(|a| {
-            if let PathAttribute::OriginatorId(id) = a { Some(*id) } else { None }
-        }).collect();
-        assert_eq!(orig_ids, vec![existing_id], "ORIGINATOR_ID must not be overwritten");
+        let orig_ids: Vec<_> = result
+            .attributes
+            .iter()
+            .filter_map(|a| {
+                if let PathAttribute::OriginatorId(id) = a {
+                    Some(*id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            orig_ids,
+            vec![existing_id],
+            "ORIGINATOR_ID must not be overwritten"
+        );
     }
 
     #[test]
@@ -4323,7 +4890,11 @@ mod tests {
         let bgp_id: Ipv4Addr = "10.0.0.5".parse().unwrap();
         let own_cluster: Ipv4Addr = "10.0.0.100".parse().unwrap();
         let result = apply_rr_outbound_attrs(route, bgp_id, own_cluster);
-        if let Some(PathAttribute::ClusterList(ids)) = result.attributes.iter().find(|a| matches!(a, PathAttribute::ClusterList(_))) {
+        if let Some(PathAttribute::ClusterList(ids)) = result
+            .attributes
+            .iter()
+            .find(|a| matches!(a, PathAttribute::ClusterList(_)))
+        {
             assert_eq!(ids[0], own_cluster, "own cluster_id must be prepended");
             assert_eq!(ids[1], existing_cluster, "existing entry must follow");
         } else {
@@ -4337,9 +4908,11 @@ mod tests {
         let bgp_id: Ipv4Addr = "10.0.0.5".parse().unwrap();
         let own_cluster: Ipv4Addr = "10.0.0.100".parse().unwrap();
         let result = apply_rr_outbound_attrs(route, bgp_id, own_cluster);
-        let has_cluster_list = result.attributes.iter().any(|a| matches!(a,
-            PathAttribute::ClusterList(ids) if ids == &vec![own_cluster]
-        ));
+        let has_cluster_list = result.attributes.iter().any(|a| {
+            matches!(a,
+                PathAttribute::ClusterList(ids) if ids == &vec![own_cluster]
+            )
+        });
         assert!(has_cluster_list, "ClusterList must be created when absent");
     }
 
@@ -4353,8 +4926,14 @@ mod tests {
         ]);
         let local_addr: std::net::Ipv4Addr = "10.0.0.2".parse().unwrap();
         let result = apply_ebgp_outbound_attrs(route, 65000, local_addr, true);
-        let has_orig = result.attributes.iter().any(|a| matches!(a, PathAttribute::OriginatorId(_)));
-        assert!(!has_orig, "ORIGINATOR_ID must be stripped from eBGP outbound");
+        let has_orig = result
+            .attributes
+            .iter()
+            .any(|a| matches!(a, PathAttribute::OriginatorId(_)));
+        assert!(
+            !has_orig,
+            "ORIGINATOR_ID must be stripped from eBGP outbound"
+        );
     }
 
     #[test]
@@ -4365,7 +4944,10 @@ mod tests {
         ]);
         let local_addr: std::net::Ipv4Addr = "10.0.0.2".parse().unwrap();
         let result = apply_ebgp_outbound_attrs(route, 65000, local_addr, true);
-        let has_cl = result.attributes.iter().any(|a| matches!(a, PathAttribute::ClusterList(_)));
+        let has_cl = result
+            .attributes
+            .iter()
+            .any(|a| matches!(a, PathAttribute::ClusterList(_)));
         assert!(!has_cl, "CLUSTER_LIST must be stripped from eBGP outbound");
     }
 
@@ -4382,7 +4964,10 @@ mod tests {
         ]);
         let result = apply_ebgp_outbound_attrs(route, 65000, "10.0.0.2".parse().unwrap(), true);
         assert!(
-            result.attributes.iter().any(|a| matches!(a, PathAttribute::AtomicAggregate)),
+            result
+                .attributes
+                .iter()
+                .any(|a| matches!(a, PathAttribute::AtomicAggregate)),
             "AtomicAggregate must survive apply_ebgp_outbound_attrs"
         );
     }
@@ -4394,11 +4979,17 @@ mod tests {
             PathAttribute::Origin(Origin::Igp),
             PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
             PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
-            PathAttribute::Aggregator { asn: 65001, addr: "10.0.0.1".parse().unwrap() },
+            PathAttribute::Aggregator {
+                asn: 65001,
+                addr: "10.0.0.1".parse().unwrap(),
+            },
         ]);
         let result = apply_ebgp_outbound_attrs(route, 65000, "10.0.0.2".parse().unwrap(), true);
         assert!(
-            result.attributes.iter().any(|a| matches!(a, PathAttribute::Aggregator { asn: 65001, .. })),
+            result
+                .attributes
+                .iter()
+                .any(|a| matches!(a, PathAttribute::Aggregator { asn: 65001, .. })),
             "Aggregator must survive apply_ebgp_outbound_attrs with asn=65001"
         );
     }
@@ -4414,7 +5005,10 @@ mod tests {
         ]);
         let result = apply_ibgp_outbound_attrs(route, "10.0.0.2".parse().unwrap());
         assert!(
-            result.attributes.iter().any(|a| matches!(a, PathAttribute::AtomicAggregate)),
+            result
+                .attributes
+                .iter()
+                .any(|a| matches!(a, PathAttribute::AtomicAggregate)),
             "AtomicAggregate must survive apply_ibgp_outbound_attrs"
         );
     }
@@ -4426,11 +5020,17 @@ mod tests {
             PathAttribute::Origin(Origin::Igp),
             PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
             PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
-            PathAttribute::Aggregator { asn: 65001, addr: "10.0.0.1".parse().unwrap() },
+            PathAttribute::Aggregator {
+                asn: 65001,
+                addr: "10.0.0.1".parse().unwrap(),
+            },
         ]);
         let result = apply_ibgp_outbound_attrs(route, "10.0.0.2".parse().unwrap());
         assert!(
-            result.attributes.iter().any(|a| matches!(a, PathAttribute::Aggregator { asn: 65001, .. })),
+            result
+                .attributes
+                .iter()
+                .any(|a| matches!(a, PathAttribute::Aggregator { asn: 65001, .. })),
             "Aggregator must survive apply_ibgp_outbound_attrs with asn=65001"
         );
     }
@@ -4444,13 +5044,26 @@ mod tests {
             PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
             PathAttribute::NextHop("10.0.0.1".parse().unwrap()),
             PathAttribute::As4Path(AsPath(vec![AsPathSegment::Sequence(vec![131072])])),
-            PathAttribute::As4Aggregator { asn: 131072, addr: "10.0.0.1".parse().unwrap() },
+            PathAttribute::As4Aggregator {
+                asn: 131072,
+                addr: "10.0.0.1".parse().unwrap(),
+            },
         ]);
         let result = apply_ebgp_outbound_attrs(route, 65000, "10.0.0.2".parse().unwrap(), true);
-        assert!(!result.attributes.iter().any(|a| matches!(a, PathAttribute::As4Path(_))),
-            "As4Path must be stripped for 4-byte-capable peer");
-        assert!(!result.attributes.iter().any(|a| matches!(a, PathAttribute::As4Aggregator { .. })),
-            "As4Aggregator must be stripped for 4-byte-capable peer");
+        assert!(
+            !result
+                .attributes
+                .iter()
+                .any(|a| matches!(a, PathAttribute::As4Path(_))),
+            "As4Path must be stripped for 4-byte-capable peer"
+        );
+        assert!(
+            !result
+                .attributes
+                .iter()
+                .any(|a| matches!(a, PathAttribute::As4Aggregator { .. })),
+            "As4Aggregator must be stripped for 4-byte-capable peer"
+        );
     }
 
     #[test]
@@ -4462,19 +5075,24 @@ mod tests {
             PathAttribute::As4Path(AsPath(vec![AsPathSegment::Sequence(vec![131072])])),
         ]);
         let result = apply_ebgp_outbound_attrs(route, 65000, "10.0.0.2".parse().unwrap(), false);
-        assert!(result.attributes.iter().any(|a| matches!(a, PathAttribute::As4Path(_))),
-            "As4Path must be preserved for 2-byte peer");
+        assert!(
+            result
+                .attributes
+                .iter()
+                .any(|a| matches!(a, PathAttribute::As4Path(_))),
+            "As4Path must be preserved for 2-byte peer"
+        );
     }
 }
 
 #[cfg(test)]
 mod soft_reconfig_tests {
     use super::*;
-    use std::net::SocketAddr;
+    use crate::bgp::attributes::{AsPath, AsPathSegment, Origin, PathAttribute};
+    use crate::config::types::{PeerConfig, PolicyAction, RouteMap, RouteMapEntry, RouterConfig};
+    use crate::rib::types::{PeerInfo, Route, RouteSource};
     use ipnetwork::Ipv4Network;
-    use crate::rib::types::{Route, RouteSource, PeerInfo};
-    use crate::bgp::attributes::{PathAttribute, Origin, AsPath, AsPathSegment};
-    use crate::config::types::{RouterConfig, PeerConfig, RouteMap, RouteMapEntry, PolicyAction};
+    use std::net::SocketAddr;
     use std::time::Instant;
     use tokio::sync::mpsc;
 
@@ -4506,13 +5124,13 @@ mod soft_reconfig_tests {
                 enable_ipv6: false,
                 interface_index: None,
                 admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: None,
+                add_path_send: false,
+                add_path_receive: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -4529,7 +5147,7 @@ mod soft_reconfig_tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -4556,13 +5174,13 @@ mod soft_reconfig_tests {
                 enable_ipv6: false,
                 interface_index: None,
                 admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: None,
+                add_path_send: false,
+                add_path_receive: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -4579,7 +5197,7 @@ mod soft_reconfig_tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -4605,13 +5223,13 @@ mod soft_reconfig_tests {
                 peer_supports_enhanced_route_refresh: false,
                 peer_supports_ipv6_unicast: false,
                 peer_bgp_role: None,
-            peer_add_path_send_ipv4: false,
-            peer_add_path_recv_ipv4: false,
-            peer_add_path_send_ipv6: false,
-            peer_add_path_recv_ipv6: false,
+                peer_add_path_send_ipv4: false,
+                peer_add_path_recv_ipv4: false,
+                peer_add_path_send_ipv6: false,
+                peer_add_path_recv_ipv6: false,
             },
             received_at: Instant::now(),
-                is_stale: false,
+            is_stale: false,
             rpki_validity: Default::default(),
         }
     }
@@ -4631,8 +5249,10 @@ mod soft_reconfig_tests {
         // Switch to PERMIT-ALL via soft reconfig
         mgr.handle_soft_reconfig(make_permit_all_config());
         // Route should now be in Loc-RIB
-        assert!(mgr.loc_rib.best_for_prefix(&prefix()).is_some(),
-            "route should appear in loc_rib after soft_reconfig to PERMIT-ALL");
+        assert!(
+            mgr.loc_rib.best_for_prefix(&prefix()).is_some(),
+            "route should appear in loc_rib after soft_reconfig to PERMIT-ALL"
+        );
     }
 
     #[test]
@@ -4644,8 +5264,10 @@ mod soft_reconfig_tests {
         assert!(mgr.loc_rib.best_for_prefix(&prefix()).is_some());
         // Switch to DENY-ALL
         mgr.handle_soft_reconfig(make_deny_all_config());
-        assert!(mgr.loc_rib.best_for_prefix(&prefix()).is_none(),
-            "route should be removed from loc_rib after soft_reconfig to DENY-ALL");
+        assert!(
+            mgr.loc_rib.best_for_prefix(&prefix()).is_none(),
+            "route should be removed from loc_rib after soft_reconfig to DENY-ALL"
+        );
     }
 
     #[test]
@@ -4659,10 +5281,11 @@ mod soft_reconfig_tests {
         assert!(mgr.loc_rib.best_for_prefix(&prefix()).is_some());
         // Verify by running another soft_reconfig with same PERMIT config — route stays
         mgr.handle_soft_reconfig(make_permit_all_config());
-        assert!(mgr.loc_rib.best_for_prefix(&prefix()).is_some(),
-            "route should persist after second PERMIT-ALL reconfig");
+        assert!(
+            mgr.loc_rib.best_for_prefix(&prefix()).is_some(),
+            "route should persist after second PERMIT-ALL reconfig"
+        );
     }
-
 }
 
 // ── RFC 2918 / 7313 route_refresh handler tests ──────────────────────────────
@@ -4670,15 +5293,15 @@ mod soft_reconfig_tests {
 #[cfg(test)]
 mod route_refresh_tests {
     use super::*;
+    use crate::bgp::attributes::{Origin, PathAttribute};
+    use crate::bgp::messages::BgpMessage;
+    use crate::config::types::RouterConfig;
+    use crate::rib::types::{PeerInfo, Route, RouteSource};
+    use crate::session::PeerCommand;
+    use ipnetwork::Ipv4Network;
     use std::net::SocketAddr;
     use std::time::Instant;
-    use ipnetwork::Ipv4Network;
     use tokio::sync::mpsc;
-    use crate::rib::types::{Route, RouteSource, PeerInfo};
-    use crate::bgp::attributes::{PathAttribute, Origin};
-    use crate::config::types::RouterConfig;
-    use crate::session::PeerCommand;
-    use crate::bgp::messages::BgpMessage;
 
     fn rr_peer() -> SocketAddr {
         "10.0.0.5:179".parse().unwrap()
@@ -4701,7 +5324,7 @@ mod route_refresh_tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -4750,13 +5373,13 @@ mod route_refresh_tests {
                 peer_supports_enhanced_route_refresh: false,
                 peer_supports_ipv6_unicast: false,
                 peer_bgp_role: None,
-            peer_add_path_send_ipv4: false,
-            peer_add_path_recv_ipv4: false,
-            peer_add_path_send_ipv6: false,
-            peer_add_path_recv_ipv6: false,
+                peer_add_path_send_ipv4: false,
+                peer_add_path_recv_ipv4: false,
+                peer_add_path_send_ipv6: false,
+                peer_add_path_recv_ipv6: false,
             },
             received_at: Instant::now(),
-                is_stale: false,
+            is_stale: false,
             rpki_validity: Default::default(),
         }
     }
@@ -4772,8 +5395,12 @@ mod route_refresh_tests {
             msgs.push(m);
         }
 
-        assert_eq!(msgs.len(), 3,
-            "empty adj_rib_out -> BoRR + EoRR + End-of-RIB = 3 messages, got {}", msgs.len());
+        assert_eq!(
+            msgs.len(),
+            3,
+            "empty adj_rib_out -> BoRR + EoRR + End-of-RIB = 3 messages, got {}",
+            msgs.len()
+        );
 
         // msg[0] = BoRR (subtype=1)
         match &msgs[0] {
@@ -4792,7 +5419,10 @@ mod route_refresh_tests {
         // msg[2] = End-of-RIB (empty UPDATE)
         match &msgs[2] {
             PeerCommand::SendUpdate(BgpMessage::Update(buf)) => {
-                assert!(!buf.is_empty(), "End-of-RIB UPDATE buffer must not be empty");
+                assert!(
+                    !buf.is_empty(),
+                    "End-of-RIB UPDATE buffer must not be empty"
+                );
             }
             other => panic!("expected Update (End-of-RIB), got {:?}", other),
         }
@@ -4802,7 +5432,8 @@ mod route_refresh_tests {
     async fn route_refresh_received_with_routes_sends_borr_updates_eorr_end_of_rib() {
         let (mut mgr, mut peer_rx) = make_mgr_with_peer(true);
         let prefix: Ipv4Network = "10.1.0.0/24".parse().unwrap();
-        mgr.adj_rib_out.set_routes(rr_peer(), vec![make_route(prefix)]);
+        mgr.adj_rib_out
+            .set_routes(rr_peer(), vec![make_route(prefix)]);
         mgr.handle_route_refresh_received(rr_peer());
 
         let mut msgs = Vec::new();
@@ -4811,8 +5442,11 @@ mod route_refresh_tests {
         }
 
         // Expect: BoRR + at least 1 UPDATE + EoRR + End-of-RIB = at least 4
-        assert!(msgs.len() >= 4,
-            "BoRR + UPDATE(s) + EoRR + End-of-RIB expected, got {}", msgs.len());
+        assert!(
+            msgs.len() >= 4,
+            "BoRR + UPDATE(s) + EoRR + End-of-RIB expected, got {}",
+            msgs.len()
+        );
 
         // First = BoRR
         match &msgs[0] {
@@ -4840,12 +5474,21 @@ mod route_refresh_tests {
     fn soft_reconfig_in_capable_peer_sends_route_refresh() {
         let (mgr, mut peer_rx) = make_mgr_with_peer(true);
         let result = mgr.handle_soft_reconfig_in(rr_peer());
-        assert!(result.is_ok(), "capable peer should succeed, got {:?}", result);
+        assert!(
+            result.is_ok(),
+            "capable peer should succeed, got {:?}",
+            result
+        );
 
-        let msg = peer_rx.try_recv().expect("should have received a RouteRefresh message");
+        let msg = peer_rx
+            .try_recv()
+            .expect("should have received a RouteRefresh message");
         match msg {
             PeerCommand::SendUpdate(BgpMessage::RouteRefresh(rr)) => {
-                assert_eq!(rr.subtype, 0, "SoftReconfigIn sends normal ROUTE-REFRESH (subtype=0)");
+                assert_eq!(
+                    rr.subtype, 0,
+                    "SoftReconfigIn sends normal ROUTE-REFRESH (subtype=0)"
+                );
                 assert_eq!(rr.afi, 1, "AFI must be 1 (IPv4)");
                 assert_eq!(rr.safi, 1, "SAFI must be 1 (unicast)");
             }
@@ -4858,7 +5501,10 @@ mod route_refresh_tests {
         let (mgr, mut peer_rx) = make_mgr_with_peer(false);
         let result = mgr.handle_soft_reconfig_in(rr_peer());
         assert!(result.is_err(), "non-capable peer must return Err");
-        assert!(peer_rx.try_recv().is_err(), "no message should be sent to non-capable peer");
+        assert!(
+            peer_rx.try_recv().is_err(),
+            "no message should be sent to non-capable peer"
+        );
     }
 
     #[test]
@@ -4867,7 +5513,6 @@ mod route_refresh_tests {
         let result = mgr.handle_soft_reconfig_in(unknown_peer());
         assert!(result.is_err(), "unknown peer must return Err");
     }
-
 }
 
 // ── MRAI (Minimum Route Advertisement Interval) tests ────────────────────────
@@ -4875,16 +5520,16 @@ mod route_refresh_tests {
 #[cfg(test)]
 mod mrai_tests {
     use super::*;
+    use crate::bgp::attributes::{Origin, PathAttribute};
+    use crate::bgp::update::ParsedUpdate;
+    use crate::config::types::{PeerConfig, PolicyAction, RouteMap, RouteMapEntry};
+    use crate::rib::types::{PeerInfo, Route, RouteSource};
+    use ipnetwork::Ipv4Network;
     use std::net::{Ipv4Addr, SocketAddr};
     use std::str::FromStr;
     use std::time::Instant as StdInstant;
-    use tokio::time::Instant;
     use tokio::sync::mpsc;
-    use ipnetwork::Ipv4Network;
-    use crate::bgp::attributes::{PathAttribute, Origin};
-    use crate::bgp::update::ParsedUpdate;
-    use crate::rib::types::{Route, RouteSource, PeerInfo};
-    use crate::config::types::{PeerConfig, PolicyAction, RouteMap, RouteMapEntry};
+    use tokio::time::Instant;
 
     fn peer_a() -> SocketAddr {
         SocketAddr::from_str("10.0.0.1:179").unwrap()
@@ -4918,31 +5563,29 @@ mod mrai_tests {
             router_id: "10.0.0.3".parse().unwrap(),
             local_as: 65000,
             hold_time: 90,
-            peers: vec![
-                PeerConfig {
-                    address: "10.0.0.1".parse().unwrap(),
-                    remote_as: 65001, // eBGP
-                    hold_time: 90,
-                    inbound_route_map: None,
-                    outbound_route_map: None,
-                    local_address: None,
-                    rr_client: false,
-                    connect_retry_interval: 30,
-                    mrai_interval,
-                    password: None,
-                    stalepath_time: None,
-                    enable_ipv6: false,
-                    interface_index: None,
-                    admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
-                },
-            ],
+            peers: vec![PeerConfig {
+                address: "10.0.0.1".parse().unwrap(),
+                remote_as: 65001, // eBGP
+                hold_time: 90,
+                inbound_route_map: None,
+                outbound_route_map: None,
+                local_address: None,
+                rr_client: false,
+                connect_retry_interval: 30,
+                mrai_interval,
+                password: None,
+                stalepath_time: None,
+                enable_ipv6: false,
+                interface_index: None,
+                admin_down: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: None,
+                add_path_send: false,
+                add_path_receive: false,
+            }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
             route_maps: vec![],
@@ -4950,7 +5593,7 @@ mod mrai_tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -4963,31 +5606,29 @@ mod mrai_tests {
             router_id: "10.0.0.3".parse().unwrap(),
             local_as: 65000,
             hold_time: 90,
-            peers: vec![
-                PeerConfig {
-                    address: "10.0.0.1".parse().unwrap(),
-                    remote_as: 65000, // iBGP
-                    hold_time: 90,
-                    inbound_route_map: None,
-                    outbound_route_map: None,
-                    local_address: None,
-                    rr_client: false,
-                    connect_retry_interval: 30,
-                    mrai_interval,
-                    password: None,
-                    stalepath_time: None,
-                    enable_ipv6: false,
-                    interface_index: None,
-                    admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
-                },
-            ],
+            peers: vec![PeerConfig {
+                address: "10.0.0.1".parse().unwrap(),
+                remote_as: 65000, // iBGP
+                hold_time: 90,
+                inbound_route_map: None,
+                outbound_route_map: None,
+                local_address: None,
+                rr_client: false,
+                connect_retry_interval: 30,
+                mrai_interval,
+                password: None,
+                stalepath_time: None,
+                enable_ipv6: false,
+                interface_index: None,
+                admin_down: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: None,
+                add_path_send: false,
+                add_path_receive: false,
+            }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
             route_maps: vec![],
@@ -4995,7 +5636,7 @@ mod mrai_tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -5007,8 +5648,11 @@ mod mrai_tests {
         let (tx, rx) = mpsc::channel(16);
         let mgr = RibManager::new(rx, mrai_config_ebgp_peer_a(None));
         let addr = peer_a();
-        assert_eq!(mgr.effective_mrai(&addr), Duration::from_secs(30),
-            "eBGP peer with no mrai_interval should default to 30s RFC MRAI");
+        assert_eq!(
+            mgr.effective_mrai(&addr),
+            Duration::from_secs(30),
+            "eBGP peer with no mrai_interval should default to 30s RFC MRAI"
+        );
         drop(tx);
     }
 
@@ -5017,8 +5661,11 @@ mod mrai_tests {
         let (tx, rx) = mpsc::channel(16);
         let mgr = RibManager::new(rx, mrai_config_ibgp_peer_a(None));
         let addr = peer_a();
-        assert_eq!(mgr.effective_mrai(&addr), Duration::from_secs(5),
-            "iBGP peer with no mrai_interval should default to 5s RFC MRAI");
+        assert_eq!(
+            mgr.effective_mrai(&addr),
+            Duration::from_secs(5),
+            "iBGP peer with no mrai_interval should default to 5s RFC MRAI"
+        );
         drop(tx);
     }
 
@@ -5027,8 +5674,11 @@ mod mrai_tests {
         let (tx, rx) = mpsc::channel(16);
         let mgr = RibManager::new(rx, mrai_config_ebgp_peer_a(Some(10)));
         let addr = peer_a();
-        assert_eq!(mgr.effective_mrai(&addr), Duration::from_secs(10),
-            "mrai_interval=10 should return 10s regardless of eBGP/iBGP");
+        assert_eq!(
+            mgr.effective_mrai(&addr),
+            Duration::from_secs(10),
+            "mrai_interval=10 should return 10s regardless of eBGP/iBGP"
+        );
         drop(tx);
     }
 
@@ -5037,8 +5687,11 @@ mod mrai_tests {
         let (tx, rx) = mpsc::channel(16);
         let mgr = RibManager::new(rx, mrai_config_ibgp_peer_a(Some(15)));
         let addr = peer_a();
-        assert_eq!(mgr.effective_mrai(&addr), Duration::from_secs(15),
-            "iBGP peer with mrai_interval=15 should return 15s");
+        assert_eq!(
+            mgr.effective_mrai(&addr),
+            Duration::from_secs(15),
+            "iBGP peer with mrai_interval=15 should return 15s"
+        );
         drop(tx);
     }
 
@@ -5051,31 +5704,29 @@ mod mrai_tests {
             router_id: "10.0.0.3".parse().unwrap(),
             local_as: 65000,
             hold_time: 90,
-            peers: vec![
-                PeerConfig {
-                    address: "10.0.0.1".parse().unwrap(),
-                    remote_as: 65001, // eBGP
-                    hold_time: 90,
-                    inbound_route_map: Some("PERMIT-ALL".to_string()),
-                    outbound_route_map: Some("PERMIT-ALL".to_string()),
-                    local_address: None,
-                    rr_client: false,
-                    connect_retry_interval: 30,
-                    mrai_interval: Some(30), // 30s MRAI
-                    password: None,
-                    stalepath_time: None,
-                    enable_ipv6: false,
-                    interface_index: None,
-                    admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
-                },
-            ],
+            peers: vec![PeerConfig {
+                address: "10.0.0.1".parse().unwrap(),
+                remote_as: 65001, // eBGP
+                hold_time: 90,
+                inbound_route_map: Some("PERMIT-ALL".to_string()),
+                outbound_route_map: Some("PERMIT-ALL".to_string()),
+                local_address: None,
+                rr_client: false,
+                connect_retry_interval: 30,
+                mrai_interval: Some(30), // 30s MRAI
+                password: None,
+                stalepath_time: None,
+                enable_ipv6: false,
+                interface_index: None,
+                admin_down: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: None,
+                add_path_send: false,
+                add_path_receive: false,
+            }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
             route_maps: vec![RouteMap {
@@ -5091,7 +5742,7 @@ mod mrai_tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -5113,7 +5764,7 @@ mod mrai_tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix_10_24()],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
@@ -5125,18 +5776,27 @@ mod mrai_tests {
         );
 
         // mrai_pending should be true — announcement was deferred
-        assert_eq!(mgr.mrai_pending.get(&peer_a()), Some(&true),
-            "MRAI timer not elapsed — peer must be marked as pending");
+        assert_eq!(
+            mgr.mrai_pending.get(&peer_a()),
+            Some(&true),
+            "MRAI timer not elapsed — peer must be marked as pending"
+        );
 
         // No UPDATE announcements should have been dispatched to the peer channel
         let msgs: Vec<_> = std::iter::from_fn(|| peer_rx.try_recv().ok()).collect();
         let has_announcement = msgs.iter().any(|m| {
-            matches!(m, crate::session::PeerCommand::SendUpdate(
-                crate::bgp::messages::BgpMessage::Update(_)
-            ))
+            matches!(
+                m,
+                crate::session::PeerCommand::SendUpdate(crate::bgp::messages::BgpMessage::Update(
+                    _
+                ))
+            )
         });
-        assert!(!has_announcement,
-            "No announcement UPDATE should be sent while MRAI timer is active; got {} msgs", msgs.len());
+        assert!(
+            !has_announcement,
+            "No announcement UPDATE should be sent while MRAI timer is active; got {} msgs",
+            msgs.len()
+        );
 
         drop(tx);
     }
@@ -5149,31 +5809,29 @@ mod mrai_tests {
             router_id: "10.0.0.3".parse().unwrap(),
             local_as: 65000,
             hold_time: 90,
-            peers: vec![
-                PeerConfig {
-                    address: "10.0.0.1".parse().unwrap(),
-                    remote_as: 65001,
-                    hold_time: 90,
-                    inbound_route_map: Some("PERMIT-ALL".to_string()),
-                    outbound_route_map: Some("PERMIT-ALL".to_string()),
-                    local_address: None,
-                    rr_client: false,
-                    connect_retry_interval: 30,
-                    mrai_interval: Some(1), // very short MRAI for testing
-                    password: None,
-                    stalepath_time: None,
-                    enable_ipv6: false,
-                    interface_index: None,
-                    admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
-                },
-            ],
+            peers: vec![PeerConfig {
+                address: "10.0.0.1".parse().unwrap(),
+                remote_as: 65001,
+                hold_time: 90,
+                inbound_route_map: Some("PERMIT-ALL".to_string()),
+                outbound_route_map: Some("PERMIT-ALL".to_string()),
+                local_address: None,
+                rr_client: false,
+                connect_retry_interval: 30,
+                mrai_interval: Some(1), // very short MRAI for testing
+                password: None,
+                stalepath_time: None,
+                enable_ipv6: false,
+                interface_index: None,
+                admin_down: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: None,
+                add_path_send: false,
+                add_path_receive: false,
+            }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
             route_maps: vec![RouteMap {
@@ -5189,7 +5847,7 @@ mod mrai_tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -5202,7 +5860,8 @@ mod mrai_tests {
         mgr.peer_senders.insert(peer_a(), peer_tx);
         mgr.peer_capabilities.insert(peer_a(), make_peer_info());
         // Set mrai_last_flush to long ago (timer has elapsed)
-        mgr.mrai_last_flush.insert(peer_a(), Instant::now() - Duration::from_secs(100));
+        mgr.mrai_last_flush
+            .insert(peer_a(), Instant::now() - Duration::from_secs(100));
         // Mark peer as pending (simulating that a previous update was deferred)
         mgr.mrai_pending.insert(peer_a(), true);
 
@@ -5213,7 +5872,7 @@ mod mrai_tests {
             source: RouteSource::Ebgp { remote_as: 65001 },
             peer_info: make_peer_info(),
             received_at: StdInstant::now(),
-                is_stale: false,
+            is_stale: false,
             rpki_validity: Default::default(),
         };
         mgr.adj_rib_out.set_routes(peer_a(), vec![route]);
@@ -5222,18 +5881,26 @@ mod mrai_tests {
         mgr.flush_mrai_pending();
 
         // pending should be cleared
-        assert_eq!(mgr.mrai_pending.get(&peer_a()), Some(&false),
-            "flush_mrai_pending must clear mrai_pending after sending");
+        assert_eq!(
+            mgr.mrai_pending.get(&peer_a()),
+            Some(&false),
+            "flush_mrai_pending must clear mrai_pending after sending"
+        );
 
         // At least one UPDATE should have been dispatched
         let msgs: Vec<_> = std::iter::from_fn(|| peer_rx.try_recv().ok()).collect();
         let has_update = msgs.iter().any(|m| {
-            matches!(m, crate::session::PeerCommand::SendUpdate(
-                crate::bgp::messages::BgpMessage::Update(_)
-            ))
+            matches!(
+                m,
+                crate::session::PeerCommand::SendUpdate(crate::bgp::messages::BgpMessage::Update(
+                    _
+                ))
+            )
         });
-        assert!(has_update,
-            "flush_mrai_pending must send UPDATE messages when timer has elapsed");
+        assert!(
+            has_update,
+            "flush_mrai_pending must send UPDATE messages when timer has elapsed"
+        );
 
         drop(tx);
     }
@@ -5246,31 +5913,29 @@ mod mrai_tests {
             router_id: "10.0.0.3".parse().unwrap(),
             local_as: 65000,
             hold_time: 90,
-            peers: vec![
-                PeerConfig {
-                    address: "10.0.0.1".parse().unwrap(),
-                    remote_as: 65001,
-                    hold_time: 90,
-                    inbound_route_map: Some("PERMIT-ALL".to_string()),
-                    outbound_route_map: Some("PERMIT-ALL".to_string()),
-                    local_address: None,
-                    rr_client: false,
-                    connect_retry_interval: 30,
-                    mrai_interval: Some(30), // 30s MRAI — long enough to block announcements
-                    password: None,
-                    stalepath_time: None,
-                    enable_ipv6: false,
-                    interface_index: None,
-                    admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
-                },
-            ],
+            peers: vec![PeerConfig {
+                address: "10.0.0.1".parse().unwrap(),
+                remote_as: 65001,
+                hold_time: 90,
+                inbound_route_map: Some("PERMIT-ALL".to_string()),
+                outbound_route_map: Some("PERMIT-ALL".to_string()),
+                local_address: None,
+                rr_client: false,
+                connect_retry_interval: 30,
+                mrai_interval: Some(30), // 30s MRAI — long enough to block announcements
+                password: None,
+                stalepath_time: None,
+                enable_ipv6: false,
+                interface_index: None,
+                admin_down: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: None,
+                add_path_send: false,
+                add_path_receive: false,
+            }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
             route_maps: vec![RouteMap {
@@ -5286,7 +5951,7 @@ mod mrai_tests {
             cluster_id: None,
             management_addr: None,
             always_compare_med: false,
-        restart_time: None,
+            restart_time: None,
             selection_deferral_time: None,
             is_restarting: false,
             rpki_cache: None,
@@ -5307,12 +5972,13 @@ mod mrai_tests {
             withdrawn: vec![],
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
             nlri: vec![prefix_10_24()],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
         mgr.handle_update(
-            peer_a(), update_add,
+            peer_a(),
+            update_add,
             make_peer_info(),
             RouteSource::Ebgp { remote_as: 65001 },
         );
@@ -5328,29 +5994,38 @@ mod mrai_tests {
             withdrawn: vec![prefix_10_24()],
             attributes: vec![],
             nlri: vec![],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
         mgr.handle_update(
-            peer_a(), update_withdraw,
+            peer_a(),
+            update_withdraw,
             make_peer_info(),
             RouteSource::Ebgp { remote_as: 65001 },
         );
 
         // Check messages — must contain a withdrawal UPDATE (withdrawn NLRI)
         let msgs: Vec<_> = std::iter::from_fn(|| peer_rx.try_recv().ok()).collect();
-        assert!(!msgs.is_empty(),
-            "Withdrawal must be sent immediately bypassing MRAI; no messages received");
+        assert!(
+            !msgs.is_empty(),
+            "Withdrawal must be sent immediately bypassing MRAI; no messages received"
+        );
 
         // At least one message should contain a withdrawal (non-empty message is sufficient
         // since encode_update with non-empty withdrawn generates a non-trivial UPDATE)
         let has_update = msgs.iter().any(|m| {
-            matches!(m, crate::session::PeerCommand::SendUpdate(
-                crate::bgp::messages::BgpMessage::Update(_)
-            ))
+            matches!(
+                m,
+                crate::session::PeerCommand::SendUpdate(crate::bgp::messages::BgpMessage::Update(
+                    _
+                ))
+            )
         });
-        assert!(has_update, "Must receive at least one UPDATE message for withdrawal");
+        assert!(
+            has_update,
+            "Must receive at least one UPDATE message for withdrawal"
+        );
 
         drop(tx);
     }
@@ -5361,14 +6036,14 @@ mod mrai_tests {
 #[cfg(test)]
 mod gr_tests {
     use super::*;
+    use crate::bgp::attributes::{Origin, PathAttribute};
+    use crate::config::types::{PeerConfig, RouterConfig};
+    use crate::rib::types::{PeerInfo, Route, RouteSource};
+    use ipnetwork::Ipv4Network;
     use std::net::{Ipv4Addr, SocketAddr};
     use std::str::FromStr;
-    use tokio::sync::mpsc;
-    use ipnetwork::Ipv4Network;
-    use crate::bgp::attributes::{PathAttribute, Origin};
-    use crate::rib::types::{PeerInfo, Route, RouteSource};
-    use crate::config::types::{RouterConfig, PeerConfig};
     use std::time::Instant;
+    use tokio::sync::mpsc;
 
     fn peer_a() -> SocketAddr {
         SocketAddr::from_str("10.0.0.1:179").unwrap()
@@ -5460,7 +6135,7 @@ mod gr_tests {
         let mut config = base_config();
         config.peers.push(PeerConfig {
             address: "10.0.0.1".parse().unwrap(), // peer_a IP
-            remote_as: 65000,                      // iBGP so routes pass RFC 8212
+            remote_as: 65000,                     // iBGP so routes pass RFC 8212
             hold_time: 90,
             inbound_route_map: None,
             outbound_route_map: None,
@@ -5484,7 +6159,8 @@ mod gr_tests {
         let mut mgr = RibManager::new(rx, config);
         // Simulate PeerUp: set gr_state=Normal and peer_capabilities
         mgr.gr_states.insert(peer_a(), GrState::Normal);
-        mgr.peer_capabilities.insert(peer_a(), make_gr_peer_info(peer_a()));
+        mgr.peer_capabilities
+            .insert(peer_a(), make_gr_peer_info(peer_a()));
         // Insert 2 routes via handle_update (iBGP passes RFC 8212)
         for pfx in &[prefix_10_24(), prefix_192_24()] {
             mgr.handle_update(
@@ -5493,12 +6169,15 @@ mod gr_tests {
                     withdrawn: vec![],
                     attributes: vec![PathAttribute::Origin(Origin::Igp)],
                     nlri: vec![*pfx],
-                
+
                     nlri_add_path: vec![],
                     withdrawn_add_path: vec![],
                 },
                 make_gr_peer_info(peer_a()),
-                RouteSource::Ibgp { remote_as: 65000, peer_addr: "10.0.0.1".parse().unwrap() },
+                RouteSource::Ibgp {
+                    remote_as: 65000,
+                    peer_addr: "10.0.0.1".parse().unwrap(),
+                },
             );
         }
         (mgr, tx)
@@ -5508,17 +6187,26 @@ mod gr_tests {
     fn test_gr_peer_down_retains_routes() {
         // GR-capable peer session drop retains routes as stale (not removed)
         let (mut mgr, _tx) = setup_mgr_with_gr_peer_and_routes();
-        assert_eq!(mgr.adj_rib_in.peer_routes(peer_a()).len(), 2,
-            "pre-condition: 2 routes inserted for peer_a");
+        assert_eq!(
+            mgr.adj_rib_in.peer_routes(peer_a()).len(),
+            2,
+            "pre-condition: 2 routes inserted for peer_a"
+        );
 
         mgr.handle_peer_down(peer_a());
 
         // Routes should still be in adj_rib_in
         let routes = mgr.adj_rib_in.peer_routes(peer_a());
-        assert_eq!(routes.len(), 2, "GR peer down must retain routes in adj_rib_in");
+        assert_eq!(
+            routes.len(),
+            2,
+            "GR peer down must retain routes in adj_rib_in"
+        );
         // All routes must be marked stale
-        assert!(routes.iter().all(|(_, _path_id, r)| r.is_stale),
-            "All retained routes must be marked stale");
+        assert!(
+            routes.iter().all(|(_, _path_id, r)| r.is_stale),
+            "All retained routes must be marked stale"
+        );
     }
 
     #[test]
@@ -5526,8 +6214,11 @@ mod gr_tests {
         // Non-GR peer session drop removes all routes immediately
         let (mut mgr, _tx) = make_rib_manager_no_channel();
         // Insert routes directly (no RFC 8212 gating needed — direct adj_rib_in insert)
-        mgr.adj_rib_in.insert(peer_a(), prefix_10_24(),
-            make_route_with_nh(peer_a(), prefix_10_24(), "10.0.0.1".parse().unwrap()));
+        mgr.adj_rib_in.insert(
+            peer_a(),
+            prefix_10_24(),
+            make_route_with_nh(peer_a(), prefix_10_24(), "10.0.0.1".parse().unwrap()),
+        );
         // peer_a is NOT in gr_states → NotCapable (default)
 
         mgr.handle_peer_down(peer_a());
@@ -5543,8 +6234,10 @@ mod gr_tests {
 
         mgr.handle_peer_down(peer_a());
 
-        assert!(mgr.stalepath_timers.contains_key(&peer_a()),
-            "stalepath timer must be started after GR peer down");
+        assert!(
+            mgr.stalepath_timers.contains_key(&peer_a()),
+            "stalepath timer must be started after GR peer down"
+        );
     }
 
     #[test]
@@ -5555,9 +6248,13 @@ mod gr_tests {
 
         mgr.handle_peer_down(peer_a());
 
-        assert!(matches!(mgr.gr_states.get(&peer_a()),
-            Some(GrState::StaleRetention { .. })),
-            "GR state must be StaleRetention after GR peer down");
+        assert!(
+            matches!(
+                mgr.gr_states.get(&peer_a()),
+                Some(GrState::StaleRetention { .. })
+            ),
+            "GR state must be StaleRetention after GR peer down"
+        );
     }
 
     #[test]
@@ -5571,8 +6268,14 @@ mod gr_tests {
         // (GR retains routes so other peers don't see them withdrawn)
         let loc_rib_has_10_24 = mgr.loc_rib.best_for_prefix(&prefix_10_24()).is_some();
         let loc_rib_has_192_24 = mgr.loc_rib.best_for_prefix(&prefix_192_24()).is_some();
-        assert!(loc_rib_has_10_24, "loc_rib must still have 10.0.0.0/24 after GR peer down");
-        assert!(loc_rib_has_192_24, "loc_rib must still have 192.168.0.0/24 after GR peer down");
+        assert!(
+            loc_rib_has_10_24,
+            "loc_rib must still have 10.0.0.0/24 after GR peer down"
+        );
+        assert!(
+            loc_rib_has_192_24,
+            "loc_rib must still have 192.168.0.0/24 after GR peer down"
+        );
     }
 
     #[test]
@@ -5580,15 +6283,23 @@ mod gr_tests {
         // EoR received clears stale marking on all routes from this peer
         let (mut mgr, _tx) = setup_mgr_with_gr_peer_and_routes();
         mgr.handle_peer_down(peer_a());
-        assert_eq!(mgr.adj_rib_in.stale_count_for_peer(peer_a()), 2,
-            "pre-condition: 2 stale routes after peer down");
+        assert_eq!(
+            mgr.adj_rib_in.stale_count_for_peer(peer_a()),
+            2,
+            "pre-condition: 2 stale routes after peer down"
+        );
 
         mgr.handle_eor_received(peer_a(), 1, 1);
 
-        assert_eq!(mgr.adj_rib_in.stale_count_for_peer(peer_a()), 0,
-            "EoR must clear all stale marks");
-        assert!(matches!(mgr.gr_states.get(&peer_a()), Some(GrState::Converged)),
-            "GR state must transition to Converged after EoR");
+        assert_eq!(
+            mgr.adj_rib_in.stale_count_for_peer(peer_a()),
+            0,
+            "EoR must clear all stale marks"
+        );
+        assert!(
+            matches!(mgr.gr_states.get(&peer_a()), Some(GrState::Converged)),
+            "GR state must transition to Converged after EoR"
+        );
     }
 
     #[test]
@@ -5599,8 +6310,10 @@ mod gr_tests {
 
         mgr.handle_eor_received(peer_a(), 1, 1);
 
-        assert!(!mgr.stalepath_timers.contains_key(&peer_a()),
-            "stalepath timer must be removed after EoR");
+        assert!(
+            !mgr.stalepath_timers.contains_key(&peer_a()),
+            "stalepath timer must be removed after EoR"
+        );
     }
 
     #[test]
@@ -5612,10 +6325,15 @@ mod gr_tests {
         // Must not panic; stalepath_timers stays empty
         mgr.handle_eor_received(peer_a(), 1, 1);
 
-        assert!(!mgr.stalepath_timers.contains_key(&peer_a()),
-            "EorReceived in Normal state must be a no-op");
-        assert_eq!(mgr.gr_states.get(&peer_a()), Some(&GrState::Normal),
-            "GR state must remain Normal");
+        assert!(
+            !mgr.stalepath_timers.contains_key(&peer_a()),
+            "EorReceived in Normal state must be a no-op"
+        );
+        assert_eq!(
+            mgr.gr_states.get(&peer_a()),
+            Some(&GrState::Normal),
+            "GR state must remain Normal"
+        );
     }
 
     #[test]
@@ -5637,10 +6355,15 @@ mod gr_tests {
 
         // All stale routes should now be gone
         let routes = mgr.adj_rib_in.peer_routes(peer_a());
-        assert!(routes.is_empty(), "Stale routes must be flushed after stalepath timer expiry");
+        assert!(
+            routes.is_empty(),
+            "Stale routes must be flushed after stalepath timer expiry"
+        );
         // loc_rib should also have removed the prefixes (no other peer)
-        assert!(mgr.loc_rib.best_for_prefix(&prefix_10_24()).is_none(),
-            "loc_rib must not have routes after stalepath expiry");
+        assert!(
+            mgr.loc_rib.best_for_prefix(&prefix_10_24()).is_none(),
+            "loc_rib must not have routes after stalepath expiry"
+        );
     }
 
     #[test]
@@ -5648,7 +6371,10 @@ mod gr_tests {
         // When a GR peer reconnects during StaleRetention, timer must be cancelled
         let (mut mgr, _tx) = setup_mgr_with_gr_peer_and_routes();
         mgr.handle_peer_down(peer_a());
-        assert!(matches!(mgr.gr_states.get(&peer_a()), Some(GrState::StaleRetention { .. })));
+        assert!(matches!(
+            mgr.gr_states.get(&peer_a()),
+            Some(GrState::StaleRetention { .. })
+        ));
         assert!(mgr.stalepath_timers.contains_key(&peer_a()));
 
         // Simulate PeerUp for the same GR-capable peer
@@ -5665,10 +6391,15 @@ mod gr_tests {
         mgr.peer_senders.insert(peer_a(), sender);
         mgr.peer_capabilities.insert(peer_a(), peer_info);
 
-        assert!(!mgr.stalepath_timers.contains_key(&peer_a()),
-            "stalepath timer must be cancelled when GR peer reconnects");
-        assert_eq!(mgr.gr_states.get(&peer_a()), Some(&GrState::Normal),
-            "GR state must return to Normal on reconnect");
+        assert!(
+            !mgr.stalepath_timers.contains_key(&peer_a()),
+            "stalepath timer must be cancelled when GR peer reconnects"
+        );
+        assert_eq!(
+            mgr.gr_states.get(&peer_a()),
+            Some(&GrState::Normal),
+            "GR state must return to Normal on reconnect"
+        );
     }
 
     #[test]
@@ -5694,10 +6425,15 @@ mod gr_tests {
 
         // Stale routes should have been flushed
         let routes = mgr.adj_rib_in.peer_routes(peer_a());
-        assert!(routes.is_empty(),
-            "Non-GR reconnect must flush stale routes");
-        assert_eq!(mgr.gr_states.get(&peer_a()), Some(&GrState::NotCapable),
-            "GR state must be NotCapable after non-GR reconnect");
+        assert!(
+            routes.is_empty(),
+            "Non-GR reconnect must flush stale routes"
+        );
+        assert_eq!(
+            mgr.gr_states.get(&peer_a()),
+            Some(&GrState::NotCapable),
+            "GR state must be NotCapable after non-GR reconnect"
+        );
     }
 
     #[test]
@@ -5710,8 +6446,10 @@ mod gr_tests {
         mgr.peer_capabilities.insert(peer_a(), peer_info);
 
         let stored = mgr.peer_capabilities.get(&peer_a()).unwrap();
-        assert!(stored.peer_supports_enhanced_route_refresh,
-            "peer_supports_enhanced_route_refresh must be stored in peer_capabilities");
+        assert!(
+            stored.peer_supports_enhanced_route_refresh,
+            "peer_supports_enhanced_route_refresh must be stored in peer_capabilities"
+        );
     }
 
     // ── NOTIFICATION GR handling tests ───────────────────────────────────────
@@ -5745,9 +6483,15 @@ mod gr_tests {
 
         // Routes should be retained (marked stale) in Adj-RIB-In
         let routes = mgr.adj_rib_in.peer_routes(peer_a());
-        assert!(!routes.is_empty(), "GR peer NOTIFICATION (non-hard-reset) must retain stale routes");
         assert!(
-            matches!(mgr.gr_states.get(&peer_a()), Some(GrState::StaleRetention { .. })),
+            !routes.is_empty(),
+            "GR peer NOTIFICATION (non-hard-reset) must retain stale routes"
+        );
+        assert!(
+            matches!(
+                mgr.gr_states.get(&peer_a()),
+                Some(GrState::StaleRetention { .. })
+            ),
             "GR state must be StaleRetention after graceful NOTIFICATION"
         );
     }
@@ -5763,9 +6507,15 @@ mod gr_tests {
 
         // Routes should be flushed
         let routes = mgr.adj_rib_in.peer_routes(peer_a());
-        assert!(routes.is_empty(), "GR peer Hard Reset NOTIFICATION must flush routes");
         assert!(
-            !matches!(mgr.gr_states.get(&peer_a()), Some(GrState::StaleRetention { .. })),
+            routes.is_empty(),
+            "GR peer Hard Reset NOTIFICATION must flush routes"
+        );
+        assert!(
+            !matches!(
+                mgr.gr_states.get(&peer_a()),
+                Some(GrState::StaleRetention { .. })
+            ),
             "GR state must NOT be StaleRetention after Hard Reset NOTIFICATION"
         );
     }
@@ -5777,7 +6527,10 @@ mod gr_tests {
         let (mut mgr, _tx) = make_rib_manager_no_channel();
         // Set up non-GR peer (peer_supports_gr=false)
         mgr.gr_states.insert(peer_a(), GrState::NotCapable);
-        let peer_info = PeerInfo { peer_supports_gr: false, ..make_gr_peer_info(peer_a()) };
+        let peer_info = PeerInfo {
+            peer_supports_gr: false,
+            ..make_gr_peer_info(peer_a())
+        };
         mgr.peer_capabilities.insert(peer_a(), peer_info.clone());
         let prefix = prefix_10_24();
         let route = Route {
@@ -5795,7 +6548,10 @@ mod gr_tests {
 
         // Routes should be flushed for non-GR peer
         let routes = mgr.adj_rib_in.peer_routes(peer_a());
-        assert!(routes.is_empty(), "Non-GR peer must flush routes regardless of reason");
+        assert!(
+            routes.is_empty(),
+            "Non-GR peer must flush routes regardless of reason"
+        );
     }
 
     // ── Selection Deferral Timer and EoR tests ────────────────────────────────
@@ -5825,15 +6581,24 @@ mod gr_tests {
     }
 
     fn make_non_gr_peer_info(peer: SocketAddr) -> PeerInfo {
-        PeerInfo { peer_supports_gr: false, ..make_gr_peer_info(peer) }
+        PeerInfo {
+            peer_supports_gr: false,
+            ..make_gr_peer_info(peer)
+        }
     }
 
     #[test]
     fn test_selection_deferral_active_on_restarting_mgr() {
         // When is_restarting=true, deferral_active must be true at construction
         let (mgr, _tx) = make_restarting_mgr();
-        assert!(mgr.deferral_active, "deferral_active must be true when is_restarting=true");
-        assert!(mgr.deferral_deadline.is_some(), "deferral_deadline must be set");
+        assert!(
+            mgr.deferral_active,
+            "deferral_active must be true when is_restarting=true"
+        );
+        assert!(
+            mgr.deferral_deadline.is_some(),
+            "deferral_deadline must be set"
+        );
     }
 
     #[test]
@@ -5850,7 +6615,10 @@ mod gr_tests {
         mgr.peer_senders.insert(peer_a(), peer_cmd_tx);
         mgr.peer_capabilities.insert(peer_a(), non_gr_info);
         mgr.gr_states.insert(peer_a(), GrState::NotCapable);
-        mgr.mrai_last_flush.insert(peer_a(), tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        mgr.mrai_last_flush.insert(
+            peer_a(),
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600),
+        );
         mgr.mrai_pending.insert(peer_a(), false);
 
         // Populate Adj-RIB-Out and try to send — should be withheld from non-GR peer
@@ -5862,7 +6630,10 @@ mod gr_tests {
         let received = peer_cmd_rx.try_recv();
         // With an empty Loc-RIB there are no announcements, so no message regardless.
         // The real test is that deferral_active is still true and the logic branched correctly.
-        assert!(mgr.deferral_active, "deferral must still be active after non-GR PeerUp");
+        assert!(
+            mgr.deferral_active,
+            "deferral must still be active after non-GR PeerUp"
+        );
         drop(received); // could be ok or err — either is acceptable here
     }
 
@@ -5877,28 +6648,50 @@ mod gr_tests {
         mgr.deferral_pending_peers.insert(peer_b());
 
         // First EoR: deferral still active
-        mgr.gr_states.insert(peer_a(), GrState::StaleRetention { peer_afis: vec![(1, 1)] });
+        mgr.gr_states.insert(
+            peer_a(),
+            GrState::StaleRetention {
+                peer_afis: vec![(1, 1)],
+            },
+        );
         mgr.handle_eor_received(peer_a(), 1, 1);
-        assert!(mgr.deferral_active, "deferral must still be active with one peer pending");
+        assert!(
+            mgr.deferral_active,
+            "deferral must still be active with one peer pending"
+        );
 
         // Second EoR: all pending peers done, deferral should end
-        mgr.gr_states.insert(peer_b(), GrState::StaleRetention { peer_afis: vec![(1, 1)] });
+        mgr.gr_states.insert(
+            peer_b(),
+            GrState::StaleRetention {
+                peer_afis: vec![(1, 1)],
+            },
+        );
         mgr.handle_eor_received(peer_b(), 1, 1);
-        assert!(!mgr.deferral_active, "deferral must end when all GR peers sent EoR");
+        assert!(
+            !mgr.deferral_active,
+            "deferral must end when all GR peers sent EoR"
+        );
     }
 
     #[test]
     fn test_selection_deferral_timer_fires() {
         // Deferral ends when the timer expires (deadline already passed)
         let (mut mgr, _tx) = make_restarting_mgr_short_deferral();
-        assert!(mgr.deferral_active, "deferral must be active at construction");
+        assert!(
+            mgr.deferral_active,
+            "deferral must be active at construction"
+        );
         // Force deadline to past
         mgr.deferral_deadline = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
 
         mgr.check_deferral_timer();
 
         assert!(!mgr.deferral_active, "deferral must end when timer fires");
-        assert!(mgr.deferral_deadline.is_none(), "deferral_deadline must be cleared");
+        assert!(
+            mgr.deferral_deadline.is_none(),
+            "deferral_deadline must be cleared"
+        );
     }
 
     #[test]
@@ -5914,8 +6707,14 @@ mod gr_tests {
         mgr.peer_senders.insert(peer_b(), peer_cmd_tx_b);
         mgr.gr_states.insert(peer_a(), GrState::NotCapable);
         mgr.gr_states.insert(peer_b(), GrState::Normal);
-        mgr.mrai_last_flush.insert(peer_a(), tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
-        mgr.mrai_last_flush.insert(peer_b(), tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        mgr.mrai_last_flush.insert(
+            peer_a(),
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600),
+        );
+        mgr.mrai_last_flush.insert(
+            peer_b(),
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600),
+        );
         mgr.mrai_pending.insert(peer_a(), false);
         mgr.mrai_pending.insert(peer_b(), false);
 
@@ -5963,14 +6762,23 @@ mod gr_tests {
         // handle_eor_received(peer, 1, 1) clears IPv4 stale routes
         let (mut mgr, _tx) = setup_mgr_with_gr_peer_and_routes();
         mgr.handle_peer_down(peer_a());
-        assert_eq!(mgr.adj_rib_in.stale_count_for_peer(peer_a()), 2,
-            "pre-condition: 2 stale IPv4 routes after peer down");
+        assert_eq!(
+            mgr.adj_rib_in.stale_count_for_peer(peer_a()),
+            2,
+            "pre-condition: 2 stale IPv4 routes after peer down"
+        );
 
         mgr.handle_eor_received(peer_a(), 1, 1);
 
-        assert_eq!(mgr.adj_rib_in.stale_count_for_peer(peer_a()), 0,
-            "EoR afi=1 must clear IPv4 stale marks");
-        assert!(matches!(mgr.gr_states.get(&peer_a()), Some(GrState::Converged)));
+        assert_eq!(
+            mgr.adj_rib_in.stale_count_for_peer(peer_a()),
+            0,
+            "EoR afi=1 must clear IPv4 stale marks"
+        );
+        assert!(matches!(
+            mgr.gr_states.get(&peer_a()),
+            Some(GrState::Converged)
+        ));
     }
 
     #[test]
@@ -5996,13 +6804,13 @@ mod gr_tests {
                 enable_ipv6: true,
                 interface_index: None,
                 admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: None,
+                add_path_send: false,
+                add_path_receive: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -6018,14 +6826,18 @@ mod gr_tests {
         };
         let mut mgr = RibManager::new(rx, config);
         mgr.gr_states.insert(peer_a(), GrState::Normal);
-        mgr.peer_capabilities.insert(peer_a(), make_v6_peer_info_gr(peer_a()));
+        mgr.peer_capabilities
+            .insert(peer_a(), make_v6_peer_info_gr(peer_a()));
 
         // Insert a V6 route directly into adj_rib_in_v6
         let v6_prefix = prefix_v6_32();
         let v6_route = crate::rib::types::RouteV6 {
             prefix: v6_prefix,
             attributes: vec![],
-            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            source: RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
             peer_info: make_v6_peer_info_gr(peer_a()),
             received_at: Instant::now(),
             is_stale: false,
@@ -6037,16 +6849,23 @@ mod gr_tests {
         mgr.handle_peer_down(peer_a());
 
         // Check stale count > 0
-        assert!(mgr.adj_rib_in_v6.stale_count_for_peer(peer_a()) > 0,
-            "pre-condition: V6 routes must be stale after peer down");
+        assert!(
+            mgr.adj_rib_in_v6.stale_count_for_peer(peer_a()) > 0,
+            "pre-condition: V6 routes must be stale after peer down"
+        );
 
         // Call EoR for AFI=2
         mgr.handle_eor_received(peer_a(), 2, 1);
 
-        assert_eq!(mgr.adj_rib_in_v6.stale_count_for_peer(peer_a()), 0,
-            "EoR afi=2 must clear IPv6 stale marks");
-        assert!(matches!(mgr.gr_states.get(&peer_a()), Some(GrState::Converged)),
-            "GR state must be Converged after V6 EoR");
+        assert_eq!(
+            mgr.adj_rib_in_v6.stale_count_for_peer(peer_a()),
+            0,
+            "EoR afi=2 must clear IPv6 stale marks"
+        );
+        assert!(
+            matches!(mgr.gr_states.get(&peer_a()), Some(GrState::Converged)),
+            "GR state must be Converged after V6 EoR"
+        );
         drop(tx);
     }
 
@@ -6066,7 +6885,11 @@ mod gr_tests {
         assert!(parsed.nlri.is_empty(), "no IPv4 NLRI");
         assert_eq!(parsed.attributes.len(), 1, "exactly one attribute");
         match &parsed.attributes[0] {
-            PathAttribute::MpUnreachNlri { afi, safi, withdrawn } => {
+            PathAttribute::MpUnreachNlri {
+                afi,
+                safi,
+                withdrawn,
+            } => {
                 assert_eq!(*afi, 2, "AFI must be 2 (IPv6)");
                 assert_eq!(*safi, 1, "SAFI must be 1 (unicast)");
                 assert!(withdrawn.is_empty(), "withdrawn must be empty for EoR");
@@ -6084,8 +6907,12 @@ mod gr_tests {
         let (peer_cmd_tx, mut peer_cmd_rx) = mpsc::channel::<crate::session::PeerCommand>(16);
         mgr.peer_senders.insert(peer_a(), peer_cmd_tx);
         mgr.gr_states.insert(peer_a(), GrState::Normal);
-        mgr.peer_capabilities.insert(peer_a(), make_v6_peer_info_gr(peer_a()));
-        mgr.mrai_last_flush.insert(peer_a(), tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        mgr.peer_capabilities
+            .insert(peer_a(), make_v6_peer_info_gr(peer_a()));
+        mgr.mrai_last_flush.insert(
+            peer_a(),
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600),
+        );
         mgr.mrai_pending.insert(peer_a(), false);
 
         mgr.check_deferral_timer();
@@ -6095,7 +6922,11 @@ mod gr_tests {
         while let Ok(msg) = peer_cmd_rx.try_recv() {
             msgs.push(msg);
         }
-        assert!(msgs.len() >= 2, "must have at least 2 messages (IPv4 EoR + IPv6 EoR), got {}", msgs.len());
+        assert!(
+            msgs.len() >= 2,
+            "must have at least 2 messages (IPv4 EoR + IPv6 EoR), got {}",
+            msgs.len()
+        );
         let has_ipv6_eor = msgs.iter().any(|m| {
             if let crate::session::PeerCommand::SendUpdate(crate::bgp::messages::BgpMessage::Update(bytes)) = m {
                 if let Ok(parsed) = crate::bgp::update::parse_update(bytes, false) {
@@ -6104,7 +6935,10 @@ mod gr_tests {
             }
             false
         });
-        assert!(has_ipv6_eor, "IPv6-capable peer must receive IPv6 EoR on deferral end");
+        assert!(
+            has_ipv6_eor,
+            "IPv6-capable peer must receive IPv6 EoR on deferral end"
+        );
     }
 
     #[test]
@@ -6117,7 +6951,10 @@ mod gr_tests {
         mgr.peer_senders.insert(peer_a(), peer_cmd_tx);
         mgr.gr_states.insert(peer_a(), GrState::Normal);
         // peer_a uses default peer_info (IPv4 only)
-        mgr.mrai_last_flush.insert(peer_a(), tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        mgr.mrai_last_flush.insert(
+            peer_a(),
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600),
+        );
         mgr.mrai_pending.insert(peer_a(), false);
 
         mgr.check_deferral_timer();
@@ -6143,25 +6980,25 @@ mod gr_tests {
 #[cfg(test)]
 mod ipv6_pipeline_tests {
     use super::*;
+    use crate::bgp::attributes::{Origin, PathAttribute};
+    use crate::bgp::update::ParsedUpdate;
+    use crate::config::types::{RouteMap, RouteMapEntry, RouterConfig};
+    use crate::rib::types::{PeerInfo, RouteSource};
+    use ipnetwork::{Ipv4Network, Ipv6Network};
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::str::FromStr;
-    use tokio::sync::mpsc;
-    use ipnetwork::{Ipv4Network, Ipv6Network};
-    use crate::bgp::attributes::{PathAttribute, Origin};
-    use crate::bgp::update::ParsedUpdate;
-    use crate::rib::types::{PeerInfo, Route, RouteSource};
-    use crate::config::types::{RouterConfig, PeerConfig, RouteMap, RouteMapEntry};
     use std::time::Instant;
+    use tokio::sync::mpsc;
 
-    fn peer_a() -> SocketAddr { SocketAddr::from_str("10.0.0.1:179").unwrap() }
-    fn peer_b() -> SocketAddr { SocketAddr::from_str("10.0.0.2:179").unwrap() }
+    fn peer_a() -> SocketAddr {
+        SocketAddr::from_str("10.0.0.1:179").unwrap()
+    }
+    fn peer_b() -> SocketAddr {
+        SocketAddr::from_str("10.0.0.2:179").unwrap()
+    }
 
     fn prefix_v6() -> Ipv6Network {
         Ipv6Network::new(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32).unwrap()
-    }
-
-    fn prefix_v6_b() -> Ipv6Network {
-        Ipv6Network::new(Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 0), 48).unwrap()
     }
 
     fn nh_v6() -> Ipv6Addr {
@@ -6226,8 +7063,8 @@ mod ipv6_pipeline_tests {
             local_as: 65000,
             hold_time: 90,
             peers: vec![
-                make_peer_config(peer_a_ip, 65000),  // iBGP
-                make_peer_config(peer_b_ip, 65000),  // iBGP
+                make_peer_config(peer_a_ip, 65000), // iBGP
+                make_peer_config(peer_b_ip, 65000), // iBGP
             ],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -6271,13 +7108,11 @@ mod ipv6_pipeline_tests {
     fn mp_unreach_update(prefix: Ipv6Network) -> ParsedUpdate {
         ParsedUpdate {
             withdrawn: vec![],
-            attributes: vec![
-                PathAttribute::MpUnreachNlri {
-                    afi: 2,
-                    safi: 1,
-                    withdrawn: vec![prefix],
-                },
-            ],
+            attributes: vec![PathAttribute::MpUnreachNlri {
+                afi: 2,
+                safi: 1,
+                withdrawn: vec![prefix],
+            }],
             nlri: vec![],
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
@@ -6301,8 +7136,10 @@ mod ipv6_pipeline_tests {
         assert_eq!(v6_routes.len(), 1, "V6 route must be in adj_rib_in_v6");
 
         // Best path must be selected into loc_rib_v6
-        assert!(mgr.loc_rib_v6.best_for_prefix(&prefix).is_some(),
-            "best V6 route must be in loc_rib_v6");
+        assert!(
+            mgr.loc_rib_v6.best_for_prefix(&prefix).is_some(),
+            "best V6 route must be in loc_rib_v6"
+        );
     }
 
     #[test]
@@ -6327,10 +7164,14 @@ mod ipv6_pipeline_tests {
             RouteSource::Ebgp { remote_as: 65001 },
         );
 
-        assert!(mgr.adj_rib_in_v6.routes_for_prefix(&prefix).is_empty(),
-            "V6 route must be removed from adj_rib_in_v6 after withdraw");
-        assert!(mgr.loc_rib_v6.best_for_prefix(&prefix).is_none(),
-            "V6 route must be removed from loc_rib_v6 after withdraw");
+        assert!(
+            mgr.adj_rib_in_v6.routes_for_prefix(&prefix).is_empty(),
+            "V6 route must be removed from adj_rib_in_v6 after withdraw"
+        );
+        assert!(
+            mgr.loc_rib_v6.best_for_prefix(&prefix).is_none(),
+            "V6 route must be removed from loc_rib_v6 after withdraw"
+        );
     }
 
     #[test]
@@ -6343,12 +7184,18 @@ mod ipv6_pipeline_tests {
         let (peer_b_tx, _) = mpsc::channel(1);
         mgr.peer_senders.insert(peer_a(), peer_a_tx);
         mgr.peer_senders.insert(peer_b(), peer_b_tx);
-        mgr.peer_capabilities.insert(peer_a(), make_peer_info(peer_a(), true));
-        mgr.peer_capabilities.insert(peer_b(), make_peer_info(peer_b(), false));
-        mgr.mrai_last_flush.insert(peer_a(),
-            tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
-        mgr.mrai_last_flush.insert(peer_b(),
-            tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        mgr.peer_capabilities
+            .insert(peer_a(), make_peer_info(peer_a(), true));
+        mgr.peer_capabilities
+            .insert(peer_b(), make_peer_info(peer_b(), false));
+        mgr.mrai_last_flush.insert(
+            peer_a(),
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600),
+        );
+        mgr.mrai_last_flush.insert(
+            peer_b(),
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600),
+        );
         mgr.mrai_pending.insert(peer_a(), false);
         mgr.mrai_pending.insert(peer_b(), false);
 
@@ -6357,7 +7204,8 @@ mod ipv6_pipeline_tests {
         let v6_route = crate::rib::types::RouteV6 {
             prefix,
             attributes: vec![PathAttribute::MpReachNlri {
-                afi: 2, safi: 1,
+                afi: 2,
+                safi: 1,
                 next_hop_global: nh_v6(),
                 next_hop_link_local: None,
                 nlri: vec![prefix],
@@ -6373,10 +7221,10 @@ mod ipv6_pipeline_tests {
                 peer_supports_enhanced_route_refresh: false,
                 peer_supports_ipv6_unicast: true,
                 peer_bgp_role: None,
-            peer_add_path_send_ipv4: false,
-            peer_add_path_recv_ipv4: false,
-            peer_add_path_send_ipv6: false,
-            peer_add_path_recv_ipv6: false,
+                peer_add_path_send_ipv4: false,
+                peer_add_path_recv_ipv4: false,
+                peer_add_path_send_ipv6: false,
+                peer_add_path_recv_ipv6: false,
             },
             received_at: Instant::now(),
             is_stale: false,
@@ -6389,13 +7237,17 @@ mod ipv6_pipeline_tests {
 
         // peer_a (IPv6-capable) must have V6 routes
         let routes_a = mgr.adj_rib_out_v6.get_routes(peer_a());
-        assert!(routes_a.is_some() && !routes_a.unwrap().is_empty(),
-            "IPv6-capable peer must have V6 routes in adj_rib_out_v6");
+        assert!(
+            routes_a.is_some() && !routes_a.unwrap().is_empty(),
+            "IPv6-capable peer must have V6 routes in adj_rib_out_v6"
+        );
 
         // peer_b (IPv4-only) must NOT have V6 routes
         let routes_b = mgr.adj_rib_out_v6.get_routes(peer_b());
-        assert!(routes_b.is_none() || routes_b.unwrap().is_empty(),
-            "IPv4-only peer must NOT have V6 routes in adj_rib_out_v6");
+        assert!(
+            routes_b.is_none() || routes_b.unwrap().is_empty(),
+            "IPv4-only peer must NOT have V6 routes in adj_rib_out_v6"
+        );
     }
 
     #[test]
@@ -6411,7 +7263,10 @@ mod ipv6_pipeline_tests {
             peer_a(),
             update_a,
             make_peer_info(peer_a(), true),
-            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
         );
 
         // Route from peer_b: LOCAL_PREF=100 (iBGP, lower)
@@ -6421,14 +7276,22 @@ mod ipv6_pipeline_tests {
             peer_b(),
             update_b,
             make_peer_info(peer_b(), true),
-            RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
         );
 
         // Best route must have LOCAL_PREF=200 (from peer_a)
-        let best = mgr.loc_rib_v6.best_for_prefix(&prefix)
+        let best = mgr
+            .loc_rib_v6
+            .best_for_prefix(&prefix)
             .expect("loc_rib_v6 must have a best route");
-        assert_eq!(best.local_pref(), 200,
-            "Best V6 route must have LOCAL_PREF=200");
+        assert_eq!(
+            best.local_pref(),
+            200,
+            "Best V6 route must have LOCAL_PREF=200"
+        );
     }
 
     /// Test: eBGP peer with deny-all inbound route map filters V6 routes (RFC 8212 + policy).
@@ -6453,7 +7316,7 @@ mod ipv6_pipeline_tests {
             hold_time: 90,
             peers: vec![crate::config::types::PeerConfig {
                 address: std::net::IpAddr::V4(peer_a_ip),
-                remote_as: 65001,  // eBGP peer
+                remote_as: 65001, // eBGP peer
                 hold_time: 90,
                 inbound_route_map: Some("DENY-ALL".to_string()),
                 outbound_route_map: None,
@@ -6466,13 +7329,13 @@ mod ipv6_pipeline_tests {
                 enable_ipv6: true,
                 interface_index: None,
                 admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: None,
+                add_path_send: false,
+                add_path_receive: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -6499,11 +7362,16 @@ mod ipv6_pipeline_tests {
 
         // Route must NOT be in adj_rib_in_v6 — filtered by deny-all inbound route map
         let v6_routes = mgr.adj_rib_in_v6.routes_for_prefix(&prefix);
-        assert!(v6_routes.is_empty(), "V6 route must be filtered by deny-all inbound route map");
+        assert!(
+            v6_routes.is_empty(),
+            "V6 route must be filtered by deny-all inbound route map"
+        );
 
         // loc_rib_v6 must also be empty
-        assert!(mgr.loc_rib_v6.best_for_prefix(&prefix).is_none(),
-            "loc_rib_v6 must be empty when inbound policy filters the route");
+        assert!(
+            mgr.loc_rib_v6.best_for_prefix(&prefix).is_none(),
+            "loc_rib_v6 must be empty when inbound policy filters the route"
+        );
     }
 
     #[test]
@@ -6521,10 +7389,14 @@ mod ipv6_pipeline_tests {
         );
 
         // IPv4 RIB tables must be untouched
-        assert!(mgr.adj_rib_in.routes_for_prefix(&v4_prefix).is_empty(),
-            "V6 route must not contaminate IPv4 adj_rib_in");
-        assert!(mgr.loc_rib.best_for_prefix(&v4_prefix).is_none(),
-            "V6 route must not contaminate IPv4 loc_rib");
+        assert!(
+            mgr.adj_rib_in.routes_for_prefix(&v4_prefix).is_empty(),
+            "V6 route must not contaminate IPv4 adj_rib_in"
+        );
+        assert!(
+            mgr.loc_rib.best_for_prefix(&v4_prefix).is_none(),
+            "V6 route must not contaminate IPv4 loc_rib"
+        );
         // adj_rib_out depends on connected peers; just check adj_rib_in and loc_rib are empty
     }
 
@@ -6563,13 +7435,13 @@ mod ipv6_pipeline_tests {
                     enable_ipv6: true,
                     interface_index: None,
                     admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
                 },
                 crate::config::types::PeerConfig {
                     address: peer_bird_ip,
@@ -6586,28 +7458,26 @@ mod ipv6_pipeline_tests {
                     enable_ipv6: true,
                     interface_index: None,
                     admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                    bfd: false,
+                    ttl_security: false,
+                    bgp_role: None,
+                    strict_mode: false,
+                    rpki_policy: None,
+                    add_path_send: false,
+                    add_path_receive: false,
                 },
             ],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
-            route_maps: vec![
-                RouteMap {
-                    name: "PERMIT-ALL".to_string(),
-                    entries: vec![RouteMapEntry {
-                        seq: 10,
-                        action: crate::config::types::PolicyAction::Permit,
-                        match_clauses: vec![],
-                        set_actions: vec![],
-                    }],
-                },
-            ],
+            route_maps: vec![RouteMap {
+                name: "PERMIT-ALL".to_string(),
+                entries: vec![RouteMapEntry {
+                    seq: 10,
+                    action: crate::config::types::PolicyAction::Permit,
+                    match_clauses: vec![],
+                    set_actions: vec![],
+                }],
+            }],
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
@@ -6618,7 +7488,7 @@ mod ipv6_pipeline_tests {
             rpki_cache: None,
         };
 
-        let (tx, rx) = mpsc::channel(16);
+        let (_tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
 
         let peer_frr: SocketAddr = "[2001:db8:1::2]:179".parse().unwrap();
@@ -6662,10 +7532,14 @@ mod ipv6_pipeline_tests {
         };
         mgr.peer_capabilities.insert(peer_bird, bird_info);
         mgr.peer_capabilities.insert(peer_frr, frr_info.clone());
-        mgr.mrai_last_flush.insert(peer_bird,
-            tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
-        mgr.mrai_last_flush.insert(peer_frr,
-            tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        mgr.mrai_last_flush.insert(
+            peer_bird,
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600),
+        );
+        mgr.mrai_last_flush.insert(
+            peer_frr,
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600),
+        );
         mgr.mrai_pending.insert(peer_bird, false);
         mgr.mrai_pending.insert(peer_frr, false);
 
@@ -6677,27 +7551,42 @@ mod ipv6_pipeline_tests {
             attributes: vec![
                 PathAttribute::Origin(Origin::Igp),
                 PathAttribute::MpReachNlri {
-                    afi: 2, safi: 1,
+                    afi: 2,
+                    safi: 1,
                     next_hop_global: link_local_nh,
                     next_hop_link_local: None,
                     nlri: vec![frr_prefix],
                 },
             ],
             nlri: vec![],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
-        mgr.handle_update(peer_frr, frr_update, frr_info, RouteSource::Ebgp { remote_as: 65006 });
+        mgr.handle_update(
+            peer_frr,
+            frr_update,
+            frr_info,
+            RouteSource::Ebgp { remote_as: 65006 },
+        );
 
         // BIRD's channel should have received an UPDATE for 2001:db8:100::/48
         let msg = bird_rx.try_recv().expect("BIRD should receive a V6 UPDATE");
-        if let crate::session::PeerCommand::SendUpdate(crate::bgp::messages::BgpMessage::Update(buf)) = msg {
+        if let crate::session::PeerCommand::SendUpdate(crate::bgp::messages::BgpMessage::Update(
+            buf,
+        )) = msg
+        {
             // Parse the outbound UPDATE and verify the MpReachNlri next-hop
             let parsed = crate::bgp::update::parse_update(&buf, false)
                 .expect("outbound V6 UPDATE must be parseable");
             let found = parsed.attributes.iter().find_map(|a| {
-                if let PathAttribute::MpReachNlri { afi: 2, safi: 1, next_hop_global, .. } = a {
+                if let PathAttribute::MpReachNlri {
+                    afi: 2,
+                    safi: 1,
+                    next_hop_global,
+                    ..
+                } = a
+                {
                     Some(*next_hop_global)
                 } else {
                     None
@@ -6707,8 +7596,11 @@ mod ipv6_pipeline_tests {
             // The next-hop must be OpenRouter's local address toward BIRD (2001:db8:2::1),
             // NOT FRR's link-local (fe80::1). BIRD and XRd reject link-local in global position.
             let expected_nh: Ipv6Addr = "2001:db8:2::1".parse().unwrap();
-            assert_eq!(outbound_nh, expected_nh,
-                "V6 outbound next-hop must be rewritten to local_address (next-hop-self), got: {}", outbound_nh);
+            assert_eq!(
+                outbound_nh, expected_nh,
+                "V6 outbound next-hop must be rewritten to local_address (next-hop-self), got: {}",
+                outbound_nh
+            );
         } else {
             panic!("Expected SendUpdate for BIRD but got different message");
         }
@@ -6736,11 +7628,23 @@ mod ipv6_pipeline_tests {
             PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65001])])),
         ]);
         let result = apply_ebgp_outbound_attrs_v6(route, 65000, true);
-        let as_path = result.attributes.iter().find_map(|a| {
-            if let PathAttribute::AsPath(p) = a { Some(p) } else { None }
-        }).expect("AS_PATH must be present");
+        let as_path = result
+            .attributes
+            .iter()
+            .find_map(|a| {
+                if let PathAttribute::AsPath(p) = a {
+                    Some(p)
+                } else {
+                    None
+                }
+            })
+            .expect("AS_PATH must be present");
         if let AsPathSegment::Sequence(asns) = &as_path.0[0] {
-            assert_eq!(asns, &vec![65000u32, 65001u32], "local AS must be prepended");
+            assert_eq!(
+                asns,
+                &vec![65000u32, 65001u32],
+                "local AS must be prepended"
+            );
         } else {
             panic!("expected Sequence segment");
         }
@@ -6748,14 +7652,20 @@ mod ipv6_pipeline_tests {
 
     #[test]
     fn v6_ebgp_outbound_creates_as_path_when_absent() {
-        use crate::bgp::attributes::{AsPath, AsPathSegment};
-        let route = make_v6_route_with_attrs(vec![
-            PathAttribute::Origin(Origin::Igp),
-        ]);
+        use crate::bgp::attributes::AsPathSegment;
+        let route = make_v6_route_with_attrs(vec![PathAttribute::Origin(Origin::Igp)]);
         let result = apply_ebgp_outbound_attrs_v6(route, 65000, true);
-        let as_path = result.attributes.iter().find_map(|a| {
-            if let PathAttribute::AsPath(p) = a { Some(p) } else { None }
-        }).expect("AS_PATH must be created when absent");
+        let as_path = result
+            .attributes
+            .iter()
+            .find_map(|a| {
+                if let PathAttribute::AsPath(p) = a {
+                    Some(p)
+                } else {
+                    None
+                }
+            })
+            .expect("AS_PATH must be created when absent");
         if let AsPathSegment::Sequence(asns) = &as_path.0[0] {
             assert_eq!(asns, &vec![65000u32], "AS_PATH must contain local AS");
         } else {
@@ -6770,8 +7680,13 @@ mod ipv6_pipeline_tests {
             PathAttribute::LocalPref(200),
         ]);
         let result = apply_ebgp_outbound_attrs_v6(route, 65000, true);
-        assert!(!result.attributes.iter().any(|a| matches!(a, PathAttribute::LocalPref(_))),
-            "LOCAL_PREF must be stripped for eBGP V6 routes");
+        assert!(
+            !result
+                .attributes
+                .iter()
+                .any(|a| matches!(a, PathAttribute::LocalPref(_))),
+            "LOCAL_PREF must be stripped for eBGP V6 routes"
+        );
     }
 
     #[test]
@@ -6782,20 +7697,33 @@ mod ipv6_pipeline_tests {
             PathAttribute::ClusterList(vec!["10.0.0.2".parse().unwrap()]),
         ]);
         let result = apply_ebgp_outbound_attrs_v6(route, 65000, true);
-        assert!(!result.attributes.iter().any(|a| matches!(a, PathAttribute::OriginatorId(_))),
-            "ORIGINATOR_ID must be stripped for eBGP V6 routes");
-        assert!(!result.attributes.iter().any(|a| matches!(a, PathAttribute::ClusterList(_))),
-            "CLUSTER_LIST must be stripped for eBGP V6 routes");
+        assert!(
+            !result
+                .attributes
+                .iter()
+                .any(|a| matches!(a, PathAttribute::OriginatorId(_))),
+            "ORIGINATOR_ID must be stripped for eBGP V6 routes"
+        );
+        assert!(
+            !result
+                .attributes
+                .iter()
+                .any(|a| matches!(a, PathAttribute::ClusterList(_))),
+            "CLUSTER_LIST must be stripped for eBGP V6 routes"
+        );
     }
 
     #[test]
     fn v6_ebgp_outbound_does_not_add_ipv4_next_hop() {
-        let route = make_v6_route_with_attrs(vec![
-            PathAttribute::Origin(Origin::Igp),
-        ]);
+        let route = make_v6_route_with_attrs(vec![PathAttribute::Origin(Origin::Igp)]);
         let result = apply_ebgp_outbound_attrs_v6(route, 65000, true);
-        assert!(!result.attributes.iter().any(|a| matches!(a, PathAttribute::NextHop(_))),
-            "IPv4 NEXT_HOP must NOT be added for V6 routes");
+        assert!(
+            !result
+                .attributes
+                .iter()
+                .any(|a| matches!(a, PathAttribute::NextHop(_))),
+            "IPv4 NEXT_HOP must NOT be added for V6 routes"
+        );
     }
 
     #[test]
@@ -6810,44 +7738,40 @@ mod ipv6_pipeline_tests {
             router_id: "192.168.0.1".parse().unwrap(),
             local_as: 65000,
             hold_time: 90,
-            peers: vec![
-                crate::config::types::PeerConfig {
-                    address: peer_xrd_ip,
-                    remote_as: 65008,  // eBGP
-                    hold_time: 90,
-                    inbound_route_map: Some("PERMIT-ALL".to_string()),
-                    outbound_route_map: Some("PERMIT-ALL".to_string()),
-                    local_address: Some(local_addr_toward_xrd),
-                    rr_client: false,
-                    connect_retry_interval: 30,
-                    mrai_interval: None,
-                    password: None,
-                    stalepath_time: None,
-                    enable_ipv6: true,
-                    interface_index: None,
-                    admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
-                },
-            ],
+            peers: vec![crate::config::types::PeerConfig {
+                address: peer_xrd_ip,
+                remote_as: 65008, // eBGP
+                hold_time: 90,
+                inbound_route_map: Some("PERMIT-ALL".to_string()),
+                outbound_route_map: Some("PERMIT-ALL".to_string()),
+                local_address: Some(local_addr_toward_xrd),
+                rr_client: false,
+                connect_retry_interval: 30,
+                mrai_interval: None,
+                password: None,
+                stalepath_time: None,
+                enable_ipv6: true,
+                interface_index: None,
+                admin_down: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: None,
+                add_path_send: false,
+                add_path_receive: false,
+            }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
-            route_maps: vec![
-                RouteMap {
-                    name: "PERMIT-ALL".to_string(),
-                    entries: vec![RouteMapEntry {
-                        seq: 10,
-                        action: crate::config::types::PolicyAction::Permit,
-                        match_clauses: vec![],
-                        set_actions: vec![],
-                    }],
-                },
-            ],
+            route_maps: vec![RouteMap {
+                name: "PERMIT-ALL".to_string(),
+                entries: vec![RouteMapEntry {
+                    seq: 10,
+                    action: crate::config::types::PolicyAction::Permit,
+                    match_clauses: vec![],
+                    set_actions: vec![],
+                }],
+            }],
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
@@ -6858,29 +7782,34 @@ mod ipv6_pipeline_tests {
             rpki_cache: None,
         };
 
-        let (tx, rx) = mpsc::channel(16);
+        let (_tx, rx) = mpsc::channel(16);
         let mut mgr = RibManager::new(rx, config);
 
         let peer_xrd: SocketAddr = "[2001:db8:3::2]:179".parse().unwrap();
         let (xrd_tx, _xrd_rx) = mpsc::channel(16);
         mgr.peer_senders.insert(peer_xrd, xrd_tx);
-        mgr.peer_capabilities.insert(peer_xrd, PeerInfo {
-            peer_addr: peer_xrd,
-            bgp_id: "192.168.0.8".parse().unwrap(),
-            remote_as: 65008,
-            peer_is_4byte: true,
-            peer_supports_route_refresh: false,
-            peer_supports_gr: false,
-            peer_supports_enhanced_route_refresh: false,
-            peer_supports_ipv6_unicast: true,
-            peer_bgp_role: None,
-            peer_add_path_send_ipv4: false,
-            peer_add_path_recv_ipv4: false,
-            peer_add_path_send_ipv6: false,
-            peer_add_path_recv_ipv6: false,
-        });
-        mgr.mrai_last_flush.insert(peer_xrd,
-            tokio::time::Instant::now() - std::time::Duration::from_secs(3600));
+        mgr.peer_capabilities.insert(
+            peer_xrd,
+            PeerInfo {
+                peer_addr: peer_xrd,
+                bgp_id: "192.168.0.8".parse().unwrap(),
+                remote_as: 65008,
+                peer_is_4byte: true,
+                peer_supports_route_refresh: false,
+                peer_supports_gr: false,
+                peer_supports_enhanced_route_refresh: false,
+                peer_supports_ipv6_unicast: true,
+                peer_bgp_role: None,
+                peer_add_path_send_ipv4: false,
+                peer_add_path_recv_ipv4: false,
+                peer_add_path_send_ipv6: false,
+                peer_add_path_recv_ipv6: false,
+            },
+        );
+        mgr.mrai_last_flush.insert(
+            peer_xrd,
+            tokio::time::Instant::now() - std::time::Duration::from_secs(3600),
+        );
         mgr.mrai_pending.insert(peer_xrd, false);
 
         // Insert a V6 route from a different source peer into loc_rib_v6
@@ -6891,7 +7820,8 @@ mod ipv6_pipeline_tests {
                 PathAttribute::Origin(Origin::Igp),
                 PathAttribute::AsPath(AsPath(vec![AsPathSegment::Sequence(vec![65006])])),
                 PathAttribute::MpReachNlri {
-                    afi: 2, safi: 1,
+                    afi: 2,
+                    safi: 1,
                     next_hop_global: "2001:db8:1::2".parse().unwrap(),
                     next_hop_link_local: None,
                     nlri: vec![prefix],
@@ -6908,10 +7838,10 @@ mod ipv6_pipeline_tests {
                 peer_supports_enhanced_route_refresh: false,
                 peer_supports_ipv6_unicast: true,
                 peer_bgp_role: None,
-            peer_add_path_send_ipv4: false,
-            peer_add_path_recv_ipv4: false,
-            peer_add_path_send_ipv6: false,
-            peer_add_path_recv_ipv6: false,
+                peer_add_path_send_ipv4: false,
+                peer_add_path_recv_ipv4: false,
+                peer_add_path_send_ipv6: false,
+                peer_add_path_recv_ipv6: false,
             },
             received_at: Instant::now(),
             is_stale: false,
@@ -6923,37 +7853,59 @@ mod ipv6_pipeline_tests {
         mgr.populate_adj_rib_out_v6();
 
         // Check that the route in adj_rib_out_v6 for XRd has AS_PATH prepended
-        let routes = mgr.adj_rib_out_v6.get_routes(peer_xrd)
+        let routes = mgr
+            .adj_rib_out_v6
+            .get_routes(peer_xrd)
             .expect("XRd must have V6 routes in adj_rib_out_v6");
         assert!(!routes.is_empty(), "XRd must have at least one V6 route");
 
-        let as_path = routes[0].attributes.iter().find_map(|a| {
-            if let PathAttribute::AsPath(p) = a { Some(p) } else { None }
-        }).expect("AS_PATH must be present in outbound V6 route");
+        let as_path = routes[0]
+            .attributes
+            .iter()
+            .find_map(|a| {
+                if let PathAttribute::AsPath(p) = a {
+                    Some(p)
+                } else {
+                    None
+                }
+            })
+            .expect("AS_PATH must be present in outbound V6 route");
 
         if let AsPathSegment::Sequence(asns) = &as_path.0[0] {
-            assert_eq!(asns[0], 65000, "first AS in AS_PATH must be local AS (65000), got: {:?}", asns);
-            assert_eq!(asns[1], 65006, "second AS must be original source AS (65006)");
+            assert_eq!(
+                asns[0], 65000,
+                "first AS in AS_PATH must be local AS (65000), got: {:?}",
+                asns
+            );
+            assert_eq!(
+                asns[1], 65006,
+                "second AS must be original source AS (65006)"
+            );
         } else {
             panic!("expected Sequence segment in AS_PATH");
         }
 
         // LOCAL_PREF must not be present (eBGP outbound)
-        assert!(!routes[0].attributes.iter().any(|a| matches!(a, PathAttribute::LocalPref(_))),
-            "LOCAL_PREF must be stripped from eBGP V6 outbound");
+        assert!(
+            !routes[0]
+                .attributes
+                .iter()
+                .any(|a| matches!(a, PathAttribute::LocalPref(_))),
+            "LOCAL_PREF must be stripped from eBGP V6 outbound"
+        );
     }
 }
 
 #[cfg(test)]
 mod get_gr_state_tests {
     use super::*;
+    use crate::bgp::attributes::{Origin, PathAttribute};
+    use crate::config::types::{PeerConfig, RouterConfig};
+    use crate::rib::types::{PeerInfo, RouteSource};
+    use ipnetwork::Ipv4Network;
     use std::net::{Ipv4Addr, SocketAddr};
     use std::str::FromStr;
     use tokio::sync::mpsc;
-    use ipnetwork::Ipv4Network;
-    use crate::bgp::attributes::{PathAttribute, Origin};
-    use crate::rib::types::{PeerInfo, RouteSource};
-    use crate::config::types::{RouterConfig, PeerConfig};
 
     fn peer_sock() -> SocketAddr {
         SocketAddr::from_str("10.1.0.1:179").unwrap()
@@ -6983,13 +7935,13 @@ mod get_gr_state_tests {
                 enable_ipv6: false,
                 interface_index: None,
                 admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: None,
+                add_path_send: false,
+                add_path_receive: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -7035,7 +7987,8 @@ mod get_gr_state_tests {
         mgr.gr_states.insert(peer_sock(), GrState::NotCapable);
 
         let result = mgr.handle_get_gr_state();
-        let (gr_str, stale_count, stalepath_remaining) = result.get(&peer_sock())
+        let (gr_str, stale_count, stalepath_remaining) = result
+            .get(&peer_sock())
             .expect("peer must be present in result");
 
         assert_eq!(gr_str, "not_capable");
@@ -7048,11 +8001,17 @@ mod get_gr_state_tests {
     #[test]
     fn test_get_gr_state_stale_retention() {
         let mut mgr = make_mgr();
-        mgr.gr_states.insert(peer_sock(), GrState::StaleRetention {
-            peer_afis: vec![(1, 1)],
-        });
+        mgr.gr_states.insert(
+            peer_sock(),
+            GrState::StaleRetention {
+                peer_afis: vec![(1, 1)],
+            },
+        );
         // Set a stalepath timer deadline 300 seconds in the future
-        mgr.stalepath_timers.insert(peer_sock(), std::time::Instant::now() + std::time::Duration::from_secs(300));
+        mgr.stalepath_timers.insert(
+            peer_sock(),
+            std::time::Instant::now() + std::time::Duration::from_secs(300),
+        );
 
         // Insert 2 stale routes into adj_rib_in directly
         let prefix1: Ipv4Network = "10.2.0.0/24".parse().unwrap();
@@ -7060,7 +8019,10 @@ mod get_gr_state_tests {
         let route1 = crate::rib::types::Route {
             prefix: prefix1,
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
-            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: peer_ip() },
+            source: RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: peer_ip(),
+            },
             peer_info: make_gr_peer_info(),
             received_at: std::time::Instant::now(),
             is_stale: true,
@@ -7069,7 +8031,10 @@ mod get_gr_state_tests {
         let route2 = crate::rib::types::Route {
             prefix: prefix2,
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
-            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: peer_ip() },
+            source: RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: peer_ip(),
+            },
             peer_info: make_gr_peer_info(),
             received_at: std::time::Instant::now(),
             is_stale: true,
@@ -7079,12 +8044,16 @@ mod get_gr_state_tests {
         mgr.adj_rib_in.insert(peer_sock(), prefix2, route2);
 
         let result = mgr.handle_get_gr_state();
-        let (gr_str, stale_count, stalepath_remaining) = result.get(&peer_sock())
+        let (gr_str, stale_count, stalepath_remaining) = result
+            .get(&peer_sock())
             .expect("peer must be present in result");
 
         assert_eq!(gr_str, "stale_retention");
         assert_eq!(*stale_count, 2);
-        assert!(*stalepath_remaining > 0, "stalepath_remaining must be > 0, got {stalepath_remaining}");
+        assert!(
+            *stalepath_remaining > 0,
+            "stalepath_remaining must be > 0, got {stalepath_remaining}"
+        );
     }
 
     /// Converged peer: gr_state = "converged", stale_count = 0, stalepath_remaining = 0
@@ -7094,7 +8063,8 @@ mod get_gr_state_tests {
         mgr.gr_states.insert(peer_sock(), GrState::Converged);
 
         let result = mgr.handle_get_gr_state();
-        let (gr_str, stale_count, stalepath_remaining) = result.get(&peer_sock())
+        let (gr_str, stale_count, stalepath_remaining) = result
+            .get(&peer_sock())
             .expect("peer must be present in result");
 
         assert_eq!(gr_str, "converged");
@@ -7108,15 +8078,15 @@ mod get_gr_state_tests {
 #[cfg(test)]
 mod v6_fib_tests {
     use super::*;
-    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-    use ipnetwork::{Ipv4Network, Ipv6Network};
-    use tokio::sync::mpsc;
-    use crate::bgp::attributes::{PathAttribute, Origin};
+    use crate::bgp::attributes::{Origin, PathAttribute};
     use crate::bgp::update::ParsedUpdate;
+    use crate::config::types::{PeerConfig, RouterConfig};
     use crate::fib::FibCommandV6;
     use crate::rib::types::{PeerInfo, RouteSource, RouteV6};
-    use crate::config::types::{PeerConfig, RouterConfig};
+    use ipnetwork::{Ipv4Network, Ipv6Network};
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::time::Instant;
+    use tokio::sync::mpsc;
 
     fn peer_a() -> SocketAddr {
         "10.0.0.1:179".parse().unwrap()
@@ -7161,7 +8131,10 @@ mod v6_fib_tests {
                     nlri: vec![prefix],
                 },
             ],
-            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            source: RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
             peer_info: make_peer_info_v6(peer),
             received_at: Instant::now(),
             is_stale: false,
@@ -7173,7 +8146,10 @@ mod v6_fib_tests {
         RouteV6 {
             prefix,
             attributes: vec![PathAttribute::Origin(Origin::Igp)],
-            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            source: RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
             peer_info: make_peer_info_v6(peer),
             received_at: Instant::now(),
             is_stale: false,
@@ -7201,13 +8177,13 @@ mod v6_fib_tests {
                 enable_ipv6: true,
                 interface_index,
                 admin_down: false,
-            bfd: false,
-            ttl_security: false,
-            bgp_role: None,
-            strict_mode: false,
-            rpki_policy: None,
-            add_path_send: false,
-            add_path_receive: false,
+                bfd: false,
+                ttl_security: false,
+                bgp_role: None,
+                strict_mode: false,
+                rpki_policy: None,
+                add_path_send: false,
+                add_path_receive: false,
             }],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
@@ -7228,8 +8204,8 @@ mod v6_fib_tests {
     fn fib_v6_sync_sends_snapshot_on_update() {
         let (fib_tx_v6, mut fib_rx_v6) = mpsc::channel::<FibCommandV6>(16);
         let (_rib_tx, rib_rx) = mpsc::channel(16);
-        let mut mgr = RibManager::new(rib_rx, base_config_v6(peer_a_ip(), None))
-            .with_fib_v6(fib_tx_v6);
+        let mut mgr =
+            RibManager::new(rib_rx, base_config_v6(peer_a_ip(), None)).with_fib_v6(fib_tx_v6);
 
         let prefix: Ipv6Network = "2001:db8::/32".parse().unwrap();
         let nh: Ipv6Addr = "2001:db8::1".parse().unwrap();
@@ -7238,10 +8214,15 @@ mod v6_fib_tests {
 
         mgr.trigger_fib_sync_v6();
 
-        let cmd = fib_rx_v6.try_recv().expect("FibCommandV6::Sync must be sent");
+        let cmd = fib_rx_v6
+            .try_recv()
+            .expect("FibCommandV6::Sync must be sent");
         match cmd {
             FibCommandV6::Sync(snapshot) => {
-                assert!(snapshot.contains_key(&prefix), "snapshot must contain prefix");
+                assert!(
+                    snapshot.contains_key(&prefix),
+                    "snapshot must contain prefix"
+                );
                 let (got_nh, got_oif) = snapshot[&prefix];
                 assert_eq!(got_nh, nh, "snapshot must have correct next-hop");
                 assert_eq!(got_oif, None, "global next-hop must have oif=None");
@@ -7260,7 +8241,10 @@ mod v6_fib_tests {
         mgr.loc_rib_v6.insert_best(prefix, route);
 
         let snapshot = mgr.build_fib_snapshot_v6();
-        assert!(snapshot.is_empty(), "route with no next-hop must be excluded from FIB snapshot");
+        assert!(
+            snapshot.is_empty(),
+            "route with no next-hop must be excluded from FIB snapshot"
+        );
     }
 
     /// trigger_fib_sync_v6 fires on peer_down (route withdrawal cleanup)
@@ -7268,8 +8252,8 @@ mod v6_fib_tests {
     fn fib_v6_sync_on_peer_down() {
         let (fib_tx_v6, mut fib_rx_v6) = mpsc::channel::<FibCommandV6>(16);
         let (_rib_tx, rib_rx) = mpsc::channel(16);
-        let mut mgr = RibManager::new(rib_rx, base_config_v6(peer_a_ip(), None))
-            .with_fib_v6(fib_tx_v6);
+        let mut mgr =
+            RibManager::new(rib_rx, base_config_v6(peer_a_ip(), None)).with_fib_v6(fib_tx_v6);
 
         // Insert a V6 route via MP_REACH_NLRI update
         let prefix: Ipv6Network = "2001:db8::/32".parse().unwrap();
@@ -7287,11 +8271,19 @@ mod v6_fib_tests {
                 },
             ],
             nlri: vec![],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
-        mgr.handle_update(peer_a(), update, make_peer_info_v6(peer_a()), RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED });
+        mgr.handle_update(
+            peer_a(),
+            update,
+            make_peer_info_v6(peer_a()),
+            RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
+        );
         // Drain the first sync triggered by handle_update
         let _ = fib_rx_v6.try_recv();
 
@@ -7299,7 +8291,9 @@ mod v6_fib_tests {
         mgr.handle_peer_down(peer_a());
 
         // A second FibCommandV6::Sync must arrive after peer_down
-        let cmd = fib_rx_v6.try_recv().expect("FibCommandV6::Sync must be sent after peer_down");
+        let cmd = fib_rx_v6
+            .try_recv()
+            .expect("FibCommandV6::Sync must be sent after peer_down");
         match cmd {
             FibCommandV6::Sync(_snapshot) => {
                 // Presence of the sync message is what we're testing
@@ -7319,7 +8313,10 @@ mod v6_fib_tests {
         mgr.loc_rib_v6.insert_best(prefix, route);
 
         let snapshot = mgr.build_fib_snapshot_v6();
-        assert!(snapshot.contains_key(&prefix), "link-local route with interface_index must be in snapshot");
+        assert!(
+            snapshot.contains_key(&prefix),
+            "link-local route with interface_index must be in snapshot"
+        );
         let (got_nh, got_oif) = snapshot[&prefix];
         assert_eq!(got_nh, link_local_nh);
         assert_eq!(got_oif, Some(5), "interface_index must be passed as oif");
@@ -7337,7 +8334,10 @@ mod v6_fib_tests {
         mgr.loc_rib_v6.insert_best(prefix, route);
 
         let snapshot = mgr.build_fib_snapshot_v6();
-        assert!(snapshot.is_empty(), "link-local route without interface_index must be excluded from FIB");
+        assert!(
+            snapshot.is_empty(),
+            "link-local route without interface_index must be excluded from FIB"
+        );
     }
 
     /// Default RibManager (no with_fib_v6) — must not panic
@@ -7354,7 +8354,6 @@ mod v6_fib_tests {
         // Must not panic when no fib_tx_v6 wired
         mgr.trigger_fib_sync_v6();
     }
-
 } // end mod v6_fib_tests
 
 // ── OTC ingress/egress tests (RFC 9234) ──────────────────────────────────────
@@ -7362,13 +8361,13 @@ mod v6_fib_tests {
 #[cfg(test)]
 mod otc_tests {
     use super::*;
+    use crate::bgp::attributes::{Origin, PathAttribute};
+    use crate::config::types::{PeerConfig, PolicyAction, RouteMap, RouteMapEntry};
+    use crate::rib::types::{PeerInfo, Route, RouteSource};
+    use ipnetwork::Ipv4Network;
     use std::net::{Ipv4Addr, SocketAddr};
     use std::time::Instant;
-    use ipnetwork::Ipv4Network;
     use tokio::sync::mpsc;
-    use crate::bgp::attributes::{PathAttribute, Origin};
-    use crate::rib::types::{PeerInfo, Route, RouteSource};
-    use crate::config::types::{PeerConfig, PolicyAction, RouteMap, RouteMapEntry};
 
     use crate::config::types::BgpRole;
 
@@ -7401,7 +8400,11 @@ mod otc_tests {
     }
 
     /// Build a PeerConfig with bgp_role set.
-    fn peer_config_with_role(peer_ip: std::net::IpAddr, remote_as: u32, role: BgpRole) -> PeerConfig {
+    fn peer_config_with_role(
+        peer_ip: std::net::IpAddr,
+        remote_as: u32,
+        role: BgpRole,
+    ) -> PeerConfig {
         PeerConfig {
             address: peer_ip,
             remote_as,
@@ -7437,17 +8440,15 @@ mod otc_tests {
             peers: vec![peer_config_with_role(peer_ip, 65001, local_role)],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
-            route_maps: vec![
-                RouteMap {
-                    name: "PERMIT-ALL".to_string(),
-                    entries: vec![RouteMapEntry {
-                        seq: 10,
-                        action: PolicyAction::Permit,
-                        match_clauses: vec![],  // empty = match everything
-                        set_actions: vec![],
-                    }],
-                },
-            ],
+            route_maps: vec![RouteMap {
+                name: "PERMIT-ALL".to_string(),
+                entries: vec![RouteMapEntry {
+                    seq: 10,
+                    action: PolicyAction::Permit,
+                    match_clauses: vec![], // empty = match everything
+                    set_actions: vec![],
+                }],
+            }],
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
@@ -7478,37 +8479,6 @@ mod otc_tests {
             peer_add_path_recv_ipv4: false,
             peer_add_path_send_ipv6: false,
             peer_add_path_recv_ipv6: false,
-        }
-    }
-
-    fn make_route_with_otc(peer: SocketAddr, prefix: Ipv4Network, otc_asn: u32) -> Route {
-        Route {
-            prefix,
-            attributes: vec![
-                PathAttribute::Origin(Origin::Igp),
-                PathAttribute::NextHop(Ipv4Addr::new(10, 0, 0, 1)),
-                PathAttribute::OnlyToCustomer(otc_asn),
-            ],
-            source: RouteSource::Ebgp { remote_as: 65001 },
-            peer_info: make_peer_info_with_role(peer, None),
-            received_at: Instant::now(),
-            is_stale: false,
-            rpki_validity: Default::default(),
-        }
-    }
-
-    fn make_route_without_otc(peer: SocketAddr, prefix: Ipv4Network) -> Route {
-        Route {
-            prefix,
-            attributes: vec![
-                PathAttribute::Origin(Origin::Igp),
-                PathAttribute::NextHop(Ipv4Addr::new(10, 0, 0, 1)),
-            ],
-            source: RouteSource::Ebgp { remote_as: 65001 },
-            peer_info: make_peer_info_with_role(peer, None),
-            received_at: Instant::now(),
-            is_stale: false,
-            rpki_validity: Default::default(),
         }
     }
 
@@ -7549,10 +8519,18 @@ mod otc_tests {
         let peer = peer_a();
         let prefix = prefix_10_24();
         let update = make_update_with_otc(prefix, 65001);
-        mgr.handle_update(peer, update, make_peer_info_with_role(peer, None), RouteSource::Ebgp { remote_as: 65001 });
+        mgr.handle_update(
+            peer,
+            update,
+            make_peer_info_with_role(peer, None),
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
         // Route must NOT be stored in adj_rib_in
         let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
-        assert!(routes.is_empty(), "OTC route from Customer must be rejected at ingress when local=Provider");
+        assert!(
+            routes.is_empty(),
+            "OTC route from Customer must be rejected at ingress when local=Provider"
+        );
     }
 
     /// RFC 9234 §5: route with OTC from RS-Client (local=Rs) is rejected at ingress.
@@ -7563,9 +8541,17 @@ mod otc_tests {
         let peer = peer_a();
         let prefix = prefix_10_24();
         let update = make_update_with_otc(prefix, 65001);
-        mgr.handle_update(peer, update, make_peer_info_with_role(peer, None), RouteSource::Ebgp { remote_as: 65001 });
+        mgr.handle_update(
+            peer,
+            update,
+            make_peer_info_with_role(peer, None),
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
         let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
-        assert!(routes.is_empty(), "OTC route from RS-Client must be rejected at ingress when local=Rs");
+        assert!(
+            routes.is_empty(),
+            "OTC route from RS-Client must be rejected at ingress when local=Rs"
+        );
     }
 
     /// RFC 9234 §5: route with OTC from Provider (local=Customer) is ACCEPTED.
@@ -7576,9 +8562,17 @@ mod otc_tests {
         let peer = peer_a();
         let prefix = prefix_10_24();
         let update = make_update_with_otc(prefix, 65001);
-        mgr.handle_update(peer, update, make_peer_info_with_role(peer, None), RouteSource::Ebgp { remote_as: 65001 });
+        mgr.handle_update(
+            peer,
+            update,
+            make_peer_info_with_role(peer, None),
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
         let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
-        assert!(!routes.is_empty(), "OTC route from Provider must be ACCEPTED at ingress when local=Customer");
+        assert!(
+            !routes.is_empty(),
+            "OTC route from Provider must be ACCEPTED at ingress when local=Customer"
+        );
     }
 
     /// RFC 9234 §5: route with OTC from Peer (local=Peer) is ACCEPTED.
@@ -7589,9 +8583,17 @@ mod otc_tests {
         let peer = peer_a();
         let prefix = prefix_10_24();
         let update = make_update_with_otc(prefix, 65001);
-        mgr.handle_update(peer, update, make_peer_info_with_role(peer, None), RouteSource::Ebgp { remote_as: 65001 });
+        mgr.handle_update(
+            peer,
+            update,
+            make_peer_info_with_role(peer, None),
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
         let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
-        assert!(!routes.is_empty(), "OTC route from Peer must be ACCEPTED at ingress when local=Peer");
+        assert!(
+            !routes.is_empty(),
+            "OTC route from Peer must be ACCEPTED at ingress when local=Peer"
+        );
     }
 
     /// No false positives: route WITHOUT OTC is always accepted regardless of role.
@@ -7602,7 +8604,12 @@ mod otc_tests {
         let peer = peer_a();
         let prefix = prefix_10_24();
         let update = make_update_without_otc(prefix);
-        mgr.handle_update(peer, update, make_peer_info_with_role(peer, None), RouteSource::Ebgp { remote_as: 65001 });
+        mgr.handle_update(
+            peer,
+            update,
+            make_peer_info_with_role(peer, None),
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
         let routes = mgr.adj_rib_in.routes_for_prefix(&prefix);
         assert!(!routes.is_empty(), "Route without OTC must be accepted");
     }
@@ -7612,13 +8619,16 @@ mod otc_tests {
     fn otc_ingress_not_triggered_when_no_role_configured() {
         let (_tx, rx) = mpsc::channel(16);
         // Base config: no peers, so peer lookup returns None -> no role -> no enforcement
-        let mut mgr = RibManager::new(rx, base_config_simple());
-        let peer = peer_a();
-        let prefix = prefix_10_24();
+        let _mgr = RibManager::new(rx, base_config_simple());
+        let _peer = peer_a();
+        let _prefix = prefix_10_24();
         // We can't use handle_update with RFC 8212 on base_config (no inbound policy)
         // Instead, directly check should_reject_otc_ingress with None role
         let attrs = vec![PathAttribute::OnlyToCustomer(65001)];
-        assert!(!should_reject_otc_ingress(&attrs, None), "No role configured: must not reject OTC");
+        assert!(
+            !should_reject_otc_ingress(&attrs, None),
+            "No role configured: must not reject OTC"
+        );
     }
 
     // ── OTC egress insertion tests ────────────────────────────────────────────
@@ -7628,8 +8638,12 @@ mod otc_tests {
     fn otc_egress_added_when_sending_to_customer() {
         let attrs = vec![PathAttribute::Origin(Origin::Igp)];
         let result = apply_otc_egress_test(attrs, 65000, Some(BgpRole::Provider));
-        assert!(result.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(asn) if *asn == 65000)),
-            "Egress to Customer (local=Provider) must add OTC=65000");
+        assert!(
+            result
+                .iter()
+                .any(|a| matches!(a, PathAttribute::OnlyToCustomer(asn) if *asn == 65000)),
+            "Egress to Customer (local=Provider) must add OTC=65000"
+        );
     }
 
     /// RFC 9234 §5: sending to Peer (local=Peer) adds OTC=local_as.
@@ -7637,8 +8651,12 @@ mod otc_tests {
     fn otc_egress_added_when_sending_to_peer() {
         let attrs = vec![PathAttribute::Origin(Origin::Igp)];
         let result = apply_otc_egress_test(attrs, 65000, Some(BgpRole::Peer));
-        assert!(result.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(asn) if *asn == 65000)),
-            "Egress to Peer (local=Peer) must add OTC=65000");
+        assert!(
+            result
+                .iter()
+                .any(|a| matches!(a, PathAttribute::OnlyToCustomer(asn) if *asn == 65000)),
+            "Egress to Peer (local=Peer) must add OTC=65000"
+        );
     }
 
     /// RFC 9234 §5: sending to RS-Client (local=Rs) adds OTC=local_as.
@@ -7646,8 +8664,12 @@ mod otc_tests {
     fn otc_egress_added_when_sending_to_rs_client() {
         let attrs = vec![PathAttribute::Origin(Origin::Igp)];
         let result = apply_otc_egress_test(attrs, 65000, Some(BgpRole::Rs));
-        assert!(result.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(asn) if *asn == 65000)),
-            "Egress to RS-Client (local=Rs) must add OTC=65000");
+        assert!(
+            result
+                .iter()
+                .any(|a| matches!(a, PathAttribute::OnlyToCustomer(asn) if *asn == 65000)),
+            "Egress to RS-Client (local=Rs) must add OTC=65000"
+        );
     }
 
     /// RFC 9234 §5: sending to Provider (local=Customer) does NOT add OTC.
@@ -7655,8 +8677,12 @@ mod otc_tests {
     fn otc_egress_not_added_when_sending_to_provider() {
         let attrs = vec![PathAttribute::Origin(Origin::Igp)];
         let result = apply_otc_egress_test(attrs, 65000, Some(BgpRole::Customer));
-        assert!(!result.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(_))),
-            "Egress to Provider (local=Customer) must NOT add OTC");
+        assert!(
+            !result
+                .iter()
+                .any(|a| matches!(a, PathAttribute::OnlyToCustomer(_))),
+            "Egress to Provider (local=Customer) must NOT add OTC"
+        );
     }
 
     /// RFC 9234 §5: sending to RS (local=RS-Client) does NOT add OTC.
@@ -7664,8 +8690,12 @@ mod otc_tests {
     fn otc_egress_not_added_when_sending_to_rs() {
         let attrs = vec![PathAttribute::Origin(Origin::Igp)];
         let result = apply_otc_egress_test(attrs, 65000, Some(BgpRole::RsClient));
-        assert!(!result.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(_))),
-            "Egress to RS (local=RS-Client) must NOT add OTC");
+        assert!(
+            !result
+                .iter()
+                .any(|a| matches!(a, PathAttribute::OnlyToCustomer(_))),
+            "Egress to RS (local=RS-Client) must NOT add OTC"
+        );
     }
 
     /// OTC is not duplicated if already present on route.
@@ -7676,8 +8706,14 @@ mod otc_tests {
             PathAttribute::OnlyToCustomer(65001), // already present
         ];
         let result = apply_otc_egress_test(attrs, 65000, Some(BgpRole::Provider));
-        let otc_count = result.iter().filter(|a| matches!(a, PathAttribute::OnlyToCustomer(_))).count();
-        assert_eq!(otc_count, 1, "OTC must not be duplicated when already present");
+        let otc_count = result
+            .iter()
+            .filter(|a| matches!(a, PathAttribute::OnlyToCustomer(_)))
+            .count();
+        assert_eq!(
+            otc_count, 1,
+            "OTC must not be duplicated when already present"
+        );
     }
 
     /// Peer with no role: no OTC added.
@@ -7685,12 +8721,20 @@ mod otc_tests {
     fn otc_egress_not_added_when_no_role() {
         let attrs = vec![PathAttribute::Origin(Origin::Igp)];
         let result = apply_otc_egress_test(attrs, 65000, None);
-        assert!(!result.iter().any(|a| matches!(a, PathAttribute::OnlyToCustomer(_))),
-            "No role configured: must not add OTC on egress");
+        assert!(
+            !result
+                .iter()
+                .any(|a| matches!(a, PathAttribute::OnlyToCustomer(_))),
+            "No role configured: must not add OTC on egress"
+        );
     }
 
     /// Helper: call apply_otc_egress on attrs and return the resulting attributes.
-    fn apply_otc_egress_test(attrs: Vec<PathAttribute>, local_as: u32, local_role: Option<BgpRole>) -> Vec<PathAttribute> {
+    fn apply_otc_egress_test(
+        attrs: Vec<PathAttribute>,
+        local_as: u32,
+        local_role: Option<BgpRole>,
+    ) -> Vec<PathAttribute> {
         let prefix = prefix_10_24();
         let peer = peer_a();
         let mut route = Route {
@@ -7708,11 +8752,14 @@ mod otc_tests {
 
     // ── RPKI validation tests ─────────────────────────────────────────────────
 
-    use crate::rpki::types::{VrpTable, ValidationState, RpkiPolicy};
+    use crate::rpki::types::{RpkiPolicy, ValidationState, VrpTable};
     use std::sync::Arc;
     use tokio::sync::RwLock;
 
-    fn make_rib_with_vrp(vrp_table: Arc<RwLock<VrpTable>>, peer_rpki_policy: Option<RpkiPolicy>) -> RibManager {
+    fn make_rib_with_vrp(
+        vrp_table: Arc<RwLock<VrpTable>>,
+        peer_rpki_policy: Option<RpkiPolicy>,
+    ) -> RibManager {
         let (_, rib_rx) = tokio::sync::mpsc::channel(16);
         let peer_ip: std::net::IpAddr = "10.0.0.1".parse().unwrap();
         let config = RouterConfig {
@@ -7771,8 +8818,7 @@ mod otc_tests {
             is_restarting: false,
             rpki_cache: None,
         };
-        RibManager::new(rib_rx, config)
-            .with_vrp_table(vrp_table)
+        RibManager::new(rib_rx, config).with_vrp_table(vrp_table)
     }
 
     fn rpki_peer() -> SocketAddr {
@@ -7827,17 +8873,25 @@ mod otc_tests {
                 PathAttribute::LocalPref(100),
             ],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
         let peer_info = rpki_make_peer_info(peer);
-        rib.handle_update(peer, update, peer_info, RouteSource::Ebgp { remote_as: 65001 });
+        rib.handle_update(
+            peer,
+            update,
+            peer_info,
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
         // Check the route in Adj-RIB-In has rpki_validity=Valid
         let routes = rib.adj_rib_in.routes_for_prefix(&prefix);
         assert_eq!(routes.len(), 1, "should have 1 route in Adj-RIB-In");
-        assert_eq!(routes[0].2.rpki_validity, ValidationState::Valid,
-            "route should have rpki_validity=Valid when VRP matches");
+        assert_eq!(
+            routes[0].2.rpki_validity,
+            ValidationState::Valid,
+            "route should have rpki_validity=Valid when VRP matches"
+        );
     }
 
     /// reject-invalid policy drops Invalid route before Adj-RIB-In insertion.
@@ -7862,15 +8916,24 @@ mod otc_tests {
                 PathAttribute::LocalPref(100),
             ],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
         let peer_info = rpki_make_peer_info(peer);
-        rib.handle_update(peer, update, peer_info, RouteSource::Ebgp { remote_as: 65999 });
+        rib.handle_update(
+            peer,
+            update,
+            peer_info,
+            RouteSource::Ebgp { remote_as: 65999 },
+        );
         // Route should NOT be in Adj-RIB-In (dropped by reject-invalid policy)
         let routes = rib.adj_rib_in.routes_for_prefix(&prefix);
-        assert_eq!(routes.len(), 0, "reject-invalid should drop routes with Invalid state");
+        assert_eq!(
+            routes.len(),
+            0,
+            "reject-invalid should drop routes with Invalid state"
+        );
     }
 
     /// prefer-valid policy does NOT drop Invalid route (only uses it as tiebreaker).
@@ -7894,17 +8957,29 @@ mod otc_tests {
                 PathAttribute::LocalPref(100),
             ],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
         let peer_info = rpki_make_peer_info(peer);
-        rib.handle_update(peer, update, peer_info, RouteSource::Ebgp { remote_as: 65999 });
+        rib.handle_update(
+            peer,
+            update,
+            peer_info,
+            RouteSource::Ebgp { remote_as: 65999 },
+        );
         // Route SHOULD be in Adj-RIB-In (prefer-valid only uses it as tiebreaker)
         let routes = rib.adj_rib_in.routes_for_prefix(&prefix);
-        assert_eq!(routes.len(), 1, "prefer-valid should NOT drop routes with Invalid state");
-        assert_eq!(routes[0].2.rpki_validity, ValidationState::Invalid,
-            "route should have rpki_validity=Invalid when ASN mismatch");
+        assert_eq!(
+            routes.len(),
+            1,
+            "prefer-valid should NOT drop routes with Invalid state"
+        );
+        assert_eq!(
+            routes[0].2.rpki_validity,
+            ValidationState::Invalid,
+            "route should have rpki_validity=Invalid when ASN mismatch"
+        );
     }
 
     /// Route with no AS_PATH gets ValidationState::NotFound.
@@ -7927,16 +9002,28 @@ mod otc_tests {
                 PathAttribute::LocalPref(100),
             ],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
         let peer_info = rpki_make_peer_info(peer);
-        rib.handle_update(peer, update, peer_info, RouteSource::Ebgp { remote_as: 65001 });
+        rib.handle_update(
+            peer,
+            update,
+            peer_info,
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
         let routes = rib.adj_rib_in.routes_for_prefix(&prefix);
-        assert_eq!(routes.len(), 1, "route without AS_PATH should still be inserted");
-        assert_eq!(routes[0].2.rpki_validity, ValidationState::NotFound,
-            "route with no AS_PATH should have rpki_validity=NotFound");
+        assert_eq!(
+            routes.len(),
+            1,
+            "route without AS_PATH should still be inserted"
+        );
+        assert_eq!(
+            routes[0].2.rpki_validity,
+            ValidationState::NotFound,
+            "route with no AS_PATH should have rpki_validity=NotFound"
+        );
     }
 
     /// RpkiVrpUpdate changes rpki_validity for routes already in Adj-RIB-In.
@@ -7956,17 +9043,25 @@ mod otc_tests {
                 PathAttribute::LocalPref(100),
             ],
             nlri: vec![prefix],
-        
+
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
         let peer_info = rpki_make_peer_info(peer);
-        rib.handle_update(peer, update, peer_info, RouteSource::Ebgp { remote_as: 65001 });
+        rib.handle_update(
+            peer,
+            update,
+            peer_info,
+            RouteSource::Ebgp { remote_as: 65001 },
+        );
         // Initially: VRP table is empty → NotFound
         {
             let routes = rib.adj_rib_in.routes_for_prefix(&prefix);
-            assert_eq!(routes[0].2.rpki_validity, ValidationState::NotFound,
-                "should be NotFound before VRP is added");
+            assert_eq!(
+                routes[0].2.rpki_validity,
+                ValidationState::NotFound,
+                "should be NotFound before VRP is added"
+            );
         }
         // Now add a matching VRP and send RpkiVrpUpdate
         {
@@ -7977,10 +9072,12 @@ mod otc_tests {
         rib.handle_rpki_vrp_update().await;
         // After re-validation: should be Valid
         let routes = rib.adj_rib_in.routes_for_prefix(&prefix);
-        assert_eq!(routes[0].2.rpki_validity, ValidationState::Valid,
-            "should be Valid after VRP added and re-validation triggered");
+        assert_eq!(
+            routes[0].2.rpki_validity,
+            ValidationState::Valid,
+            "should be Valid after VRP added and re-validation triggered"
+        );
     }
-
 }
 
 // ── Add-Path populate_adj_rib_out tests (RFC 7911) ─────────────────────────
@@ -7988,21 +9085,29 @@ mod otc_tests {
 #[cfg(test)]
 mod add_path_tests {
     use super::*;
-    use std::net::{Ipv4Addr, SocketAddr};
-    use std::time::Instant;
-    use ipnetwork::Ipv4Network;
-    use tokio::sync::mpsc;
-    use crate::bgp::attributes::{PathAttribute, AsPath, AsPathSegment, Origin};
-    use crate::rib::types::{PeerInfo, Route, RouteSource};
+    use crate::bgp::attributes::{AsPath, AsPathSegment, Origin, PathAttribute};
     use crate::config::types::{PeerConfig, PolicyAction, RouteMap, RouteMapEntry};
+    use crate::rib::types::{PeerInfo, RouteSource};
+    use ipnetwork::Ipv4Network;
+    use std::net::{Ipv4Addr, SocketAddr};
+    use tokio::sync::mpsc;
 
-    fn peer_add_path() -> SocketAddr { "10.0.0.1:179".parse().unwrap() }
-    fn peer_normal() -> SocketAddr { "10.0.0.2:179".parse().unwrap() }
+    fn peer_add_path() -> SocketAddr {
+        "10.0.0.1:179".parse().unwrap()
+    }
+    fn peer_normal() -> SocketAddr {
+        "10.0.0.2:179".parse().unwrap()
+    }
 
-    fn prefix_10_24() -> Ipv4Network { Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap() }
+    fn prefix_10_24() -> Ipv4Network {
+        Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap()
+    }
 
     fn make_peer_info_add_path(peer: SocketAddr) -> PeerInfo {
-        let ip = match peer.ip() { std::net::IpAddr::V4(ip) => ip, _ => panic!("IPv4 expected") };
+        let ip = match peer.ip() {
+            std::net::IpAddr::V4(ip) => ip,
+            _ => panic!("IPv4 expected"),
+        };
         PeerInfo {
             peer_addr: peer,
             bgp_id: ip,
@@ -8021,7 +9126,10 @@ mod add_path_tests {
     }
 
     fn make_peer_info_normal(peer: SocketAddr) -> PeerInfo {
-        let ip = match peer.ip() { std::net::IpAddr::V4(ip) => ip, _ => panic!("IPv4 expected") };
+        let ip = match peer.ip() {
+            std::net::IpAddr::V4(ip) => ip,
+            _ => panic!("IPv4 expected"),
+        };
         PeerInfo {
             peer_addr: peer,
             bgp_id: ip,
@@ -8125,17 +9233,15 @@ mod add_path_tests {
             ],
             prefix_lists: vec![],
             prefix_lists_v6: vec![],
-            route_maps: vec![
-                RouteMap {
-                    name: "PERMIT-ALL".to_string(),
-                    entries: vec![RouteMapEntry {
-                        seq: 10,
-                        action: PolicyAction::Permit,
-                        match_clauses: vec![],
-                        set_actions: vec![],
-                    }],
-                },
-            ],
+            route_maps: vec![RouteMap {
+                name: "PERMIT-ALL".to_string(),
+                entries: vec![RouteMapEntry {
+                    seq: 10,
+                    action: PolicyAction::Permit,
+                    match_clauses: vec![],
+                    set_actions: vec![],
+                }],
+            }],
             connected_prefixes: vec![],
             cluster_id: None,
             management_addr: None,
@@ -8155,14 +9261,20 @@ mod add_path_tests {
         let mut rib = RibManager::new(rx, config);
         let (sender_ap, _rx_ap) = mpsc::channel(16);
         rib.peer_senders.insert(ap, sender_ap);
-        rib.peer_capabilities.insert(ap, make_peer_info_add_path(ap));
+        rib.peer_capabilities
+            .insert(ap, make_peer_info_add_path(ap));
         let (sender_np, _rx_np) = mpsc::channel(16);
         rib.peer_senders.insert(np, sender_np);
         rib.peer_capabilities.insert(np, make_peer_info_normal(np));
         (rib, ap, np)
     }
 
-    fn inject_route(rib: &mut RibManager, from_peer: SocketAddr, prefix: Ipv4Network, nh: Ipv4Addr) {
+    fn inject_route(
+        rib: &mut RibManager,
+        from_peer: SocketAddr,
+        prefix: Ipv4Network,
+        nh: Ipv4Addr,
+    ) {
         let update = ParsedUpdate {
             withdrawn: vec![],
             attributes: vec![
@@ -8174,32 +9286,67 @@ mod add_path_tests {
             nlri_add_path: vec![],
             withdrawn_add_path: vec![],
         };
-        rib.handle_update(from_peer, update, make_peer_info_normal(from_peer), RouteSource::Ebgp { remote_as: 65002 });
+        rib.handle_update(
+            from_peer,
+            update,
+            make_peer_info_normal(from_peer),
+            RouteSource::Ebgp { remote_as: 65002 },
+        );
     }
 
     #[test]
     fn populate_adj_rib_out_non_add_path_peer_gets_single_best_path() {
         let (mut rib, _ap, np) = build_rib_with_two_peers();
         let prefix = prefix_10_24();
-        inject_route(&mut rib, "10.0.1.1:179".parse().unwrap(), prefix, Ipv4Addr::new(10, 0, 1, 1));
-        inject_route(&mut rib, "10.0.1.2:179".parse().unwrap(), prefix, Ipv4Addr::new(10, 0, 1, 2));
+        inject_route(
+            &mut rib,
+            "10.0.1.1:179".parse().unwrap(),
+            prefix,
+            Ipv4Addr::new(10, 0, 1, 1),
+        );
+        inject_route(
+            &mut rib,
+            "10.0.1.2:179".parse().unwrap(),
+            prefix,
+            Ipv4Addr::new(10, 0, 1, 2),
+        );
         rib.populate_adj_rib_out();
         let routes = rib.adj_rib_out.get_routes(np);
         assert!(routes.is_some(), "normal peer should have routes");
-        assert_eq!(routes.unwrap().len(), 1, "non-Add-Path peer gets exactly 1 route per prefix");
+        assert_eq!(
+            routes.unwrap().len(),
+            1,
+            "non-Add-Path peer gets exactly 1 route per prefix"
+        );
     }
 
     #[test]
     fn populate_adj_rib_out_add_path_peer_gets_all_paths_via_add_path_table() {
         let (mut rib, ap, _np) = build_rib_with_two_peers();
         let prefix = prefix_10_24();
-        inject_route(&mut rib, "10.0.1.1:179".parse().unwrap(), prefix, Ipv4Addr::new(10, 0, 1, 1));
-        inject_route(&mut rib, "10.0.1.2:179".parse().unwrap(), prefix, Ipv4Addr::new(10, 0, 1, 2));
+        inject_route(
+            &mut rib,
+            "10.0.1.1:179".parse().unwrap(),
+            prefix,
+            Ipv4Addr::new(10, 0, 1, 1),
+        );
+        inject_route(
+            &mut rib,
+            "10.0.1.2:179".parse().unwrap(),
+            prefix,
+            Ipv4Addr::new(10, 0, 1, 2),
+        );
         rib.populate_adj_rib_out();
         let ap_routes = rib.adj_rib_out.get_routes_add_path(ap);
-        assert!(ap_routes.is_some(), "Add-Path peer should have routes in add_path_tables");
+        assert!(
+            ap_routes.is_some(),
+            "Add-Path peer should have routes in add_path_tables"
+        );
         let ap_routes = ap_routes.unwrap();
-        assert!(ap_routes.len() >= 2, "Add-Path peer should receive at least 2 paths (one per source peer)");
+        assert!(
+            ap_routes.len() >= 2,
+            "Add-Path peer should receive at least 2 paths (one per source peer)"
+        );
         for (pid, _route) in ap_routes {
             assert!(*pid > 0, "path_id must be non-zero (locally allocated)");
         }
@@ -8212,49 +9359,90 @@ mod add_path_tests {
         // among the routes in add_path_tables (before outbound attribute transform changes next-hop).
         let (mut rib, ap, _np) = build_rib_with_two_peers();
         let prefix = prefix_10_24();
-        inject_route(&mut rib, "10.0.1.1:179".parse().unwrap(), prefix, Ipv4Addr::new(10, 0, 1, 1));
-        inject_route(&mut rib, "10.0.1.2:179".parse().unwrap(), prefix, Ipv4Addr::new(10, 0, 1, 2));
+        inject_route(
+            &mut rib,
+            "10.0.1.1:179".parse().unwrap(),
+            prefix,
+            Ipv4Addr::new(10, 0, 1, 1),
+        );
+        inject_route(
+            &mut rib,
+            "10.0.1.2:179".parse().unwrap(),
+            prefix,
+            Ipv4Addr::new(10, 0, 1, 2),
+        );
         rib.populate_adj_rib_out();
         // Loc-RIB must have a best route
-        let best = rib.loc_rib.all_routes()
+        let best = rib
+            .loc_rib
+            .all_routes()
             .find(|(p, _)| **p == prefix)
             .map(|(_, r)| r.clone());
         assert!(best.is_some(), "Loc-RIB must have a best route for prefix");
         let best_peer = best.unwrap().peer_info.peer_addr;
         // The Add-Path set must contain a route that came from the best-path source peer.
         // We find the original route in AdjRibIn for the best peer.
-        let ap_routes = rib.adj_rib_out.get_routes_add_path(ap).expect("add-path routes must exist");
+        let ap_routes = rib
+            .adj_rib_out
+            .get_routes_add_path(ap)
+            .expect("add-path routes must exist");
         // The add-path set contains all routes — at minimum the best-path source's route must be there.
         // We verify by checking that there are routes from the same prefix (the best is there if
         // add-path contains all AdjRibIn routes for the prefix, which includes the best's source).
-        let routes_for_prefix: Vec<_> = ap_routes.iter()
+        let routes_for_prefix: Vec<_> = ap_routes
+            .iter()
             .filter(|(_, r)| r.prefix == prefix)
             .collect();
         assert!(!routes_for_prefix.is_empty(),
             "APATH-05: Add-Path set must contain at least one route for the prefix (including best path)");
         // Additional check: verify best_peer's route is represented via adj_rib_in.
-        let best_in_adj = rib.adj_rib_in.routes_for_prefix(&prefix)
+        let best_in_adj = rib
+            .adj_rib_in
+            .routes_for_prefix(&prefix)
             .into_iter()
             .any(|(src_peer, _, _)| src_peer == best_peer);
-        assert!(best_in_adj, "Best path source must be in AdjRibIn (sanity check)");
+        assert!(
+            best_in_adj,
+            "Best path source must be in AdjRibIn (sanity check)"
+        );
         // The number of add-path routes must equal the number of routes in AdjRibIn for that prefix
         let adj_rib_count = rib.adj_rib_in.routes_for_prefix(&prefix).len();
-        assert_eq!(routes_for_prefix.len(), adj_rib_count,
-            "Add-Path set must include ALL routes from AdjRibIn (including the best path)");
+        assert_eq!(
+            routes_for_prefix.len(),
+            adj_rib_count,
+            "Add-Path set must include ALL routes from AdjRibIn (including the best path)"
+        );
     }
 
     #[test]
     fn path_ids_locally_allocated_starting_at_one() {
         let (mut rib, ap, _np) = build_rib_with_two_peers();
         let prefix = prefix_10_24();
-        inject_route(&mut rib, "10.0.1.1:179".parse().unwrap(), prefix, Ipv4Addr::new(10, 0, 1, 1));
-        inject_route(&mut rib, "10.0.1.2:179".parse().unwrap(), prefix, Ipv4Addr::new(10, 0, 1, 2));
+        inject_route(
+            &mut rib,
+            "10.0.1.1:179".parse().unwrap(),
+            prefix,
+            Ipv4Addr::new(10, 0, 1, 1),
+        );
+        inject_route(
+            &mut rib,
+            "10.0.1.2:179".parse().unwrap(),
+            prefix,
+            Ipv4Addr::new(10, 0, 1, 2),
+        );
         rib.populate_adj_rib_out();
-        let ap_routes = rib.adj_rib_out.get_routes_add_path(ap).expect("add-path routes must exist");
+        let ap_routes = rib
+            .adj_rib_out
+            .get_routes_add_path(ap)
+            .expect("add-path routes must exist");
         let mut pids: Vec<u32> = ap_routes.iter().map(|(pid, _)| *pid).collect();
         pids.sort();
         for (i, pid) in pids.iter().enumerate() {
-            assert_eq!(*pid, (i + 1) as u32, "path IDs must be locally assigned starting at 1");
+            assert_eq!(
+                *pid,
+                (i + 1) as u32,
+                "path IDs must be locally assigned starting at 1"
+            );
         }
     }
 }

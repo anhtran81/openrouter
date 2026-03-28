@@ -1,6 +1,6 @@
-use std::collections::HashMap;
-use ipnetwork::Ipv4Network;
 use crate::rib::types::Route;
+use ipnetwork::Ipv4Network;
+use std::collections::HashMap;
 
 /// Stores the best-path route per prefix (Loc-RIB per RFC 4271 §3.2).
 ///
@@ -9,9 +9,18 @@ pub struct LocRib {
     table: HashMap<Ipv4Network, Route>,
 }
 
+impl Default for LocRib {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[allow(dead_code)]
 impl LocRib {
     pub fn new() -> Self {
-        Self { table: HashMap::new() }
+        Self {
+            table: HashMap::new(),
+        }
     }
 
     /// Insert or replace the best route for this prefix.
@@ -44,11 +53,11 @@ impl LocRib {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rib::types::{Route, RouteSource, PeerInfo};
+    use crate::rib::types::{PeerInfo, Route, RouteSource};
+    use ipnetwork::Ipv4Network;
     use std::net::{Ipv4Addr, SocketAddr};
     use std::str::FromStr;
     use std::time::Instant;
-    use ipnetwork::Ipv4Network;
 
     fn prefix_10_24() -> Ipv4Network {
         Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap()
@@ -73,10 +82,10 @@ mod tests {
                 peer_supports_enhanced_route_refresh: false,
                 peer_supports_ipv6_unicast: false,
                 peer_bgp_role: None,
-            peer_add_path_send_ipv4: false,
-            peer_add_path_recv_ipv4: false,
-            peer_add_path_send_ipv6: false,
-            peer_add_path_recv_ipv6: false,
+                peer_add_path_send_ipv4: false,
+                peer_add_path_recv_ipv4: false,
+                peer_add_path_send_ipv6: false,
+                peer_add_path_recv_ipv6: false,
             },
             received_at: Instant::now(),
             is_stale: false,

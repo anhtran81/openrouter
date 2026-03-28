@@ -1,10 +1,10 @@
 pub mod prefix_list;
 pub mod route_map;
 
-use std::collections::HashMap;
-use crate::config::types::{RouterConfig, PrefixListEntry, PrefixListEntryV6, RouteMapEntry};
-use crate::rib::types::{Route, RouteV6};
+use crate::config::types::{PrefixListEntry, PrefixListEntryV6, RouteMapEntry, RouterConfig};
 use crate::policy::route_map::{evaluate_route_map, evaluate_route_map_v6};
+use crate::rib::types::{Route, RouteV6};
+use std::collections::HashMap;
 
 /// Indexed policy structures for O(1) lookup during route processing.
 pub struct PolicyDb {
@@ -15,18 +15,29 @@ pub struct PolicyDb {
 
 impl PolicyDb {
     pub fn from_config(config: &RouterConfig) -> Self {
-        let prefix_lists = config.prefix_lists.iter()
+        let prefix_lists = config
+            .prefix_lists
+            .iter()
             .map(|pl| (pl.name.clone(), pl.entries.clone()))
             .collect();
-        let prefix_lists_v6 = config.prefix_lists_v6.iter()
+        let prefix_lists_v6 = config
+            .prefix_lists_v6
+            .iter()
             .map(|pl| (pl.name.clone(), pl.entries.clone()))
             .collect();
-        let route_maps = config.route_maps.iter()
+        let route_maps = config
+            .route_maps
+            .iter()
             .map(|rm| (rm.name.clone(), rm.entries.clone()))
             .collect();
-        Self { prefix_lists, prefix_lists_v6, route_maps }
+        Self {
+            prefix_lists,
+            prefix_lists_v6,
+            route_maps,
+        }
     }
 
+    #[allow(dead_code)]
     pub fn empty() -> Self {
         Self {
             prefix_lists: HashMap::new(),
@@ -48,16 +59,20 @@ pub struct PeerPolicyConfig {
 /// RFC 8212: eBGP routes require explicit inbound policy — reject if none configured.
 /// iBGP routes with no policy configured pass through.
 /// Returns None if the route is rejected; Some(modified_route) if permitted.
-pub fn apply_inbound(route: &Route, peer_policy: &PeerPolicyConfig, policy_db: &PolicyDb) -> Option<Route> {
+pub fn apply_inbound(
+    route: &Route,
+    peer_policy: &PeerPolicyConfig,
+    policy_db: &PolicyDb,
+) -> Option<Route> {
     if peer_policy.is_ebgp && peer_policy.inbound_route_map.is_none() {
-        return None;  // RFC 8212: no inbound policy on eBGP peer → reject
+        return None; // RFC 8212: no inbound policy on eBGP peer → reject
     }
     match &peer_policy.inbound_route_map {
-        None => Some(route.clone()),  // iBGP with no policy → pass through
+        None => Some(route.clone()), // iBGP with no policy → pass through
         Some(map_name) => {
             match policy_db.route_maps.get(map_name) {
                 Some(entries) => evaluate_route_map(entries, &policy_db.prefix_lists, route),
-                None => None,  // named map not found → implicit deny (misconfiguration)
+                None => None, // named map not found → implicit deny (misconfiguration)
             }
         }
     }
@@ -66,18 +81,20 @@ pub fn apply_inbound(route: &Route, peer_policy: &PeerPolicyConfig, policy_db: &
 /// Apply outbound policy before advertising a route to a peer.
 /// RFC 8212: eBGP outbound requires explicit policy — reject if none configured.
 /// iBGP outbound with no policy configured passes through.
-pub fn apply_outbound(route: &Route, peer_policy: &PeerPolicyConfig, policy_db: &PolicyDb) -> Option<Route> {
+pub fn apply_outbound(
+    route: &Route,
+    peer_policy: &PeerPolicyConfig,
+    policy_db: &PolicyDb,
+) -> Option<Route> {
     if peer_policy.is_ebgp && peer_policy.outbound_route_map.is_none() {
-        return None;  // RFC 8212: no outbound policy on eBGP peer → reject
+        return None; // RFC 8212: no outbound policy on eBGP peer → reject
     }
     match &peer_policy.outbound_route_map {
         None => Some(route.clone()),
-        Some(map_name) => {
-            match policy_db.route_maps.get(map_name) {
-                Some(entries) => evaluate_route_map(entries, &policy_db.prefix_lists, route),
-                None => None,
-            }
-        }
+        Some(map_name) => match policy_db.route_maps.get(map_name) {
+            Some(entries) => evaluate_route_map(entries, &policy_db.prefix_lists, route),
+            None => None,
+        },
     }
 }
 
@@ -85,16 +102,20 @@ pub fn apply_outbound(route: &Route, peer_policy: &PeerPolicyConfig, policy_db: 
 /// RFC 8212: eBGP V6 routes require explicit inbound policy — reject if none configured.
 /// iBGP V6 routes with no policy configured pass through.
 /// Returns None if the route is rejected; Some(modified_route) if permitted.
-pub fn apply_inbound_v6(route: &RouteV6, peer_policy: &PeerPolicyConfig, policy_db: &PolicyDb) -> Option<RouteV6> {
+pub fn apply_inbound_v6(
+    route: &RouteV6,
+    peer_policy: &PeerPolicyConfig,
+    policy_db: &PolicyDb,
+) -> Option<RouteV6> {
     if peer_policy.is_ebgp && peer_policy.inbound_route_map.is_none() {
-        return None;  // RFC 8212: no inbound policy on eBGP peer → reject
+        return None; // RFC 8212: no inbound policy on eBGP peer → reject
     }
     match &peer_policy.inbound_route_map {
-        None => Some(route.clone()),  // iBGP with no policy → pass through
+        None => Some(route.clone()), // iBGP with no policy → pass through
         Some(map_name) => {
             match policy_db.route_maps.get(map_name) {
                 Some(entries) => evaluate_route_map_v6(entries, &policy_db.prefix_lists_v6, route),
-                None => None,  // named map not found → implicit deny (misconfiguration)
+                None => None, // named map not found → implicit deny (misconfiguration)
             }
         }
     }
@@ -103,29 +124,31 @@ pub fn apply_inbound_v6(route: &RouteV6, peer_policy: &PeerPolicyConfig, policy_
 /// Apply outbound policy before advertising an IPv6 route to a peer.
 /// RFC 8212: eBGP V6 outbound requires explicit policy — reject if none configured.
 /// iBGP V6 outbound with no policy configured passes through.
-pub fn apply_outbound_v6(route: &RouteV6, peer_policy: &PeerPolicyConfig, policy_db: &PolicyDb) -> Option<RouteV6> {
+pub fn apply_outbound_v6(
+    route: &RouteV6,
+    peer_policy: &PeerPolicyConfig,
+    policy_db: &PolicyDb,
+) -> Option<RouteV6> {
     if peer_policy.is_ebgp && peer_policy.outbound_route_map.is_none() {
-        return None;  // RFC 8212: no outbound policy on eBGP peer → reject
+        return None; // RFC 8212: no outbound policy on eBGP peer → reject
     }
     match &peer_policy.outbound_route_map {
         None => Some(route.clone()),
-        Some(map_name) => {
-            match policy_db.route_maps.get(map_name) {
-                Some(entries) => evaluate_route_map_v6(entries, &policy_db.prefix_lists_v6, route),
-                None => None,
-            }
-        }
+        Some(map_name) => match policy_db.route_maps.get(map_name) {
+            Some(entries) => evaluate_route_map_v6(entries, &policy_db.prefix_lists_v6, route),
+            None => None,
+        },
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::types::{PolicyAction, RouteMapEntry, RouterConfig};
+    use crate::rib::types::{PeerInfo, Route, RouteSource};
     use std::net::{Ipv4Addr, SocketAddr};
     use std::str::FromStr;
     use std::time::Instant;
-    use crate::config::types::{PolicyAction, RouteMapEntry, RouterConfig};
-    use crate::rib::types::{PeerInfo, Route, RouteSource};
 
     fn make_peer_info() -> PeerInfo {
         PeerInfo {
@@ -161,7 +184,10 @@ mod tests {
         Route {
             prefix: "10.0.0.0/24".parse().unwrap(),
             attributes: vec![],
-            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: std::net::Ipv4Addr::UNSPECIFIED },
+            source: RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: std::net::Ipv4Addr::UNSPECIFIED,
+            },
             peer_info: make_peer_info(),
             received_at: Instant::now(),
             is_stale: false,
@@ -223,7 +249,9 @@ mod tests {
             is_ebgp: true,
         };
         let mut policy_db = PolicyDb::empty();
-        policy_db.route_maps.insert("PERMIT-ALL".to_string(), permit_all_map());
+        policy_db
+            .route_maps
+            .insert("PERMIT-ALL".to_string(), permit_all_map());
         assert!(apply_inbound(&route, &peer_policy, &policy_db).is_some());
     }
 
@@ -263,7 +291,9 @@ mod tests {
             is_ebgp: true,
         };
         let mut policy_db = PolicyDb::empty();
-        policy_db.route_maps.insert("DENY-ALL".to_string(), deny_all_map());
+        policy_db
+            .route_maps
+            .insert("DENY-ALL".to_string(), deny_all_map());
         assert!(apply_outbound(&route, &peer_policy, &policy_db).is_none());
     }
 
@@ -353,10 +383,10 @@ mod tests {
     // ── apply_inbound_v6 / apply_outbound_v6 tests ──────────────────────────
 
     fn make_ebgp_route_v6() -> RouteV6 {
+        use crate::rib::types::{PeerInfo, RouteSource};
         use std::net::{Ipv4Addr, SocketAddr};
         use std::str::FromStr;
         use std::time::Instant;
-        use crate::rib::types::{PeerInfo, RouteSource};
         RouteV6 {
             prefix: "2001:db8::/32".parse().unwrap(),
             attributes: vec![],
@@ -371,10 +401,10 @@ mod tests {
                 peer_supports_enhanced_route_refresh: false,
                 peer_supports_ipv6_unicast: true,
                 peer_bgp_role: None,
-            peer_add_path_send_ipv4: false,
-            peer_add_path_recv_ipv4: false,
-            peer_add_path_send_ipv6: false,
-            peer_add_path_recv_ipv6: false,
+                peer_add_path_send_ipv4: false,
+                peer_add_path_recv_ipv4: false,
+                peer_add_path_send_ipv6: false,
+                peer_add_path_recv_ipv6: false,
             },
             received_at: Instant::now(),
             is_stale: false,
@@ -383,14 +413,17 @@ mod tests {
     }
 
     fn make_ibgp_route_v6() -> RouteV6 {
+        use crate::rib::types::{PeerInfo, RouteSource};
         use std::net::{Ipv4Addr, SocketAddr};
         use std::str::FromStr;
         use std::time::Instant;
-        use crate::rib::types::{PeerInfo, RouteSource};
         RouteV6 {
             prefix: "2001:db8::/32".parse().unwrap(),
             attributes: vec![],
-            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            source: RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
             peer_info: PeerInfo {
                 peer_addr: SocketAddr::from_str("10.0.0.2:179").unwrap(),
                 bgp_id: Ipv4Addr::new(10, 0, 0, 2),
@@ -401,10 +434,10 @@ mod tests {
                 peer_supports_enhanced_route_refresh: false,
                 peer_supports_ipv6_unicast: true,
                 peer_bgp_role: None,
-            peer_add_path_send_ipv4: false,
-            peer_add_path_recv_ipv4: false,
-            peer_add_path_send_ipv6: false,
-            peer_add_path_recv_ipv6: false,
+                peer_add_path_send_ipv4: false,
+                peer_add_path_recv_ipv4: false,
+                peer_add_path_send_ipv6: false,
+                peer_add_path_recv_ipv6: false,
             },
             received_at: Instant::now(),
             is_stale: false,
@@ -458,7 +491,9 @@ mod tests {
             is_ebgp: true,
         };
         let mut policy_db = PolicyDb::empty();
-        policy_db.route_maps.insert("PERMIT-ALL".to_string(), permit_all_map());
+        policy_db
+            .route_maps
+            .insert("PERMIT-ALL".to_string(), permit_all_map());
         assert!(apply_inbound_v6(&route, &peer_policy, &policy_db).is_some());
     }
 

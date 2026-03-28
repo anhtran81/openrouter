@@ -1,6 +1,6 @@
+use futures::{SinkExt, StreamExt};
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
-use futures::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
 use tokio_util::codec::Framed;
 
@@ -19,6 +19,7 @@ use crate::rib::types::{PeerInfo, RouteSource};
 // ============================================================================
 
 #[derive(Debug)]
+#[allow(dead_code)]
 pub enum PeerCommand {
     Shutdown,
     /// RFC 9003: Send Cease NOTIFICATION with shutdown reason, then tear down.
@@ -79,6 +80,7 @@ fn msg_to_event(msg: BgpMessage) -> Event {
 /// Execute a Vec<Action> produced by the FSM.
 ///
 /// Returns Err(()) if the session should terminate (CloseTcpConnection received).
+#[allow(clippy::too_many_arguments)]
 async fn execute_actions(
     actions: Vec<Action>,
     framed: &mut Framed<TcpStream, BgpCodec>,
@@ -119,7 +121,8 @@ async fn execute_actions(
                 }
                 // After sending any message, reset send_hold_timer if active
                 if let Some(ref mut t) = send_hold_timer {
-                    t.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(8 * 60));
+                    t.as_mut()
+                        .reset(tokio::time::Instant::now() + Duration::from_secs(8 * 60));
                 }
             }
             Action::StartHoldTimer(dur) => {
@@ -147,7 +150,8 @@ async fn execute_actions(
             }
             Action::ResetSendHoldTimer => {
                 if let Some(ref mut t) = send_hold_timer {
-                    t.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(8 * 60));
+                    t.as_mut()
+                        .reset(tokio::time::Instant::now() + Duration::from_secs(8 * 60));
                 }
             }
             Action::CancelTimers => {
@@ -177,14 +181,25 @@ async fn execute_actions(
                 let remote_as = peer_open.my_as as u32;
                 let local_as = session_state.local_as;
                 session_state.peer_is_ibgp = remote_as == local_as;
-                let peer_is_4byte = peer_open.capabilities.iter().any(|c| matches!(c, Capability::FourOctetAsn(_)));
-                let peer_supports_route_refresh = peer_open.capabilities.iter()
+                let peer_is_4byte = peer_open
+                    .capabilities
+                    .iter()
+                    .any(|c| matches!(c, Capability::FourOctetAsn(_)));
+                let peer_supports_route_refresh = peer_open
+                    .capabilities
+                    .iter()
                     .any(|c| matches!(c, Capability::RouteRefresh));
-                let peer_supports_gr = peer_open.capabilities.iter()
+                let peer_supports_gr = peer_open
+                    .capabilities
+                    .iter()
                     .any(|c| matches!(c, Capability::GracefulRestart { .. }));
-                let peer_supports_enhanced_route_refresh = peer_open.capabilities.iter()
+                let peer_supports_enhanced_route_refresh = peer_open
+                    .capabilities
+                    .iter()
                     .any(|c| matches!(c, Capability::EnhancedRouteRefresh));
-                let peer_supports_ipv6_unicast = peer_open.capabilities.iter()
+                let peer_supports_ipv6_unicast = peer_open
+                    .capabilities
+                    .iter()
                     .any(|c| matches!(c, Capability::MultiprotocolExtensions { afi: 2, safi: 1 }));
                 // RFC 9234: extract BGP Role the peer advertised in OPEN
                 let peer_bgp_role = peer_open.capabilities.iter().find_map(|c| match c {
@@ -192,8 +207,12 @@ async fn execute_actions(
                     _ => None,
                 });
                 // RFC 7911 Add-Path negotiation
-                let (peer_add_path_send_ipv4, peer_add_path_recv_ipv4,
-                     peer_add_path_send_ipv6, peer_add_path_recv_ipv6) = {
+                let (
+                    peer_add_path_send_ipv4,
+                    peer_add_path_recv_ipv4,
+                    peer_add_path_send_ipv6,
+                    peer_add_path_recv_ipv6,
+                ) = {
                     let mut send_v4 = false;
                     let mut recv_v4 = false;
                     let mut send_v6 = false;
@@ -259,7 +278,10 @@ async fn execute_actions(
             Action::ReportSessionDown(reason) => {
                 // RFC 8538: enrich NotificationReceived to NotificationReceivedGraceful
                 // when the established peer supports GR and the notification is NOT a Hard Reset.
-                let effective_reason = if matches!(reason, crate::bgp::fsm::SessionDownReason::NotificationReceived) {
+                let effective_reason = if matches!(
+                    reason,
+                    crate::bgp::fsm::SessionDownReason::NotificationReceived
+                ) {
                     if let Some(ref notif) = session_state.last_notification {
                         if !notif.is_hard_reset() && session_state.peer_supports_gr {
                             crate::bgp::fsm::SessionDownReason::NotificationReceivedGraceful
@@ -336,13 +358,22 @@ impl SessionState {
 
     fn route_source(&self) -> RouteSource {
         if self.peer_is_ibgp {
-            let peer_addr = self.peer_info.as_ref().map(|pi| match pi.peer_addr.ip() {
-                std::net::IpAddr::V4(ip) => ip,
-                _ => std::net::Ipv4Addr::UNSPECIFIED,
-            }).unwrap_or(std::net::Ipv4Addr::UNSPECIFIED);
-            RouteSource::Ibgp { remote_as: self.remote_as, peer_addr }
+            let peer_addr = self
+                .peer_info
+                .as_ref()
+                .map(|pi| match pi.peer_addr.ip() {
+                    std::net::IpAddr::V4(ip) => ip,
+                    _ => std::net::Ipv4Addr::UNSPECIFIED,
+                })
+                .unwrap_or(std::net::Ipv4Addr::UNSPECIFIED);
+            RouteSource::Ibgp {
+                remote_as: self.remote_as,
+                peer_addr,
+            }
         } else {
-            RouteSource::Ebgp { remote_as: self.remote_as }
+            RouteSource::Ebgp {
+                remote_as: self.remote_as,
+            }
         }
     }
 }
@@ -358,6 +389,7 @@ impl SessionState {
 /// Framed owns its internal BytesMut buffer.
 ///
 /// `rib_tx` is the RibManager channel; pass `None` in tests that don't need RIB.
+#[allow(clippy::too_many_arguments)]
 pub async fn peer_session_task(
     config: PeerConfig,
     router_config: RouterConfig,
@@ -385,7 +417,7 @@ pub async fn peer_session_task(
 
     let connect_retry_interval = Duration::from_secs(config.connect_retry_interval);
 
-    let mut session_state = SessionState::new(router_config.local_as as u32);
+    let mut session_state = SessionState::new(router_config.local_as);
 
     // Timer slots — None means "not running"
     let mut connect_retry_timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;

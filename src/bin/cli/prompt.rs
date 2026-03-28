@@ -15,18 +15,18 @@ pub struct RouterPrompt {
 }
 
 impl Prompt for RouterPrompt {
-    fn render_prompt_left(&self) -> Cow<str> {
+    fn render_prompt_left(&self) -> Cow<'_, str> {
         match self.mode {
             CliMode::Exec => Cow::Borrowed("openrouter"),
             CliMode::Config => Cow::Borrowed("openrouter(config)"),
         }
     }
 
-    fn render_prompt_right(&self) -> Cow<str> {
+    fn render_prompt_right(&self) -> Cow<'_, str> {
         Cow::Borrowed("")
     }
 
-    fn render_prompt_indicator(&self, _edit_mode: PromptEditMode) -> Cow<str> {
+    fn render_prompt_indicator(&self, _edit_mode: PromptEditMode) -> Cow<'_, str> {
         Cow::Borrowed("# ")
     }
 
@@ -53,13 +53,17 @@ mod tests {
 
     #[test]
     fn test_exec_prompt_text() {
-        let prompt = RouterPrompt { mode: CliMode::Exec };
+        let prompt = RouterPrompt {
+            mode: CliMode::Exec,
+        };
         assert_eq!(prompt.render_prompt_left(), "openrouter");
     }
 
     #[test]
     fn test_config_prompt_text() {
-        let prompt = RouterPrompt { mode: CliMode::Config };
+        let prompt = RouterPrompt {
+            mode: CliMode::Config,
+        };
         assert_eq!(prompt.render_prompt_left(), "openrouter(config)");
     }
 
@@ -70,13 +74,20 @@ mod tests {
 
     #[test]
     fn test_prompt_indicator_is_hash_space() {
-        let prompt = RouterPrompt { mode: CliMode::Exec };
-        assert_eq!(prompt.render_prompt_indicator(PromptEditMode::Default), "# ");
+        let prompt = RouterPrompt {
+            mode: CliMode::Exec,
+        };
+        assert_eq!(
+            prompt.render_prompt_indicator(PromptEditMode::Default),
+            "# "
+        );
     }
 
     #[test]
     fn test_prompt_right_is_empty() {
-        let prompt = RouterPrompt { mode: CliMode::Exec };
+        let prompt = RouterPrompt {
+            mode: CliMode::Exec,
+        };
         assert_eq!(prompt.render_prompt_right(), "");
     }
 }

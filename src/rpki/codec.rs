@@ -47,6 +47,7 @@ pub enum RtrPdu {
 
 /// Flag byte values for Prefix PDUs (RFC 8210 §5.6).
 pub const FLAG_ANNOUNCE: u8 = 0x01;
+#[allow(dead_code)]
 pub const FLAG_WITHDRAW: u8 = 0x00;
 
 /// RTR codec wrapping a TCP stream via tokio_util Framed.
@@ -110,7 +111,13 @@ impl Decoder for RtrCodec {
                 // pdu[11] is zero (padding)
                 let prefix = Ipv4Addr::from([pdu[12], pdu[13], pdu[14], pdu[15]]);
                 let asn = u32::from_be_bytes([pdu[16], pdu[17], pdu[18], pdu[19]]);
-                Ok(Some(RtrPdu::Ipv4Prefix { flags, prefix_len, max_len, prefix, asn }))
+                Ok(Some(RtrPdu::Ipv4Prefix {
+                    flags,
+                    prefix_len,
+                    max_len,
+                    prefix,
+                    asn,
+                }))
             }
 
             // Type 6: IPv6Prefix — length=32 (RFC 8210 §5.7)
@@ -126,7 +133,13 @@ impl Decoder for RtrCodec {
                 let prefix_bytes: [u8; 16] = pdu[12..28].try_into().expect("slice is 16 bytes");
                 let prefix = Ipv6Addr::from(prefix_bytes);
                 let asn = u32::from_be_bytes([pdu[28], pdu[29], pdu[30], pdu[31]]);
-                Ok(Some(RtrPdu::Ipv6Prefix { flags, prefix_len, max_len, prefix, asn }))
+                Ok(Some(RtrPdu::Ipv6Prefix {
+                    flags,
+                    prefix_len,
+                    max_len,
+                    prefix,
+                    asn,
+                }))
             }
 
             // Type 7: EndOfData (RFC 8210 §5.8)
@@ -180,7 +193,9 @@ impl Decoder for RtrCodec {
                 };
                 // Error text length (4 bytes)
                 let message = if pos + 4 <= pdu.len() {
-                    let text_len = u32::from_be_bytes([pdu[pos], pdu[pos+1], pdu[pos+2], pdu[pos+3]]) as usize;
+                    let text_len =
+                        u32::from_be_bytes([pdu[pos], pdu[pos + 1], pdu[pos + 2], pdu[pos + 3]])
+                            as usize;
                     pos += 4;
                     if pos + text_len <= pdu.len() {
                         String::from_utf8_lossy(&pdu[pos..pos + text_len]).into_owned()
@@ -190,12 +205,20 @@ impl Decoder for RtrCodec {
                 } else {
                     String::new()
                 };
-                Ok(Some(RtrPdu::ErrorReport { error_code, pdu_data, message }))
+                Ok(Some(RtrPdu::ErrorReport {
+                    error_code,
+                    pdu_data,
+                    message,
+                }))
             }
 
             // Unknown PDU type — log and skip (do not error out)
             _ => {
-                tracing::warn!("RTR unknown PDU type {}: skipping {} bytes", pdu_type, length);
+                tracing::warn!(
+                    "RTR unknown PDU type {}: skipping {} bytes",
+                    pdu_type,
+                    length
+                );
                 Ok(None)
             }
         }
@@ -211,18 +234,18 @@ impl Encoder<RtrPdu> for RtrCodec {
             RtrPdu::ResetQuery => {
                 dst.reserve(8);
                 dst.put_u8(self.version);
-                dst.put_u8(2);      // PDU type
-                dst.put_u16(0);     // reserved
-                dst.put_u32(8);     // total length
+                dst.put_u8(2); // PDU type
+                dst.put_u16(0); // reserved
+                dst.put_u32(8); // total length
             }
 
             // Type 1: SerialQuery — 12 bytes: version, type=1, session_id, length=12, serial
             RtrPdu::SerialQuery { session_id, serial } => {
                 dst.reserve(12);
                 dst.put_u8(self.version);
-                dst.put_u8(1);      // PDU type
+                dst.put_u8(1); // PDU type
                 dst.put_u16(session_id);
-                dst.put_u32(12);    // total length
+                dst.put_u32(12); // total length
                 dst.put_u32(serial);
             }
 
@@ -260,10 +283,16 @@ mod tests {
         pdu
     }
 
-    fn build_ipv4_prefix(flags: u8, prefix_len: u8, max_len: u8, prefix: [u8; 4], asn: u32) -> Vec<u8> {
+    fn build_ipv4_prefix(
+        flags: u8,
+        prefix_len: u8,
+        max_len: u8,
+        prefix: [u8; 4],
+        asn: u32,
+    ) -> Vec<u8> {
         // version=1, type=4, reserved=0, length=20
         let mut pdu = vec![1u8, 4, 0, 0];
-        pdu.extend_from_slice(&20u32.to_be_bytes());  // length
+        pdu.extend_from_slice(&20u32.to_be_bytes()); // length
         pdu.push(flags);
         pdu.push(prefix_len);
         pdu.push(max_len);
@@ -273,7 +302,13 @@ mod tests {
         pdu
     }
 
-    fn build_ipv6_prefix(flags: u8, prefix_len: u8, max_len: u8, prefix: [u8; 16], asn: u32) -> Vec<u8> {
+    fn build_ipv6_prefix(
+        flags: u8,
+        prefix_len: u8,
+        max_len: u8,
+        prefix: [u8; 16],
+        asn: u32,
+    ) -> Vec<u8> {
         // version=1, type=6, reserved=0, length=32
         let mut pdu = vec![1u8, 6, 0, 0];
         pdu.extend_from_slice(&32u32.to_be_bytes()); // length
@@ -286,7 +321,13 @@ mod tests {
         pdu
     }
 
-    fn build_end_of_data_v1(session_id: u16, serial: u32, refresh: u32, retry: u32, expire: u32) -> Vec<u8> {
+    fn build_end_of_data_v1(
+        session_id: u16,
+        serial: u32,
+        refresh: u32,
+        retry: u32,
+        expire: u32,
+    ) -> Vec<u8> {
         // version=1, type=7, session_id, length=24
         let mut pdu = vec![1u8, 7];
         pdu.extend_from_slice(&session_id.to_be_bytes());
@@ -318,8 +359,8 @@ mod tests {
         let mut codec = RtrCodec::new(1);
         let raw = build_ipv4_prefix(
             FLAG_ANNOUNCE,
-            24,   // prefix_len
-            24,   // max_len
+            24, // prefix_len
+            24, // max_len
             [192, 168, 1, 0],
             65001,
         );
@@ -385,7 +426,7 @@ mod tests {
         let mut codec = RtrCodec::new(0);
         let mut pdu = vec![0u8, 7, 0, 1]; // version=0, type=7, session_id=1
         pdu.extend_from_slice(&12u32.to_be_bytes()); // length=12
-        pdu.extend_from_slice(&99u32.to_be_bytes());  // serial=99
+        pdu.extend_from_slice(&99u32.to_be_bytes()); // serial=99
         let mut buf = BytesMut::from(&pdu[..]);
         let result = codec.decode(&mut buf).unwrap().unwrap();
         assert_eq!(
@@ -415,8 +456,8 @@ mod tests {
         let mut dst = BytesMut::new();
         codec.encode(RtrPdu::ResetQuery, &mut dst).unwrap();
         assert_eq!(dst.len(), 8);
-        assert_eq!(dst[0], 1,  "version=1");
-        assert_eq!(dst[1], 2,  "type=ResetQuery");
+        assert_eq!(dst[0], 1, "version=1");
+        assert_eq!(dst[1], 2, "type=ResetQuery");
         assert_eq!(&dst[2..4], &[0, 0], "reserved=0");
         assert_eq!(&dst[4..8], &[0, 0, 0, 8], "length=8");
     }
@@ -425,10 +466,18 @@ mod tests {
     fn encode_serial_query_correct_session_id_and_serial() {
         let mut codec = RtrCodec::new(1);
         let mut dst = BytesMut::new();
-        codec.encode(RtrPdu::SerialQuery { session_id: 0xABCD, serial: 0x12345678 }, &mut dst).unwrap();
+        codec
+            .encode(
+                RtrPdu::SerialQuery {
+                    session_id: 0xABCD,
+                    serial: 0x12345678,
+                },
+                &mut dst,
+            )
+            .unwrap();
         assert_eq!(dst.len(), 12);
-        assert_eq!(dst[0], 1,  "version=1");
-        assert_eq!(dst[1], 1,  "type=SerialQuery");
+        assert_eq!(dst[0], 1, "version=1");
+        assert_eq!(dst[1], 1, "type=SerialQuery");
         assert_eq!(&dst[2..4], &[0xAB, 0xCD], "session_id");
         assert_eq!(&dst[4..8], &[0, 0, 0, 12], "length=12");
         assert_eq!(&dst[8..12], &[0x12, 0x34, 0x56, 0x78], "serial");
@@ -451,7 +500,7 @@ mod tests {
         // Header says length=20 (IPv4Prefix) but only 12 bytes present
         let mut pdu = vec![1u8, 4, 0, 0];
         pdu.extend_from_slice(&20u32.to_be_bytes()); // length=20
-        pdu.extend_from_slice(&[0u8; 4]);            // only 4 more bytes (need 12 more)
+        pdu.extend_from_slice(&[0u8; 4]); // only 4 more bytes (need 12 more)
         let mut buf = BytesMut::from(&pdu[..]);
         let result = codec.decode(&mut buf).unwrap();
         assert!(result.is_none(), "should return None for partial PDU body");

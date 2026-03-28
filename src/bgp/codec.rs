@@ -1,7 +1,9 @@
+use crate::bgp::messages::{
+    BgpMessage, BgpMessageError, BGP_HEADER_LEN, BGP_MARKER, BGP_MAX_MSG_LEN,
+};
 use bytes::{BufMut, BytesMut};
-use tokio_util::codec::{Decoder, Encoder};
-use crate::bgp::messages::{BgpMessage, BgpMessageError, BGP_HEADER_LEN, BGP_MARKER, BGP_MAX_MSG_LEN};
 use thiserror::Error;
+use tokio_util::codec::{Decoder, Encoder};
 
 #[derive(Debug, Error)]
 pub enum BgpCodecError {
@@ -28,12 +30,12 @@ impl Decoder for BgpCodec {
             return Ok(None);
         }
         // Validate 16-byte all-0xFF marker
-        if &src[..16] != BGP_MARKER {
+        if src[..16] != BGP_MARKER {
             return Err(BgpCodecError::InvalidMarker);
         }
         // Total message length from header (bytes 16-17, big-endian)
         let msg_len = u16::from_be_bytes([src[16], src[17]]) as usize;
-        if msg_len < BGP_HEADER_LEN || msg_len > BGP_MAX_MSG_LEN {
+        if !(BGP_HEADER_LEN..=BGP_MAX_MSG_LEN).contains(&msg_len) {
             return Err(BgpCodecError::InvalidLength(msg_len));
         }
         // Not enough bytes for the full message yet — wait for more
@@ -145,7 +147,9 @@ mod tests {
     fn test_encode_keepalive() {
         let mut codec = BgpCodec;
         let mut dst = BytesMut::new();
-        codec.encode(BgpMessage::Keepalive, &mut dst).expect("should encode");
+        codec
+            .encode(BgpMessage::Keepalive, &mut dst)
+            .expect("should encode");
         assert_eq!(dst.len(), 19, "encoded KEEPALIVE must be 19 bytes");
     }
 }

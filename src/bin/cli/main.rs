@@ -149,9 +149,7 @@ async fn main() -> Result<()> {
                         || trimmed == "write"
                         || trimmed == "save";
                     if should_refresh {
-                        if let Ok(resp) =
-                            handle.block_on(client.get_config(GetConfigRequest {}))
-                        {
+                        if let Ok(resp) = handle.block_on(client.get_config(GetConfigRequest {})) {
                             if let Some(config) = resp.into_inner().config {
                                 let addrs: Vec<String> =
                                     config.peers.iter().map(|p| p.address.clone()).collect();

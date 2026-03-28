@@ -1,16 +1,18 @@
-use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr};
-use std::sync::Arc;
-use crate::bfd::{BfdManager, BfdCommand, BfdEvent};
+use crate::bfd::{BfdCommand, BfdEvent, BfdManager};
 use crate::bgp::attributes::{AsPath, AsPathSegment, PathAttribute};
 use crate::config::types::RouterConfig;
 use crate::management::commands::{ManagementCommand, NeighborState, OperationalState};
-use crate::management::server::{ManagementServer, openrouter_v1::management_service_server::ManagementServiceServer};
+use crate::management::server::{
+    openrouter_v1::management_service_server::ManagementServiceServer, ManagementServer,
+};
 use crate::peer_manager::PeerManager;
 use crate::rib::manager::{RibCommand, RibManager};
-use crate::rpki::manager::{RpkiManager, RpkiCommand};
+use crate::rpki::manager::{RpkiCommand, RpkiManager};
 use crate::rpki::types::VrpTable;
 use crate::session::{PeerCommand, PeerEvent};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tonic::transport::Server;
 
@@ -21,7 +23,10 @@ pub struct Router {
 
 impl Router {
     pub fn new(config: RouterConfig, config_path: std::path::PathBuf) -> Self {
-        Self { config, config_path }
+        Self {
+            config,
+            config_path,
+        }
     }
 
     pub async fn run(self) {
@@ -31,8 +36,9 @@ impl Router {
         // (e.g., the /30 linking OpenRouter to each FRR peer) for next-hop
         // reachability validation to pass. Routes with unreachable next-hops are
         // excluded from the FIB with a warning log.
-        let netlink_fib = crate::fib::netlink::NetlinkFib::new()
-            .expect("Failed to open Netlink connection — is the process running with NET_ADMIN capability?");
+        let netlink_fib = crate::fib::netlink::NetlinkFib::new().expect(
+            "Failed to open Netlink connection — is the process running with NET_ADMIN capability?",
+        );
         let (fib_tx, fib_rx) = mpsc::channel::<crate::fib::FibCommand>(8);
         let fib_task = crate::fib::FibSyncTask::new(fib_rx, netlink_fib);
         tokio::spawn(fib_task.run());
@@ -50,9 +56,8 @@ impl Router {
         // ── RPKI manager (optional) ──────────────────────────────────────────
         // VrpTable is created unconditionally so RibManager always has the Arc,
         // but RpkiManager is only spawned when rpki_cache is configured.
-        let vrp_table: Arc<tokio::sync::RwLock<VrpTable>> = Arc::new(
-            tokio::sync::RwLock::new(VrpTable::new())
-        );
+        let vrp_table: Arc<tokio::sync::RwLock<VrpTable>> =
+            Arc::new(tokio::sync::RwLock::new(VrpTable::new()));
         let rpki_cmd_tx: Option<mpsc::Sender<RpkiCommand>> =
             if let Some(ref cache_addr) = self.config.rpki_cache {
                 let (rpki_tx, rpki_rx) = mpsc::channel::<RpkiCommand>(16);
@@ -78,8 +83,7 @@ impl Router {
 
         // ── Peer manager ─────────────────────────────────────────────────────
         let (peer_tx, mut peer_rx) = mpsc::channel::<PeerEvent>(64);
-        let peer_manager = PeerManager::new(self.config.clone(), peer_tx)
-            .with_rib(rib_tx.clone());
+        let peer_manager = PeerManager::new(self.config.clone(), peer_tx).with_rib(rib_tx.clone());
         tokio::spawn(peer_manager.run());
 
         // ── BFD manager ──────────────────────────────────────────────────────
@@ -105,7 +109,9 @@ impl Router {
         // management_tx → Router event loop → RibManager / config store
         let (management_tx, mut management_rx) = mpsc::channel::<ManagementCommand>(32);
         let mgmt_server = ManagementServer::new(management_tx);
-        let grpc_addr: std::net::SocketAddr = self.config.management_addr
+        let grpc_addr: std::net::SocketAddr = self
+            .config
+            .management_addr
             .as_deref()
             .unwrap_or("[::]:50051")
             .parse()
@@ -115,7 +121,7 @@ impl Router {
             tracing::info!(addr = %grpc_addr, "gRPC management server starting");
             let reflection = tonic_reflection::server::Builder::configure()
                 .register_encoded_file_descriptor_set(
-                    crate::management::server::openrouter_v1::FILE_DESCRIPTOR_SET
+                    crate::management::server::openrouter_v1::FILE_DESCRIPTOR_SET,
                 )
                 .build_v1()
                 .expect("failed to build gRPC reflection service");
@@ -132,7 +138,7 @@ impl Router {
         // Shared config store — updated by EditConfig handler.
         // The Router event loop is the sole writer so a plain clone suffices.
         let mut current_config = self.config.clone();
-        let mut saved_config = self.config.clone();  // snapshot of last-saved/loaded config for diff
+        let mut saved_config = self.config.clone(); // snapshot of last-saved/loaded config for diff
         let config_path = self.config_path.clone();
 
         // Track peer session states for operational state queries.
@@ -144,13 +150,20 @@ impl Router {
             /// RFC 9234: BGP Role the peer advertised in its OPEN message (None if not advertised).
             peer_bgp_role: Option<crate::config::types::BgpRole>,
         }
-        let mut peer_states: HashMap<IpAddr, PeerRuntimeState> = current_config.peers.iter()
-            .map(|p| (p.address, PeerRuntimeState {
-                session_state: "Idle".to_string(),
-                negotiated_hold_time_secs: 0,
-                last_shutdown_reason: None,
-                peer_bgp_role: None,
-            }))
+        let mut peer_states: HashMap<IpAddr, PeerRuntimeState> = current_config
+            .peers
+            .iter()
+            .map(|p| {
+                (
+                    p.address,
+                    PeerRuntimeState {
+                        session_state: "Idle".to_string(),
+                        negotiated_hold_time_secs: 0,
+                        last_shutdown_reason: None,
+                        peer_bgp_role: None,
+                    },
+                )
+            })
             .collect();
 
         // Track active peer session command senders for BFD-triggered teardowns.
@@ -460,10 +473,21 @@ impl Router {
 fn format_as_path(attributes: &[PathAttribute]) -> String {
     for attr in attributes {
         if let PathAttribute::AsPath(AsPath(segments)) = attr {
-            let asns: Vec<String> = segments.iter().flat_map(|seg| match seg {
-                AsPathSegment::Sequence(asns) => asns.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
-                AsPathSegment::Set(asns) => vec![format!("{{{}}}", asns.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(","))],
-            }).collect();
+            let asns: Vec<String> = segments
+                .iter()
+                .flat_map(|seg| match seg {
+                    AsPathSegment::Sequence(asns) => {
+                        asns.iter().map(|a| a.to_string()).collect::<Vec<_>>()
+                    }
+                    AsPathSegment::Set(asns) => vec![format!(
+                        "{{{}}}",
+                        asns.iter()
+                            .map(|a| a.to_string())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    )],
+                })
+                .collect();
             return asns.join(" ");
         }
     }

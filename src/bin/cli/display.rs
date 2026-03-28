@@ -1,5 +1,5 @@
 use openrouter::management::server::openrouter_v1::{
-    BgpNeighborSummary, BfdPeerState, RibEntry, RouterConfigProto,
+    BfdPeerState, BgpNeighborSummary, RibEntry, RouterConfigProto,
 };
 use std::collections::HashMap;
 
@@ -70,7 +70,11 @@ pub fn format_neighbor_detail(
             } else {
                 n.negotiated_hold_time.to_string()
             };
-            let md5 = if n.tcp_md5_enabled { "enabled" } else { "disabled" };
+            let md5 = if n.tcp_md5_enabled {
+                "enabled"
+            } else {
+                "disabled"
+            };
             let mut out = format!("BGP neighbor {}\n", peer_addr);
             out.push_str(&format!("  {:<24} {}\n", "State:", n.state));
             out.push_str(&format!("  {:<24} {}\n", "Remote AS:", remote_as));
@@ -82,7 +86,10 @@ pub fn format_neighbor_detail(
             out.push_str(&format!("  {:<24} {}\n", "GR State:", n.gr_state));
             out.push_str(&format!("  {:<24} {}\n", "TCP-MD5:", md5));
             if !n.last_shutdown_reason.is_empty() {
-                out.push_str(&format!("  {:<24} {}\n", "Last Shutdown Reason:", n.last_shutdown_reason));
+                out.push_str(&format!(
+                    "  {:<24} {}\n",
+                    "Last Shutdown Reason:", n.last_shutdown_reason
+                ));
             }
             if !n.bgp_role.is_empty() {
                 out.push_str(&format!("  BGP Role: {}\n", n.bgp_role));
@@ -236,7 +243,13 @@ mod tests {
         BgpNeighborSummary, PeerConfigProto, RibEntry, RouterConfigProto,
     };
 
-    fn make_neighbor(addr: &str, state: &str, prefixes: u64, hold: u32, gr: &str) -> BgpNeighborSummary {
+    fn make_neighbor(
+        addr: &str,
+        state: &str,
+        prefixes: u64,
+        hold: u32,
+        gr: &str,
+    ) -> BgpNeighborSummary {
         BgpNeighborSummary {
             peer_address: addr.to_string(),
             state: state.to_string(),
@@ -277,7 +290,13 @@ mod tests {
 
     #[test]
     fn test_format_bgp_summary_separator_line() {
-        let neighbors = vec![make_neighbor("10.0.0.1:179", "Established", 100, 90, "normal")];
+        let neighbors = vec![make_neighbor(
+            "10.0.0.1:179",
+            "Established",
+            100,
+            90,
+            "normal",
+        )];
         let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
         let output = format_bgp_summary(&neighbors, &peer_as_map);
         // Separator must be present (62 dashes)
@@ -286,7 +305,13 @@ mod tests {
 
     #[test]
     fn test_format_bgp_summary_strips_port() {
-        let neighbors = vec![make_neighbor("10.0.0.1:179", "Established", 50, 90, "normal")];
+        let neighbors = vec![make_neighbor(
+            "10.0.0.1:179",
+            "Established",
+            50,
+            90,
+            "normal",
+        )];
         let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
         let output = format_bgp_summary(&neighbors, &peer_as_map);
         // Should show "10.0.0.1" without ":179"
@@ -319,7 +344,13 @@ mod tests {
 
     #[test]
     fn test_format_bgp_summary_as_lookup() {
-        let neighbors = vec![make_neighbor("10.0.0.1:179", "Established", 100, 90, "normal")];
+        let neighbors = vec![make_neighbor(
+            "10.0.0.1:179",
+            "Established",
+            100,
+            90,
+            "normal",
+        )];
         let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
         let output = format_bgp_summary(&neighbors, &peer_as_map);
         assert!(output.contains("65001"), "AS number not shown");
@@ -354,7 +385,13 @@ mod tests {
 
     #[test]
     fn test_format_neighbor_detail_not_found() {
-        let neighbors = vec![make_neighbor("10.0.0.1:179", "Established", 100, 90, "normal")];
+        let neighbors = vec![make_neighbor(
+            "10.0.0.1:179",
+            "Established",
+            100,
+            90,
+            "normal",
+        )];
         let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
         let output = format_neighbor_detail(&neighbors, "10.0.0.2", &peer_as_map);
         assert!(
@@ -366,11 +403,21 @@ mod tests {
 
     #[test]
     fn test_format_neighbor_detail_matches_with_port() {
-        let neighbors = vec![make_neighbor("10.0.0.1:179", "Established", 10, 90, "normal")];
+        let neighbors = vec![make_neighbor(
+            "10.0.0.1:179",
+            "Established",
+            10,
+            90,
+            "normal",
+        )];
         let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
         // Should match when queried WITH port suffix
         let output = format_neighbor_detail(&neighbors, "10.0.0.1:179", &peer_as_map);
-        assert!(!output.contains("not found"), "should match with port: {}", output);
+        assert!(
+            !output.contains("not found"),
+            "should match with port: {}",
+            output
+        );
         assert!(output.contains("Established"), "wrong output: {}", output);
     }
 
@@ -391,16 +438,34 @@ mod tests {
         }];
         let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
         let output = format_neighbor_detail(&neighbors, "10.0.0.1", &peer_as_map);
-        assert!(output.contains("maintenance window"), "missing shutdown reason: {}", output);
-        assert!(output.contains("Last Shutdown Reason"), "missing label: {}", output);
+        assert!(
+            output.contains("maintenance window"),
+            "missing shutdown reason: {}",
+            output
+        );
+        assert!(
+            output.contains("Last Shutdown Reason"),
+            "missing label: {}",
+            output
+        );
     }
 
     #[test]
     fn test_format_neighbor_detail_no_shutdown_reason_hidden() {
-        let neighbors = vec![make_neighbor("10.0.0.1:179", "Established", 0, 90, "normal")];
+        let neighbors = vec![make_neighbor(
+            "10.0.0.1:179",
+            "Established",
+            0,
+            90,
+            "normal",
+        )];
         let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
         let output = format_neighbor_detail(&neighbors, "10.0.0.1", &peer_as_map);
-        assert!(!output.contains("Last Shutdown Reason"), "should not show label when no reason: {}", output);
+        assert!(
+            !output.contains("Last Shutdown Reason"),
+            "should not show label when no reason: {}",
+            output
+        );
     }
 
     // ── BGP Role display ─────────────────────────────────────────────────────
@@ -423,18 +488,40 @@ mod tests {
         }];
         let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
         let output = format_neighbor_detail(&neighbors, "10.0.0.1", &peer_as_map);
-        assert!(output.contains("BGP Role: provider"), "missing BGP Role: {}", output);
-        assert!(output.contains("Peer BGP Role: customer"), "missing Peer BGP Role: {}", output);
+        assert!(
+            output.contains("BGP Role: provider"),
+            "missing BGP Role: {}",
+            output
+        );
+        assert!(
+            output.contains("Peer BGP Role: customer"),
+            "missing Peer BGP Role: {}",
+            output
+        );
     }
 
     /// TDD: format_neighbor_detail omits BGP Role line when no role configured.
     #[test]
     fn test_format_neighbor_detail_omits_bgp_role_when_empty() {
-        let neighbors = vec![make_neighbor("10.0.0.1:179", "Established", 10, 90, "normal")];
+        let neighbors = vec![make_neighbor(
+            "10.0.0.1:179",
+            "Established",
+            10,
+            90,
+            "normal",
+        )];
         let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
         let output = format_neighbor_detail(&neighbors, "10.0.0.1", &peer_as_map);
-        assert!(!output.contains("BGP Role:"), "should not show BGP Role when empty: {}", output);
-        assert!(!output.contains("Peer BGP Role:"), "should not show Peer BGP Role when empty: {}", output);
+        assert!(
+            !output.contains("BGP Role:"),
+            "should not show BGP Role when empty: {}",
+            output
+        );
+        assert!(
+            !output.contains("Peer BGP Role:"),
+            "should not show Peer BGP Role when empty: {}",
+            output
+        );
     }
 
     /// TDD: format_neighbor_detail shows BGP Role but omits Peer BGP Role when only local role set.
@@ -455,8 +542,16 @@ mod tests {
         }];
         let peer_as_map = make_peer_as_map(&[("10.0.0.1", 65001)]);
         let output = format_neighbor_detail(&neighbors, "10.0.0.1", &peer_as_map);
-        assert!(output.contains("BGP Role: peer"), "missing BGP Role: {}", output);
-        assert!(!output.contains("Peer BGP Role:"), "should not show Peer BGP Role when not advertised: {}", output);
+        assert!(
+            output.contains("BGP Role: peer"),
+            "missing BGP Role: {}",
+            output
+        );
+        assert!(
+            !output.contains("Peer BGP Role:"),
+            "should not show Peer BGP Role when not advertised: {}",
+            output
+        );
     }
 
     // ── format_rib_table ──────────────────────────────────────────────────────
@@ -479,7 +574,10 @@ mod tests {
         ];
         let output = format_rib_table(&entries, false);
         assert!(output.contains("10.0.0.0/24"), "IPv4 prefix missing");
-        assert!(!output.contains("2001:db8::/32"), "IPv6 prefix should be filtered out");
+        assert!(
+            !output.contains("2001:db8::/32"),
+            "IPv6 prefix should be filtered out"
+        );
     }
 
     #[test]
@@ -489,7 +587,10 @@ mod tests {
             make_rib_entry("2001:db8::/32", "::1", "65002", 100),
         ];
         let output = format_rib_table(&entries, true);
-        assert!(!output.contains("10.0.0.0/24"), "IPv4 prefix should be filtered out");
+        assert!(
+            !output.contains("10.0.0.0/24"),
+            "IPv4 prefix should be filtered out"
+        );
         assert!(output.contains("2001:db8::/32"), "IPv6 prefix missing");
     }
 
@@ -506,7 +607,12 @@ mod tests {
 
     #[test]
     fn test_format_rib_table_columns() {
-        let entries = vec![make_rib_entry("10.0.0.0/24", "192.168.1.1", "65001 65002", 100)];
+        let entries = vec![make_rib_entry(
+            "10.0.0.0/24",
+            "192.168.1.1",
+            "65001 65002",
+            100,
+        )];
         let output = format_rib_table(&entries, false);
         assert!(output.contains("Prefix"), "missing Prefix column");
         assert!(output.contains("NextHop"), "missing NextHop column");
@@ -526,9 +632,21 @@ mod tests {
             ..Default::default()
         };
         let output = format_running_config(&config);
-        assert!(output.contains("router_id = \"1.2.3.4\""), "missing router_id: {}", output);
-        assert!(output.contains("local_as = 65001"), "missing local_as: {}", output);
-        assert!(output.contains("hold_time = 90"), "missing hold_time: {}", output);
+        assert!(
+            output.contains("router_id = \"1.2.3.4\""),
+            "missing router_id: {}",
+            output
+        );
+        assert!(
+            output.contains("local_as = 65001"),
+            "missing local_as: {}",
+            output
+        );
+        assert!(
+            output.contains("hold_time = 90"),
+            "missing hold_time: {}",
+            output
+        );
     }
 
     #[test]
@@ -545,9 +663,21 @@ mod tests {
             ..Default::default()
         };
         let output = format_running_config(&config);
-        assert!(output.contains("[[peers]]"), "missing [[peers]] header: {}", output);
-        assert!(output.contains("address = \"10.0.0.1\""), "missing peer address: {}", output);
-        assert!(output.contains("remote_as = 65002"), "missing remote_as: {}", output);
+        assert!(
+            output.contains("[[peers]]"),
+            "missing [[peers]] header: {}",
+            output
+        );
+        assert!(
+            output.contains("address = \"10.0.0.1\""),
+            "missing peer address: {}",
+            output
+        );
+        assert!(
+            output.contains("remote_as = 65002"),
+            "missing remote_as: {}",
+            output
+        );
     }
 
     // ── format_bfd_peers ─────────────────────────────────────────────────────
@@ -573,11 +703,23 @@ mod tests {
             packets_received: 141,
         }];
         let output = format_bfd_peers(&peers);
-        assert!(output.contains("10.0.0.1"), "missing peer address: {}", output);
+        assert!(
+            output.contains("10.0.0.1"),
+            "missing peer address: {}",
+            output
+        );
         assert!(output.contains("Up"), "missing state: {}", output);
-        assert!(output.contains("300/300"), "missing tx/rx intervals: {}", output);
+        assert!(
+            output.contains("300/300"),
+            "missing tx/rx intervals: {}",
+            output
+        );
         assert!(output.contains("142"), "missing packets_sent: {}", output);
-        assert!(output.contains("141"), "missing packets_received: {}", output);
+        assert!(
+            output.contains("141"),
+            "missing packets_received: {}",
+            output
+        );
         assert!(output.contains("Peer"), "missing header: {}", output);
     }
 

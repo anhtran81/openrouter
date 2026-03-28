@@ -9,8 +9,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Duration, Instant};
 use tracing::{error, info, warn};
 
-use super::session::{BfdSession, BfdState};
 use super::packet::BfdPacket;
+use super::session::{BfdSession, BfdState};
 
 /// Advance an LCG seed and return a jittered TX interval per RFC 5880 §6.8.7.
 ///
@@ -41,7 +41,9 @@ pub enum BfdCommand {
     /// Re-enable a previously admin-downed session.
     AdminUp { addr: IpAddr },
     /// Retrieve current peer info for all sessions.
-    GetPeers { reply_tx: oneshot::Sender<Vec<BfdPeerInfo>> },
+    GetPeers {
+        reply_tx: oneshot::Sender<Vec<BfdPeerInfo>>,
+    },
 }
 
 /// Events emitted by BfdManager to the Router/PeerManager.
@@ -77,7 +79,7 @@ pub struct BfdPeerInfo {
 /// TTL validation:
 ///   - Sets TTL=255 on outgoing packets (RFC 5881).
 ///   - Attempts to enable IP_RECVTTL ancillary data; degrades gracefully if unavailable.
-///   - Validates incoming TTL=255; drops non-255 packets if ttl_validation_enabled.
+///   - Validates incoming TTL=255; drops non-255 packets if TTL validation is enabled.
 ///
 /// TX jitter:
 ///   - RFC 5880 §6.8.7 mandates random TX jitter of 0-25% (i.e., send at 75-100% of the
@@ -92,7 +94,6 @@ pub struct BfdManager {
     bfd_event_tx: mpsc::Sender<BfdEvent>,
     cmd_rx: mpsc::Receiver<BfdCommand>,
     next_discriminator: u32,
-    ttl_validation_enabled: bool,
     /// LCG state for RFC 5880 §6.8.7 TX jitter (Knuth multiplicative hash).
     tx_jitter_seed: u64,
 }
@@ -111,7 +112,7 @@ impl BfdManager {
         rx_raw.set_ttl_v4(255)?;
 
         // Enable IP_RECVTTL for TTL validation on incoming packets
-        let ttl_validation_enabled = {
+        let _ttl_validation_enabled = {
             let fd = rx_raw.as_raw_fd();
             let val: libc::c_int = 1;
             let ret = unsafe {
@@ -141,7 +142,10 @@ impl BfdManager {
         tx_raw.set_nonblocking(true)?;
         let tx_socket = UdpSocket::from_std(tx_raw.into())?;
 
-        info!("BFD: manager initialized on 0.0.0.0:3784, TTL validation: {}", ttl_validation_enabled);
+        info!(
+            "BFD: manager initialized on 0.0.0.0:3784, TTL validation: {}",
+            _ttl_validation_enabled
+        );
 
         // Seed the LCG from the current time in nanoseconds for variability across restarts.
         let seed = std::time::SystemTime::now()
@@ -156,7 +160,6 @@ impl BfdManager {
             bfd_event_tx,
             cmd_rx,
             next_discriminator: 1,
-            ttl_validation_enabled,
             tx_jitter_seed: seed,
         })
     }
@@ -233,39 +236,6 @@ impl BfdManager {
         min
     }
 
-    /// Compute when to next wake up for TX or detection purposes.
-    fn compute_next_timer(&self, now: Instant) -> (Instant, &'static str) {
-        let far_future = now + Duration::from_secs(300);
-        let mut earliest = far_future;
-        let mut action = "none";
-
-        for sess in self.sessions.values() {
-            if sess.state == BfdState::AdminDown {
-                continue;
-            }
-            // TX timer: wake up every agreed_tx_interval_us
-            let tx_interval = Duration::from_micros(sess.agreed_tx_interval_us() as u64);
-            // For simplicity, always schedule from now (no per-session last_tx tracking in v2.2)
-            let tx_deadline = now + tx_interval;
-            if tx_deadline < earliest {
-                earliest = tx_deadline;
-                action = "tx";
-            }
-
-            // Detection timer: check if any session is past its deadline
-            if let Some(last_rx) = sess.last_rx {
-                let detect_time = Duration::from_micros(sess.detection_time_us() as u64);
-                let detect_deadline = last_rx + detect_time;
-                if detect_deadline < earliest {
-                    earliest = detect_deadline;
-                    action = "detect";
-                }
-            }
-        }
-
-        (earliest, action)
-    }
-
     /// Handle a received BFD packet from the wire.
     fn handle_rx(&mut self, buf: &[u8], src_ip: IpAddr) {
         // TTL validation: for now we rely on the set TTL=255 on outgoing; on receive
@@ -285,7 +255,9 @@ impl BfdManager {
         // a stale your_discriminator), fall back to source IP to recover gracefully.
         let sess_addr = if pkt.your_discriminator != 0 {
             // Primary: find session by local_discriminator == your_discriminator
-            let by_disc = self.sessions.iter()
+            let by_disc = self
+                .sessions
+                .iter()
                 .find(|(_, s)| s.local_discriminator == pkt.your_discriminator)
                 .map(|(addr, _)| *addr);
             if by_disc.is_none() {
@@ -318,9 +290,7 @@ impl BfdManager {
                 warn!(
                     "BFD: no session for packet from {src_ip} \
                      (your_disc={} my_disc={} state={})",
-                    pkt.your_discriminator,
-                    pkt.my_discriminator,
-                    pkt.state,
+                    pkt.your_discriminator, pkt.my_discriminator, pkt.state,
                 );
                 return;
             }
@@ -359,8 +329,7 @@ impl BfdManager {
                     warn!(
                         "BFD: AddPeer for {addr} but session already exists \
                          (local_disc={} state={:?}) — ignoring duplicate",
-                        existing.local_discriminator,
-                        existing.state,
+                        existing.local_discriminator, existing.state,
                     );
                     return;
                 }
@@ -387,8 +356,10 @@ impl BfdManager {
                 }
             }
             BfdCommand::GetPeers { reply_tx } => {
-                let peers = self.sessions.values().map(|s| {
-                    BfdPeerInfo {
+                let peers = self
+                    .sessions
+                    .values()
+                    .map(|s| BfdPeerInfo {
                         peer_address: s.peer_addr,
                         local_discriminator: s.local_discriminator,
                         remote_discriminator: s.remote_discriminator,
@@ -398,9 +369,9 @@ impl BfdManager {
                         detect_mult: s.detect_mult,
                         packets_sent: s.packets_sent,
                         packets_received: s.packets_received,
-                    }
-                }).collect();
-                if let Err(_) = reply_tx.send(peers) {
+                    })
+                    .collect();
+                if reply_tx.send(peers).is_err() {
                     error!("BFD: GetPeers reply channel closed");
                 }
             }
@@ -426,9 +397,10 @@ impl BfdManager {
                 let grace = base_detect / 7; // ~15% margin
                 let detect_time = base_detect + grace;
                 let elapsed = now.duration_since(last_rx);
-                if elapsed > detect_time {
-                    if sess.state == BfdState::Up || sess.state == BfdState::Init {
-                        warn!(
+                if elapsed > detect_time
+                    && (sess.state == BfdState::Up || sess.state == BfdState::Init)
+                {
+                    warn!(
                             "BFD: detection timer expired for {addr} — session going DOWN \
                              (elapsed={:.0}ms detect_time={:.0}ms remote_mult={} last_rx_age_ms={:.0})",
                             elapsed.as_secs_f64() * 1000.0,
@@ -436,12 +408,11 @@ impl BfdManager {
                             sess.remote_detect_mult,
                             elapsed.as_secs_f64() * 1000.0,
                         );
-                        sess.state = BfdState::Down;
-                        // RFC 5880 §6.8.4: reset last_rx so the detection timer is fully
-                        // cleared on Down — the next session cycle starts fresh.
-                        sess.last_rx = None;
-                        down_addrs.push(*addr);
-                    }
+                    sess.state = BfdState::Down;
+                    // RFC 5880 §6.8.4: reset last_rx so the detection timer is fully
+                    // cleared on Down — the next session cycle starts fresh.
+                    sess.last_rx = None;
+                    down_addrs.push(*addr);
                 }
             }
         }
@@ -521,10 +492,18 @@ mod tests {
     fn test_bfd_command_variants_compile() {
         // Verify all command variants can be constructed
         let (tx, _rx) = oneshot::channel();
-        let _cmd = BfdCommand::AddPeer { addr: "10.0.0.1".parse().unwrap() };
-        let _cmd = BfdCommand::RemovePeer { addr: "10.0.0.1".parse().unwrap() };
-        let _cmd = BfdCommand::AdminDown { addr: "10.0.0.1".parse().unwrap() };
-        let _cmd = BfdCommand::AdminUp { addr: "10.0.0.1".parse().unwrap() };
+        let _cmd = BfdCommand::AddPeer {
+            addr: "10.0.0.1".parse().unwrap(),
+        };
+        let _cmd = BfdCommand::RemovePeer {
+            addr: "10.0.0.1".parse().unwrap(),
+        };
+        let _cmd = BfdCommand::AdminDown {
+            addr: "10.0.0.1".parse().unwrap(),
+        };
+        let _cmd = BfdCommand::AdminUp {
+            addr: "10.0.0.1".parse().unwrap(),
+        };
         let _cmd = BfdCommand::GetPeers { reply_tx: tx };
     }
 
@@ -565,7 +544,10 @@ mod tests {
                 break;
             }
         }
-        assert!(!all_same, "LCG produced identical output 100 times — not jittered");
+        assert!(
+            !all_same,
+            "LCG produced identical output 100 times — not jittered"
+        );
     }
 
     /// Seed=0 must not produce degenerate constant output (zero-seed LCG check).
@@ -574,7 +556,10 @@ mod tests {
         let base_us = 300_000u64;
         let mut seed = 0u64;
         let interval = bfd_jitter_next(&mut seed, base_us);
-        assert!(interval > Duration::ZERO, "Zero seed produced zero interval");
+        assert!(
+            interval > Duration::ZERO,
+            "Zero seed produced zero interval"
+        );
         // After one step, seed is no longer 0 — subsequent calls should vary
         let second = bfd_jitter_next(&mut seed, base_us);
         // Both must be in range

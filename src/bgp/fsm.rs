@@ -14,6 +14,7 @@ pub enum State {
 
 /// RFC 4271 §8.1 events
 #[derive(Debug)]
+#[allow(dead_code)]
 pub enum Event {
     // Administrative events (§8.1)
     ManualStart,
@@ -60,6 +61,7 @@ pub enum SessionDownReason {
 
 /// Data-only actions — no I/O performed by the FSM itself
 #[derive(Debug)]
+#[allow(dead_code)]
 pub enum Action {
     InitiateTcpConnect(SocketAddr),
     SendMessage(crate::bgp::messages::BgpMessage),
@@ -92,10 +94,10 @@ pub fn is_compatible_role_pair(
     matches!(
         (local, peer),
         (BgpRole::Provider, BgpRole::Customer)
-        | (BgpRole::Customer, BgpRole::Provider)
-        | (BgpRole::Peer, BgpRole::Peer)
-        | (BgpRole::Rs, BgpRole::RsClient)
-        | (BgpRole::RsClient, BgpRole::Rs)
+            | (BgpRole::Customer, BgpRole::Provider)
+            | (BgpRole::Peer, BgpRole::Peer)
+            | (BgpRole::Rs, BgpRole::RsClient)
+            | (BgpRole::RsClient, BgpRole::Rs)
     )
 }
 
@@ -124,6 +126,7 @@ pub struct Fsm {
 }
 
 impl Fsm {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         local_as: u32,
         local_bgp_id: Ipv4Addr,
@@ -156,8 +159,8 @@ impl Fsm {
 
     /// Process one event, update state, return actions.
     pub fn handle(&mut self, event: Event) -> Vec<Action> {
-        use State::*;
         use Event::*;
+        use State::*;
 
         let current_state = self.state.clone();
 
@@ -210,9 +213,7 @@ impl Fsm {
                 self.state = State::OpenSent;
                 vec![
                     Action::CancelConnectRetryTimer,
-                    Action::SendMessage(crate::bgp::messages::BgpMessage::Open(
-                        self.build_open(),
-                    )),
+                    Action::SendMessage(crate::bgp::messages::BgpMessage::Open(self.build_open())),
                     Action::StartHoldTimer(Duration::from_secs(240)),
                 ]
             }
@@ -240,9 +241,7 @@ impl Fsm {
                 self.state = State::OpenSent;
                 vec![
                     Action::CancelConnectRetryTimer,
-                    Action::SendMessage(crate::bgp::messages::BgpMessage::Open(
-                        self.build_open(),
-                    )),
+                    Action::SendMessage(crate::bgp::messages::BgpMessage::Open(self.build_open())),
                     Action::StartHoldTimer(Duration::from_secs(240)),
                 ]
             }
@@ -289,15 +288,16 @@ impl Fsm {
                     Ok(()) => {
                         // Negotiate hold time: min(configured, peer)
                         let peer_hold = Duration::from_secs(msg.hold_time as u64);
-                        let negotiated = if msg.hold_time == 0 && self.configured_hold_time.is_zero() {
-                            Duration::ZERO
-                        } else if msg.hold_time == 0 {
-                            self.configured_hold_time
-                        } else if self.configured_hold_time.is_zero() {
-                            peer_hold
-                        } else {
-                            std::cmp::min(self.configured_hold_time, peer_hold)
-                        };
+                        let negotiated =
+                            if msg.hold_time == 0 && self.configured_hold_time.is_zero() {
+                                Duration::ZERO
+                            } else if msg.hold_time == 0 {
+                                self.configured_hold_time
+                            } else if self.configured_hold_time.is_zero() {
+                                peer_hold
+                            } else {
+                                std::cmp::min(self.configured_hold_time, peer_hold)
+                            };
                         self.negotiated_hold_time = negotiated;
                         self.peer_bgp_id = Some(msg.bgp_id);
                         self.peer_open = Some(msg);
@@ -547,9 +547,9 @@ impl Fsm {
         // RFC 7911: Add-Path capability (code 69) — included only when configured
         if self.add_path_send || self.add_path_receive {
             let dir = match (self.add_path_send, self.add_path_receive) {
-                (true, true) => 3u8,   // both send and receive
-                (true, false) => 2u8,  // send only
-                (false, true) => 1u8,  // receive only
+                (true, true) => 3u8,  // both send and receive
+                (true, false) => 2u8, // send only
+                (false, true) => 1u8, // receive only
                 (false, false) => unreachable!(),
             };
             let mut entries = vec![(1u16, 1u8, dir)]; // IPv4 unicast
@@ -772,7 +772,10 @@ mod tests {
             "must contain StartSendHoldTimer"
         );
         assert!(
-            has_action(&actions, |a| matches!(a, Action::ReportSessionEstablished { .. })),
+            has_action(&actions, |a| matches!(
+                a,
+                Action::ReportSessionEstablished { .. }
+            )),
             "must contain ReportSessionEstablished"
         );
     }
@@ -846,7 +849,10 @@ mod tests {
             "first action must be Notification with error_code=4 (HoldTimerExpired)"
         );
         assert!(has_action(&actions, |a| matches!(a, Action::CancelTimers)));
-        assert!(has_action(&actions, |a| matches!(a, Action::CloseTcpConnection)));
+        assert!(has_action(&actions, |a| matches!(
+            a,
+            Action::CloseTcpConnection
+        )));
         assert!(has_action(&actions, |a| matches!(
             a,
             Action::ReportSessionDown(SessionDownReason::HoldTimerExpired)
@@ -899,10 +905,7 @@ mod tests {
         let actions = fsm.handle(Event::ManualStop);
         assert_eq!(fsm.state, State::Idle);
         assert!(
-            !has_action(&actions, |a| matches!(
-                a,
-                Action::SendMessage(_)
-            )),
+            !has_action(&actions, |a| matches!(a, Action::SendMessage(_))),
             "Idle + ManualStop must NOT send any message"
         );
     }
@@ -984,7 +987,10 @@ mod tests {
         ));
         assert_eq!(fsm.state, State::Idle);
         assert!(has_action(&actions, |a| matches!(a, Action::CancelTimers)));
-        assert!(has_action(&actions, |a| matches!(a, Action::CloseTcpConnection)));
+        assert!(has_action(&actions, |a| matches!(
+            a,
+            Action::CloseTcpConnection
+        )));
     }
 
     // -------------------------------------------------------------------------
@@ -1056,7 +1062,11 @@ mod tests {
                 None
             }
         });
-        assert_eq!(gr, Some(false), "R bit must NOT be set when is_restarting=false");
+        assert_eq!(
+            gr,
+            Some(false),
+            "R bit must NOT be set when is_restarting=false"
+        );
     }
 
     // ── GR + Enhanced Route Refresh in build_open ─────────────────────────
@@ -1067,11 +1077,19 @@ mod tests {
         let fsm = make_fsm();
         let open = fsm.build_open();
         // RFC 8538: Hard Reset is advertised via N bit in GR capability, not a separate cap
-        let has_n_bit = open.capabilities.iter().any(|c| matches!(
-            c,
-            Capability::GracefulRestart { notification: true, .. }
-        ));
-        assert!(has_n_bit, "build_open must include GracefulRestart with N bit (Hard Reset)");
+        let has_n_bit = open.capabilities.iter().any(|c| {
+            matches!(
+                c,
+                Capability::GracefulRestart {
+                    notification: true,
+                    ..
+                }
+            )
+        });
+        assert!(
+            has_n_bit,
+            "build_open must include GracefulRestart with N bit (Hard Reset)"
+        );
     }
 
     #[test]
@@ -1080,15 +1098,35 @@ mod tests {
         let fsm = make_fsm();
         let open = fsm.build_open();
         // Verify GR capability is present
-        let has_gr = open.capabilities.iter().any(|c| matches!(c, Capability::GracefulRestart { .. }));
+        let has_gr = open
+            .capabilities
+            .iter()
+            .any(|c| matches!(c, Capability::GracefulRestart { .. }));
         assert!(has_gr, "build_open must include GracefulRestart capability");
         // Verify ERR capability is present
-        let has_err = open.capabilities.iter().any(|c| matches!(c, Capability::EnhancedRouteRefresh));
-        assert!(has_err, "build_open must include EnhancedRouteRefresh capability");
+        let has_err = open
+            .capabilities
+            .iter()
+            .any(|c| matches!(c, Capability::EnhancedRouteRefresh));
+        assert!(
+            has_err,
+            "build_open must include EnhancedRouteRefresh capability"
+        );
         // Verify GR appears before ERR (FRR bug #16126 mitigation)
-        let gr_pos = open.capabilities.iter().position(|c| matches!(c, Capability::GracefulRestart { .. })).unwrap();
-        let err_pos = open.capabilities.iter().position(|c| matches!(c, Capability::EnhancedRouteRefresh)).unwrap();
-        assert!(gr_pos < err_pos, "GracefulRestart (code 64) must appear before EnhancedRouteRefresh (code 70)");
+        let gr_pos = open
+            .capabilities
+            .iter()
+            .position(|c| matches!(c, Capability::GracefulRestart { .. }))
+            .unwrap();
+        let err_pos = open
+            .capabilities
+            .iter()
+            .position(|c| matches!(c, Capability::EnhancedRouteRefresh))
+            .unwrap();
+        assert!(
+            gr_pos < err_pos,
+            "GracefulRestart (code 64) must appear before EnhancedRouteRefresh (code 70)"
+        );
     }
 
     // ── IPv6 capability advertisement (CAP-01, CAP-03) ───────────────────────
@@ -1113,10 +1151,10 @@ mod tests {
         use crate::bgp::capabilities::Capability;
         let fsm = make_fsm_ipv6();
         let open = fsm.build_open();
-        let has_ipv6_mp = open.capabilities.iter().any(|c| matches!(
-            c,
-            Capability::MultiprotocolExtensions { afi: 2, safi: 1 }
-        ));
+        let has_ipv6_mp = open
+            .capabilities
+            .iter()
+            .any(|c| matches!(c, Capability::MultiprotocolExtensions { afi: 2, safi: 1 }));
         assert!(has_ipv6_mp, "OPEN with advertise_ipv6=true must contain MultiprotocolExtensions {{ afi: 2, safi: 1 }}");
     }
 
@@ -1125,10 +1163,10 @@ mod tests {
         use crate::bgp::capabilities::Capability;
         let fsm = make_fsm(); // advertise_ipv6=false
         let open = fsm.build_open();
-        let has_ipv6_mp = open.capabilities.iter().any(|c| matches!(
-            c,
-            Capability::MultiprotocolExtensions { afi: 2, safi: 1 }
-        ));
+        let has_ipv6_mp = open
+            .capabilities
+            .iter()
+            .any(|c| matches!(c, Capability::MultiprotocolExtensions { afi: 2, safi: 1 }));
         assert!(!has_ipv6_mp, "OPEN with advertise_ipv6=false must NOT contain MultiprotocolExtensions {{ afi: 2, safi: 1 }}");
     }
 
@@ -1178,18 +1216,35 @@ mod tests {
         let open = fsm.build_open();
         // IPv4 MP at index 0
         assert!(
-            matches!(open.capabilities[0], Capability::MultiprotocolExtensions { afi: 1, safi: 1 }),
+            matches!(
+                open.capabilities[0],
+                Capability::MultiprotocolExtensions { afi: 1, safi: 1 }
+            ),
             "IPv4 MultiprotocolExtensions must be at index 0"
         );
         // IPv6 MP at index 1
         assert!(
-            matches!(open.capabilities[1], Capability::MultiprotocolExtensions { afi: 2, safi: 1 }),
+            matches!(
+                open.capabilities[1],
+                Capability::MultiprotocolExtensions { afi: 2, safi: 1 }
+            ),
             "IPv6 MultiprotocolExtensions must be at index 1"
         );
         // GR (code 64) before EnhancedRouteRefresh (code 70)
-        let gr_pos = open.capabilities.iter().position(|c| matches!(c, Capability::GracefulRestart { .. })).unwrap();
-        let err_pos = open.capabilities.iter().position(|c| matches!(c, Capability::EnhancedRouteRefresh)).unwrap();
-        assert!(gr_pos < err_pos, "GracefulRestart (code 64) must appear before EnhancedRouteRefresh (code 70)");
+        let gr_pos = open
+            .capabilities
+            .iter()
+            .position(|c| matches!(c, Capability::GracefulRestart { .. }))
+            .unwrap();
+        let err_pos = open
+            .capabilities
+            .iter()
+            .position(|c| matches!(c, Capability::EnhancedRouteRefresh))
+            .unwrap();
+        assert!(
+            gr_pos < err_pos,
+            "GracefulRestart (code 64) must appear before EnhancedRouteRefresh (code 70)"
+        );
     }
 
     #[test]
@@ -1197,11 +1252,14 @@ mod tests {
         use crate::bgp::capabilities::Capability;
         let fsm = make_fsm_ipv6();
         let open = fsm.build_open();
-        let has_ipv4_mp = open.capabilities.iter().any(|c| matches!(
-            c,
-            Capability::MultiprotocolExtensions { afi: 1, safi: 1 }
-        ));
-        assert!(has_ipv4_mp, "IPv4 MultiprotocolExtensions must always be present even when advertise_ipv6=true");
+        let has_ipv4_mp = open
+            .capabilities
+            .iter()
+            .any(|c| matches!(c, Capability::MultiprotocolExtensions { afi: 1, safi: 1 }));
+        assert!(
+            has_ipv4_mp,
+            "IPv4 MultiprotocolExtensions must always be present even when advertise_ipv6=true"
+        );
     }
 
     #[test]
@@ -1226,7 +1284,11 @@ mod tests {
         assert!(!info.peer_supports_gr);
         assert!(!info.peer_supports_enhanced_route_refresh);
         // Confirm setting to true works
-        let info2 = PeerInfo { peer_supports_gr: true, peer_supports_enhanced_route_refresh: true, ..info };
+        let info2 = PeerInfo {
+            peer_supports_gr: true,
+            peer_supports_enhanced_route_refresh: true,
+            ..info
+        };
         assert!(info2.peer_supports_gr);
         assert!(info2.peer_supports_enhanced_route_refresh);
     }
@@ -1235,12 +1297,14 @@ mod tests {
     fn peer_supports_ipv6_set_from_open() {
         use crate::bgp::capabilities::Capability;
         // Capabilities vec with IPv6 MP extension — extraction must return true
-        let caps = vec![
+        let caps = [
             Capability::MultiprotocolExtensions { afi: 1, safi: 1 },
             Capability::MultiprotocolExtensions { afi: 2, safi: 1 },
             Capability::FourOctetAsn(65000),
         ];
-        let has_ipv6 = caps.iter().any(|c| matches!(c, Capability::MultiprotocolExtensions { afi: 2, safi: 1 }));
+        let has_ipv6 = caps
+            .iter()
+            .any(|c| matches!(c, Capability::MultiprotocolExtensions { afi: 2, safi: 1 }));
         assert!(has_ipv6);
     }
 
@@ -1248,11 +1312,13 @@ mod tests {
     fn peer_supports_ipv6_absent_from_open() {
         use crate::bgp::capabilities::Capability;
         // Capabilities vec with only IPv4 — extraction must return false
-        let caps = vec![
+        let caps = [
             Capability::MultiprotocolExtensions { afi: 1, safi: 1 },
             Capability::FourOctetAsn(65000),
         ];
-        let has_ipv6 = caps.iter().any(|c| matches!(c, Capability::MultiprotocolExtensions { afi: 2, safi: 1 }));
+        let has_ipv6 = caps
+            .iter()
+            .any(|c| matches!(c, Capability::MultiprotocolExtensions { afi: 2, safi: 1 }));
         assert!(!has_ipv6);
     }
 
@@ -1288,17 +1354,17 @@ mod tests {
         )
     }
 
-    fn peer_open_with_role(hold_time: u16, role: crate::config::types::BgpRole) -> crate::bgp::messages::OpenMessage {
+    fn peer_open_with_role(
+        hold_time: u16,
+        role: crate::config::types::BgpRole,
+    ) -> crate::bgp::messages::OpenMessage {
         use crate::bgp::capabilities::Capability;
         crate::bgp::messages::OpenMessage {
             version: 4,
             my_as: 65001,
             hold_time,
             bgp_id: Ipv4Addr::new(10, 0, 0, 1),
-            capabilities: vec![
-                Capability::FourOctetAsn(65001),
-                Capability::BgpRole(role),
-            ],
+            capabilities: vec![Capability::FourOctetAsn(65001), Capability::BgpRole(role)],
         }
     }
 
@@ -1320,9 +1386,17 @@ mod tests {
         let fsm = make_fsm_with_role(BgpRole::Provider);
         let open = fsm.build_open();
         let role_cap = open.capabilities.iter().find_map(|c| {
-            if let Capability::BgpRole(r) = c { Some(*r) } else { None }
+            if let Capability::BgpRole(r) = c {
+                Some(*r)
+            } else {
+                None
+            }
         });
-        assert_eq!(role_cap, Some(BgpRole::Provider), "build_open must include BgpRole(Provider) when configured");
+        assert_eq!(
+            role_cap,
+            Some(BgpRole::Provider),
+            "build_open must include BgpRole(Provider) when configured"
+        );
     }
 
     #[test]
@@ -1330,15 +1404,27 @@ mod tests {
         use crate::bgp::capabilities::Capability;
         let fsm = make_fsm(); // bgp_role = None
         let open = fsm.build_open();
-        let has_role = open.capabilities.iter().any(|c| matches!(c, Capability::BgpRole(_)));
-        assert!(!has_role, "build_open must NOT include BgpRole when bgp_role=None");
+        let has_role = open
+            .capabilities
+            .iter()
+            .any(|c| matches!(c, Capability::BgpRole(_)));
+        assert!(
+            !has_role,
+            "build_open must NOT include BgpRole when bgp_role=None"
+        );
     }
 
     #[test]
     fn compatible_role_provider_customer() {
         use crate::config::types::BgpRole;
-        assert!(is_compatible_role_pair(BgpRole::Provider, BgpRole::Customer));
-        assert!(is_compatible_role_pair(BgpRole::Customer, BgpRole::Provider));
+        assert!(is_compatible_role_pair(
+            BgpRole::Provider,
+            BgpRole::Customer
+        ));
+        assert!(is_compatible_role_pair(
+            BgpRole::Customer,
+            BgpRole::Provider
+        ));
     }
 
     #[test]
@@ -1357,13 +1443,19 @@ mod tests {
     #[test]
     fn incompatible_role_provider_provider() {
         use crate::config::types::BgpRole;
-        assert!(!is_compatible_role_pair(BgpRole::Provider, BgpRole::Provider));
+        assert!(!is_compatible_role_pair(
+            BgpRole::Provider,
+            BgpRole::Provider
+        ));
     }
 
     #[test]
     fn incompatible_role_customer_customer() {
         use crate::config::types::BgpRole;
-        assert!(!is_compatible_role_pair(BgpRole::Customer, BgpRole::Customer));
+        assert!(!is_compatible_role_pair(
+            BgpRole::Customer,
+            BgpRole::Customer
+        ));
     }
 
     #[test]
@@ -1379,10 +1471,16 @@ mod tests {
         // Provider-Provider is incompatible
         let fsm = make_fsm_with_role(BgpRole::Provider);
         let result = fsm.validate_open(&peer_open_with_role(90, BgpRole::Provider));
-        assert!(result.is_err(), "Provider-Provider must return Err(role_mismatch)");
+        assert!(
+            result.is_err(),
+            "Provider-Provider must return Err(role_mismatch)"
+        );
         let notif = result.unwrap_err();
         assert_eq!(notif.error_code, 2, "role_mismatch error_code must be 2");
-        assert_eq!(notif.error_subcode, 11, "role_mismatch error_subcode must be 11");
+        assert_eq!(
+            notif.error_subcode, 11,
+            "role_mismatch error_subcode must be 11"
+        );
     }
 
     #[test]
@@ -1400,7 +1498,10 @@ mod tests {
         // Local has role, peer has no Role capability → opportunistic mode → Ok
         let fsm = make_fsm_with_role(BgpRole::Provider);
         let result = fsm.validate_open(&peer_open_no_role(90));
-        assert!(result.is_ok(), "Opportunistic mode: peer without Role cap must be Ok (strict_mode=false)");
+        assert!(
+            result.is_ok(),
+            "Opportunistic mode: peer without Role cap must be Ok (strict_mode=false)"
+        );
     }
 
     #[test]
@@ -1409,7 +1510,10 @@ mod tests {
         // Local has role + strict_mode, peer has no Role capability → Err
         let fsm = make_fsm_with_role_strict(BgpRole::Provider);
         let result = fsm.validate_open(&peer_open_no_role(90));
-        assert!(result.is_err(), "Strict mode: peer without Role cap must return Err");
+        assert!(
+            result.is_err(),
+            "Strict mode: peer without Role cap must return Err"
+        );
         let notif = result.unwrap_err();
         assert_eq!(notif.error_code, 2);
         assert_eq!(notif.error_subcode, 11);
@@ -1447,12 +1551,17 @@ mod tests {
         let open = fsm.build_open();
         let has_add_path = open.capabilities.iter().any(|c| {
             if let Capability::AddPath { entries } = c {
-                entries.iter().any(|&(afi, safi, dir)| afi == 1 && safi == 1 && dir == 2)
+                entries
+                    .iter()
+                    .any(|&(afi, safi, dir)| afi == 1 && safi == 1 && dir == 2)
             } else {
                 false
             }
         });
-        assert!(has_add_path, "build_open with add_path_send=true should include AddPath with dir=2");
+        assert!(
+            has_add_path,
+            "build_open with add_path_send=true should include AddPath with dir=2"
+        );
     }
 
     #[test]
@@ -1462,12 +1571,17 @@ mod tests {
         let open = fsm.build_open();
         let has_add_path = open.capabilities.iter().any(|c| {
             if let Capability::AddPath { entries } = c {
-                entries.iter().any(|&(afi, safi, dir)| afi == 1 && safi == 1 && dir == 3)
+                entries
+                    .iter()
+                    .any(|&(afi, safi, dir)| afi == 1 && safi == 1 && dir == 3)
             } else {
                 false
             }
         });
-        assert!(has_add_path, "build_open with both send+receive should include AddPath with dir=3");
+        assert!(
+            has_add_path,
+            "build_open with both send+receive should include AddPath with dir=3"
+        );
     }
 
     #[test]
@@ -1475,8 +1589,14 @@ mod tests {
         use crate::bgp::capabilities::Capability;
         let fsm = make_fsm_with_add_path(false, false, false);
         let open = fsm.build_open();
-        let has_add_path = open.capabilities.iter().any(|c| matches!(c, Capability::AddPath { .. }));
-        assert!(!has_add_path, "build_open with no add_path config should not include AddPath");
+        let has_add_path = open
+            .capabilities
+            .iter()
+            .any(|c| matches!(c, Capability::AddPath { .. }));
+        assert!(
+            !has_add_path,
+            "build_open with no add_path config should not include AddPath"
+        );
     }
 
     #[test]
@@ -1485,12 +1605,19 @@ mod tests {
         let fsm = make_fsm_with_add_path(true, false, true); // send + IPv6
         let open = fsm.build_open();
         let add_path_cap = open.capabilities.iter().find_map(|c| {
-            if let Capability::AddPath { entries } = c { Some(entries.clone()) } else { None }
+            if let Capability::AddPath { entries } = c {
+                Some(entries.clone())
+            } else {
+                None
+            }
         });
         let entries = add_path_cap.expect("should have AddPath capability");
         let has_ipv4 = entries.iter().any(|&(afi, safi, _)| afi == 1 && safi == 1);
         let has_ipv6 = entries.iter().any(|&(afi, safi, _)| afi == 2 && safi == 1);
         assert!(has_ipv4, "should include IPv4 unicast entry");
-        assert!(has_ipv6, "should include IPv6 unicast entry when advertise_ipv6=true");
+        assert!(
+            has_ipv6,
+            "should include IPv6 unicast entry when advertise_ipv6=true"
+        );
     }
 }

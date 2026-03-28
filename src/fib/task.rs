@@ -1,8 +1,8 @@
+use crate::fib::{FibSink, FibSinkV6};
+use ipnetwork::{Ipv4Network, Ipv6Network};
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use ipnetwork::{Ipv4Network, Ipv6Network};
 use tokio::sync::mpsc;
-use crate::fib::{FibSink, FibSinkV6};
 
 /// Commands accepted by FibSyncTask.
 pub enum FibCommand {
@@ -162,21 +162,23 @@ mod tests {
         let mut mock = MockFibSink::new();
         mock.expect_add_route()
             .once()
-            .withf(|p, g| *p == Ipv4Network::from_str("10.0.0.0/24").unwrap() && *g == "192.168.1.1".parse::<Ipv4Addr>().unwrap())
+            .withf(|p, g| {
+                *p == Ipv4Network::from_str("10.0.0.0/24").unwrap()
+                    && *g == "192.168.1.1".parse::<Ipv4Addr>().unwrap()
+            })
             .returning(|_, _| Ok(()));
         mock.expect_del_route().never();
 
         let (_tx, rx) = mpsc::channel(8);
         let mut task = FibSyncTask::new(rx, mock);
-        task.reconcile(snapshot(&[("10.0.0.0/24", "192.168.1.1")])).await;
+        task.reconcile(snapshot(&[("10.0.0.0/24", "192.168.1.1")]))
+            .await;
     }
 
     #[tokio::test]
     async fn reconcile_deletes_removed_route() {
         let mut mock = MockFibSink::new();
-        mock.expect_del_route()
-            .once()
-            .returning(|_, _| Ok(()));
+        mock.expect_del_route().once().returning(|_, _| Ok(()));
         mock.expect_add_route().never();
 
         let (_tx, rx) = mpsc::channel(8);
@@ -192,7 +194,10 @@ mod tests {
         let mut mock = MockFibSink::new();
         mock.expect_add_route()
             .once()
-            .withf(|p, g| *p == Ipv4Network::from_str("10.0.0.0/24").unwrap() && *g == "192.168.1.2".parse::<Ipv4Addr>().unwrap())
+            .withf(|p, g| {
+                *p == Ipv4Network::from_str("10.0.0.0/24").unwrap()
+                    && *g == "192.168.1.2".parse::<Ipv4Addr>().unwrap()
+            })
             .returning(|_, _| Ok(()));
         mock.expect_del_route().never();
 
@@ -200,7 +205,8 @@ mod tests {
         let mut task = FibSyncTask::new(rx, mock);
         task.last_pushed = snapshot(&[("10.0.0.0/24", "192.168.1.1")]);
         // Same prefix, different gateway
-        task.reconcile(snapshot(&[("10.0.0.0/24", "192.168.1.2")])).await;
+        task.reconcile(snapshot(&[("10.0.0.0/24", "192.168.1.2")]))
+            .await;
     }
 
     #[tokio::test]
@@ -212,7 +218,8 @@ mod tests {
         let (_tx, rx) = mpsc::channel(8);
         let mut task = FibSyncTask::new(rx, mock);
         task.last_pushed = snapshot(&[("10.0.0.0/24", "192.168.1.1")]);
-        task.reconcile(snapshot(&[("10.0.0.0/24", "192.168.1.1")])).await;
+        task.reconcile(snapshot(&[("10.0.0.0/24", "192.168.1.1")]))
+            .await;
     }
 
     #[tokio::test]
@@ -220,16 +227,14 @@ mod tests {
         let mut mock = MockFibSink::new();
         // Two prefixes; first returns Err, second returns Ok — both must be called
         let mut call_count = 0usize;
-        mock.expect_add_route()
-            .times(2)
-            .returning(move |_, _| {
-                call_count += 1;
-                if call_count == 1 {
-                    Err(anyhow::anyhow!("simulated failure"))
-                } else {
-                    Ok(())
-                }
-            });
+        mock.expect_add_route().times(2).returning(move |_, _| {
+            call_count += 1;
+            if call_count == 1 {
+                Err(anyhow::anyhow!("simulated failure"))
+            } else {
+                Ok(())
+            }
+        });
         mock.expect_del_route().never();
 
         let (_tx, rx) = mpsc::channel(8);
@@ -237,7 +242,8 @@ mod tests {
         task.reconcile(snapshot(&[
             ("10.0.0.0/24", "192.168.1.1"),
             ("10.1.0.0/24", "192.168.1.1"),
-        ])).await;
+        ]))
+        .await;
     }
 
     #[tokio::test]
@@ -259,7 +265,10 @@ mod tests {
         let mut mock = MockFibSink::new();
         mock.expect_add_route()
             .once()
-            .withf(|p, g| *p == Ipv4Network::from_str("10.0.0.0/24").unwrap() && *g == "192.168.1.1".parse::<Ipv4Addr>().unwrap())
+            .withf(|p, g| {
+                *p == Ipv4Network::from_str("10.0.0.0/24").unwrap()
+                    && *g == "192.168.1.1".parse::<Ipv4Addr>().unwrap()
+            })
             .returning(|_, _| Ok(()));
         mock.expect_del_route().never();
 
@@ -290,7 +299,9 @@ mod tests_v6 {
         s.parse().unwrap()
     }
 
-    fn snapshot_v6(entries: &[(&str, &str, Option<u32>)]) -> HashMap<Ipv6Network, (Ipv6Addr, Option<u32>)> {
+    fn snapshot_v6(
+        entries: &[(&str, &str, Option<u32>)],
+    ) -> HashMap<Ipv6Network, (Ipv6Addr, Option<u32>)> {
         entries
             .iter()
             .map(|(p, g, oif)| (net_v6(p), (gw_v6(g), *oif)))
@@ -305,22 +316,21 @@ mod tests_v6 {
             .withf(|p, g, oif| {
                 *p == Ipv6Network::from_str("2001:db8::/32").unwrap()
                     && *g == "2001:db8::1".parse::<Ipv6Addr>().unwrap()
-                    && *oif == None
+                    && oif.is_none()
             })
             .returning(|_, _, _| Ok(()));
         mock.expect_del_route_v6().never();
 
         let (_tx, rx) = mpsc::channel(8);
         let mut task = FibSyncTaskV6::new(rx, mock);
-        task.reconcile_v6(snapshot_v6(&[("2001:db8::/32", "2001:db8::1", None)])).await;
+        task.reconcile_v6(snapshot_v6(&[("2001:db8::/32", "2001:db8::1", None)]))
+            .await;
     }
 
     #[tokio::test]
     async fn reconcile_v6_deletes_removed_route() {
         let mut mock = MockFibSinkV6::new();
-        mock.expect_del_route_v6()
-            .once()
-            .returning(|_, _| Ok(()));
+        mock.expect_del_route_v6().once().returning(|_, _| Ok(()));
         mock.expect_add_route_v6().never();
 
         let (_tx, rx) = mpsc::channel(8);
@@ -344,7 +354,8 @@ mod tests_v6 {
         let (_tx, rx) = mpsc::channel(8);
         let mut task = FibSyncTaskV6::new(rx, mock);
         task.last_pushed = snapshot_v6(&[("2001:db8::/32", "2001:db8::1", None)]);
-        task.reconcile_v6(snapshot_v6(&[("2001:db8::/32", "2001:db8::2", None)])).await;
+        task.reconcile_v6(snapshot_v6(&[("2001:db8::/32", "2001:db8::2", None)]))
+            .await;
     }
 
     #[tokio::test]
@@ -356,7 +367,8 @@ mod tests_v6 {
         let (_tx, rx) = mpsc::channel(8);
         let mut task = FibSyncTaskV6::new(rx, mock);
         task.last_pushed = snapshot_v6(&[("2001:db8::/32", "2001:db8::1", None)]);
-        task.reconcile_v6(snapshot_v6(&[("2001:db8::/32", "2001:db8::1", None)])).await;
+        task.reconcile_v6(snapshot_v6(&[("2001:db8::/32", "2001:db8::1", None)]))
+            .await;
     }
 
     #[tokio::test]
@@ -380,7 +392,8 @@ mod tests_v6 {
         task.reconcile_v6(snapshot_v6(&[
             ("2001:db8::/32", "2001:db8::1", None),
             ("2001:db8:1::/48", "2001:db8::1", None),
-        ])).await;
+        ]))
+        .await;
     }
 
     #[tokio::test]
@@ -405,7 +418,7 @@ mod tests_v6 {
             .withf(|p, g, oif| {
                 *p == Ipv6Network::from_str("2001:db8::/32").unwrap()
                     && *g == "2001:db8::1".parse::<Ipv6Addr>().unwrap()
-                    && *oif == None
+                    && oif.is_none()
             })
             .returning(|_, _, _| Ok(()));
         mock.expect_del_route_v6().never();
@@ -436,7 +449,8 @@ mod tests_v6 {
 
         let (_tx, rx) = mpsc::channel(8);
         let mut task = FibSyncTaskV6::new(rx, mock);
-        task.reconcile_v6(snapshot_v6(&[("2001:db8::/32", "fe80::1", Some(42))])).await;
+        task.reconcile_v6(snapshot_v6(&[("2001:db8::/32", "fe80::1", Some(42))]))
+            .await;
     }
 
     #[tokio::test]
@@ -447,13 +461,14 @@ mod tests_v6 {
             .withf(|p, g, oif| {
                 *p == Ipv6Network::from_str("2001:db8::/32").unwrap()
                     && *g == "2001:db8::1".parse::<Ipv6Addr>().unwrap()
-                    && *oif == None
+                    && oif.is_none()
             })
             .returning(|_, _, _| Ok(()));
         mock.expect_del_route_v6().never();
 
         let (_tx, rx) = mpsc::channel(8);
         let mut task = FibSyncTaskV6::new(rx, mock);
-        task.reconcile_v6(snapshot_v6(&[("2001:db8::/32", "2001:db8::1", None)])).await;
+        task.reconcile_v6(snapshot_v6(&[("2001:db8::/32", "2001:db8::1", None)]))
+            .await;
     }
 }

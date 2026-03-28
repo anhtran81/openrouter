@@ -4,15 +4,15 @@ mod config;
 mod decision;
 mod fib;
 mod gr_state;
+mod gtsm;
 mod management;
+mod peer_manager;
 mod policy;
 mod rib;
-mod session;
-mod gtsm;
-mod peer_manager;
 mod router;
-mod tcp_md5;
 mod rpki;
+mod session;
+mod tcp_md5;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -48,7 +48,7 @@ async fn main() -> Result<()> {
                     peer.address
                 );
             }
-            if pw.as_bytes().len() > 80 {
+            if pw.len() > 80 {
                 anyhow::bail!(
                     "peer {} ({}) password exceeds 80 bytes (TCP_MD5SIG_MAXKEYLEN limit)",
                     i,
@@ -65,8 +65,8 @@ async fn main() -> Result<()> {
     tracing::info!(local_as = config.local_as, router_id = %config.router_id, is_restarting, "openrouter starting");
 
     // Set up SIGTERM and ctrl-c handlers: write GR state file before exiting.
-    let mut sigterm = signal(SignalKind::terminate())
-        .context("failed to register SIGTERM handler")?;
+    let mut sigterm =
+        signal(SignalKind::terminate()).context("failed to register SIGTERM handler")?;
 
     tokio::select! {
         _ = router::Router::new(config, config_path).run() => {

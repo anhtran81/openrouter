@@ -1,9 +1,9 @@
+use crate::fib::{FibSink, FibSinkV6};
 use async_trait::async_trait;
+use ipnetwork::{Ipv4Network, Ipv6Network};
 use netlink_packet_route::route::RouteProtocol;
 use rtnetlink::{new_connection, Handle, RouteMessageBuilder};
 use std::net::{Ipv4Addr, Ipv6Addr};
-use ipnetwork::{Ipv4Network, Ipv6Network};
-use crate::fib::{FibSink, FibSinkV6};
 
 /// Production FibSink that installs/removes routes via Linux Netlink (rtnetlink 0.20).
 /// Must be constructed inside a Tokio async context (e.g., inside Router::run()).
@@ -29,15 +29,14 @@ impl FibSink for NetlinkFib {
             .gateway(gateway)
             .protocol(RouteProtocol::Bgp)
             .build();
-        self.handle
-            .route()
-            .add(route)
-            .execute()
-            .await
-            .map_err(|e| anyhow::anyhow!(
+        self.handle.route().add(route).execute().await.map_err(|e| {
+            anyhow::anyhow!(
                 "RTM_NEWROUTE failed for {}/{}: {}",
-                prefix.ip(), prefix.prefix(), e
-            ))
+                prefix.ip(),
+                prefix.prefix(),
+                e
+            )
+        })
     }
 
     async fn del_route(&mut self, prefix: Ipv4Network, gateway: Ipv4Addr) -> anyhow::Result<()> {
@@ -46,15 +45,14 @@ impl FibSink for NetlinkFib {
             .gateway(gateway)
             .protocol(RouteProtocol::Bgp)
             .build();
-        self.handle
-            .route()
-            .del(route)
-            .execute()
-            .await
-            .map_err(|e| anyhow::anyhow!(
+        self.handle.route().del(route).execute().await.map_err(|e| {
+            anyhow::anyhow!(
                 "RTM_DELROUTE failed for {}/{}: {}",
-                prefix.ip(), prefix.prefix(), e
-            ))
+                prefix.ip(),
+                prefix.prefix(),
+                e
+            )
+        })
     }
 }
 
@@ -92,35 +90,29 @@ impl FibSinkV6 for NetlinkFibV6 {
             builder
         };
         let route = builder.build();
-        self.handle
-            .route()
-            .add(route)
-            .execute()
-            .await
-            .map_err(|e| anyhow::anyhow!(
+        self.handle.route().add(route).execute().await.map_err(|e| {
+            anyhow::anyhow!(
                 "RTM_NEWROUTE (v6) failed for {}/{}: {}",
-                prefix.ip(), prefix.prefix(), e
-            ))
+                prefix.ip(),
+                prefix.prefix(),
+                e
+            )
+        })
     }
 
-    async fn del_route_v6(
-        &mut self,
-        prefix: Ipv6Network,
-        gateway: Ipv6Addr,
-    ) -> anyhow::Result<()> {
+    async fn del_route_v6(&mut self, prefix: Ipv6Network, gateway: Ipv6Addr) -> anyhow::Result<()> {
         let route = RouteMessageBuilder::<Ipv6Addr>::new()
             .destination_prefix(prefix.ip(), prefix.prefix())
             .gateway(gateway)
             .protocol(RouteProtocol::Bgp)
             .build();
-        self.handle
-            .route()
-            .del(route)
-            .execute()
-            .await
-            .map_err(|e| anyhow::anyhow!(
+        self.handle.route().del(route).execute().await.map_err(|e| {
+            anyhow::anyhow!(
                 "RTM_DELROUTE (v6) failed for {}/{}: {}",
-                prefix.ip(), prefix.prefix(), e
-            ))
+                prefix.ip(),
+                prefix.prefix(),
+                e
+            )
+        })
     }
 }

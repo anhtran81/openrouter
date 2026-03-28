@@ -1,6 +1,6 @@
-use std::collections::HashMap;
-use ipnetwork::Ipv6Network;
 use crate::rib::types::RouteV6;
+use ipnetwork::Ipv6Network;
+use std::collections::HashMap;
 
 /// Stores the best-path IPv6 route per prefix (Loc-RIB per RFC 4271 §3.2, IPv6 AFI).
 ///
@@ -9,9 +9,18 @@ pub struct LocRibV6 {
     table: HashMap<Ipv6Network, RouteV6>,
 }
 
+impl Default for LocRibV6 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[allow(dead_code)]
 impl LocRibV6 {
     pub fn new() -> Self {
-        Self { table: HashMap::new() }
+        Self {
+            table: HashMap::new(),
+        }
     }
 
     /// Insert or replace the best route for this prefix.
@@ -43,11 +52,11 @@ impl LocRibV6 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rib::types::{RouteV6, RouteSource, PeerInfo};
+    use crate::rib::types::{PeerInfo, RouteSource, RouteV6};
+    use ipnetwork::Ipv6Network;
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::str::FromStr;
     use std::time::Instant;
-    use ipnetwork::Ipv6Network;
 
     fn prefix_2001_32() -> Ipv6Network {
         Ipv6Network::new(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32).unwrap()
@@ -72,10 +81,10 @@ mod tests {
                 peer_supports_enhanced_route_refresh: false,
                 peer_supports_ipv6_unicast: true,
                 peer_bgp_role: None,
-            peer_add_path_send_ipv4: false,
-            peer_add_path_recv_ipv4: false,
-            peer_add_path_send_ipv6: false,
-            peer_add_path_recv_ipv6: false,
+                peer_add_path_send_ipv4: false,
+                peer_add_path_recv_ipv4: false,
+                peer_add_path_send_ipv6: false,
+                peer_add_path_recv_ipv6: false,
             },
             received_at: Instant::now(),
             is_stale: false,

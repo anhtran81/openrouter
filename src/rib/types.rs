@@ -1,8 +1,8 @@
+use crate::bgp::attributes::{AsPath, AsPathSegment, Origin, PathAttribute};
+use crate::rpki::types::ValidationState;
+use ipnetwork::{Ipv4Network, Ipv6Network};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Instant;
-use ipnetwork::{Ipv4Network, Ipv6Network};
-use crate::bgp::attributes::{PathAttribute, AsPath, AsPathSegment, Origin};
-use crate::rpki::types::ValidationState;
 
 /// Whether this route was received via eBGP or iBGP.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +60,7 @@ pub struct Route {
     pub rpki_validity: ValidationState,
 }
 
+#[allow(dead_code)]
 impl Route {
     /// Returns the LOCAL_PREF value for this route.
     /// - For eBGP routes: always returns 100 (LOCAL_PREF is not meaningful for eBGP).
@@ -121,7 +122,7 @@ impl Route {
     /// Returns None if AS_PATH is absent or begins with AS_SET.
     pub fn neighboring_as(&self) -> Option<u32> {
         let path = self.as_path()?;
-        for segment in &path.0 {
+        if let Some(segment) = path.0.first() {
             match segment {
                 AsPathSegment::Sequence(asns) => {
                     return asns.first().copied();
@@ -157,6 +158,7 @@ pub struct RouteV6 {
     pub rpki_validity: ValidationState,
 }
 
+#[allow(dead_code)]
 impl RouteV6 {
     /// Returns the LOCAL_PREF value for this route.
     /// - For eBGP routes: always returns 100 (LOCAL_PREF is not meaningful for eBGP).
@@ -186,7 +188,10 @@ impl RouteV6 {
     /// Returns the global IPv6 next-hop from MpReachNlri if present.
     pub fn next_hop_v6(&self) -> Option<Ipv6Addr> {
         for attr in &self.attributes {
-            if let PathAttribute::MpReachNlri { next_hop_global, .. } = attr {
+            if let PathAttribute::MpReachNlri {
+                next_hop_global, ..
+            } = attr
+            {
                 return Some(*next_hop_global);
             }
         }
@@ -217,7 +222,7 @@ impl RouteV6 {
     /// Returns None if AS_PATH is absent or begins with AS_SET.
     pub fn neighboring_as(&self) -> Option<u32> {
         let path = self.as_path()?;
-        for segment in &path.0 {
+        if let Some(segment) = path.0.first() {
             match segment {
                 AsPathSegment::Sequence(asns) => {
                     return asns.first().copied();
@@ -240,9 +245,9 @@ impl RouteV6 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bgp::attributes::{AsPath, AsPathSegment, Origin};
     use std::net::{Ipv4Addr, SocketAddr};
     use std::str::FromStr;
-    use crate::bgp::attributes::{AsPathSegment, AsPath, Origin};
 
     fn make_peer_info() -> PeerInfo {
         PeerInfo {
@@ -279,7 +284,10 @@ mod tests {
     }
 
     fn ibgp_source() -> RouteSource {
-        RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED }
+        RouteSource::Ibgp {
+            remote_as: 65000,
+            peer_addr: Ipv4Addr::UNSPECIFIED,
+        }
     }
 
     fn make_ibgp_route(attrs: Vec<PathAttribute>) -> Route {
@@ -316,21 +324,17 @@ mod tests {
 
     #[test]
     fn neighboring_as_returns_first_sequence_entry() {
-        let route = make_ebgp_route(vec![
-            PathAttribute::AsPath(AsPath(vec![
-                AsPathSegment::Sequence(vec![65001, 65002]),
-            ])),
-        ]);
+        let route = make_ebgp_route(vec![PathAttribute::AsPath(AsPath(vec![
+            AsPathSegment::Sequence(vec![65001, 65002]),
+        ]))]);
         assert_eq!(route.neighboring_as(), Some(65001));
     }
 
     #[test]
     fn neighboring_as_none_when_starts_with_set() {
-        let route = make_ebgp_route(vec![
-            PathAttribute::AsPath(AsPath(vec![
-                AsPathSegment::Set(vec![65001, 65002]),
-            ])),
-        ]);
+        let route = make_ebgp_route(vec![PathAttribute::AsPath(AsPath(vec![
+            AsPathSegment::Set(vec![65001, 65002]),
+        ]))]);
         assert_eq!(route.neighboring_as(), None);
     }
 
@@ -343,7 +347,11 @@ mod tests {
     #[test]
     fn route_source_is_ebgp() {
         assert!(RouteSource::Ebgp { remote_as: 65001 }.is_ebgp());
-        assert!(!RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED }.is_ebgp());
+        assert!(!RouteSource::Ibgp {
+            remote_as: 65000,
+            peer_addr: Ipv4Addr::UNSPECIFIED
+        }
+        .is_ebgp());
     }
 
     #[test]
@@ -411,7 +419,10 @@ mod tests {
         RouteV6 {
             prefix: make_v6_prefix(),
             attributes: attrs,
-            source: RouteSource::Ibgp { remote_as: 65000, peer_addr: Ipv4Addr::UNSPECIFIED },
+            source: RouteSource::Ibgp {
+                remote_as: 65000,
+                peer_addr: Ipv4Addr::UNSPECIFIED,
+            },
             peer_info: make_v6_peer_info(),
             received_at: Instant::now(),
             is_stale: false,
@@ -477,11 +488,9 @@ mod tests {
 
     #[test]
     fn v6_neighboring_as_returns_first_sequence_entry() {
-        let route = make_ebgp_route_v6(vec![
-            PathAttribute::AsPath(AsPath(vec![
-                AsPathSegment::Sequence(vec![65001, 65002]),
-            ])),
-        ]);
+        let route = make_ebgp_route_v6(vec![PathAttribute::AsPath(AsPath(vec![
+            AsPathSegment::Sequence(vec![65001, 65002]),
+        ]))]);
         assert_eq!(route.neighboring_as(), Some(65001));
     }
 

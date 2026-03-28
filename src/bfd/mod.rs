@@ -1,7 +1,5 @@
+pub mod manager;
 pub mod packet;
 pub mod session;
-pub mod manager;
 
-pub use manager::{BfdManager, BfdCommand, BfdEvent};
-pub use session::{BfdSession, BfdState};
-pub use packet::BfdPacket;
+pub use manager::{BfdCommand, BfdEvent, BfdManager};

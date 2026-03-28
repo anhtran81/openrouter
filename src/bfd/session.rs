@@ -1,6 +1,6 @@
+use super::packet::BfdPacket;
 use std::net::IpAddr;
 use tokio::time::Instant;
-use super::packet::BfdPacket;
 
 /// BFD session state (RFC 5880 §4.1, State field).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +13,7 @@ pub enum BfdState {
 
 impl BfdState {
     /// Convert to 2-bit wire value used in BFD packets.
+    #[allow(clippy::wrong_self_convention)]
     pub fn to_wire(&self) -> u8 {
         match self {
             BfdState::AdminDown => 0,
@@ -134,7 +135,7 @@ impl BfdSession {
             (BfdState::Init, BfdState::Up) => BfdState::Up,
             (BfdState::Up, BfdState::Down) => BfdState::Down,
             (BfdState::AdminDown, _) => BfdState::AdminDown, // no transition from AdminDown
-            _ => self.state, // no change
+            _ => self.state,                                 // no change
         };
 
         self.state = new_state;
@@ -281,7 +282,12 @@ mod tests {
 
     #[test]
     fn test_bfd_state_wire_roundtrip() {
-        for state in [BfdState::AdminDown, BfdState::Down, BfdState::Init, BfdState::Up] {
+        for state in [
+            BfdState::AdminDown,
+            BfdState::Down,
+            BfdState::Init,
+            BfdState::Up,
+        ] {
             let wire = state.to_wire();
             let parsed = BfdState::from_wire(wire).expect("from_wire should succeed");
             assert_eq!(parsed, state);

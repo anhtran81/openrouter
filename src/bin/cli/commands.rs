@@ -84,9 +84,9 @@ async fn dispatch_exec(
                 &peer_as_map,
             ))
         }
-        ["show", "bgp", "neighbors"] => Err(anyhow::anyhow!(
-            "% Usage: show bgp neighbors <address>"
-        )),
+        ["show", "bgp", "neighbors"] => {
+            Err(anyhow::anyhow!("% Usage: show bgp neighbors <address>"))
+        }
         ["show", "ip", "route"] => {
             let state = client
                 .get(GetRequest {})
@@ -133,10 +133,7 @@ async fn dispatch_exec(
             Ok(display::format_bfd_peers(&resp.peers))
         }
         ["write"] | ["save"] => {
-            let resp = client
-                .save_config(SaveConfigRequest {})
-                .await?
-                .into_inner();
+            let resp = client.save_config(SaveConfigRequest {}).await?.into_inner();
             if resp.success {
                 Ok("Configuration saved.\n".to_string())
             } else {
@@ -145,11 +142,18 @@ async fn dispatch_exec(
         }
         ["clear", "bgp", "peer", addr, "shutdown", "reason", rest @ ..] if !rest.is_empty() => {
             let reason = rest.join(" ").trim_matches('"').to_string();
-            let peer_str = if addr.contains(':') { addr.to_string() } else { format!("{addr}:179") };
-            let resp = client.clear_peer(ClearPeerRequest {
-                peer_address: peer_str,
-                shutdown_reason: reason,
-            }).await?.into_inner();
+            let peer_str = if addr.contains(':') {
+                addr.to_string()
+            } else {
+                format!("{addr}:179")
+            };
+            let resp = client
+                .clear_peer(ClearPeerRequest {
+                    peer_address: peer_str,
+                    shutdown_reason: reason,
+                })
+                .await?
+                .into_inner();
             if resp.success {
                 Ok(format!("Peer {} shutdown with reason sent.\n", addr))
             } else {
@@ -157,11 +161,18 @@ async fn dispatch_exec(
             }
         }
         ["clear", "bgp", "peer", addr, "shutdown"] => {
-            let peer_str = if addr.contains(':') { addr.to_string() } else { format!("{addr}:179") };
-            let resp = client.clear_peer(ClearPeerRequest {
-                peer_address: peer_str,
-                shutdown_reason: String::new(),
-            }).await?.into_inner();
+            let peer_str = if addr.contains(':') {
+                addr.to_string()
+            } else {
+                format!("{addr}:179")
+            };
+            let resp = client
+                .clear_peer(ClearPeerRequest {
+                    peer_address: peer_str,
+                    shutdown_reason: String::new(),
+                })
+                .await?
+                .into_inner();
             if resp.success {
                 Ok(format!("Peer {} shutdown sent.\n", addr))
             } else {
@@ -204,10 +215,7 @@ async fn dispatch_config(
                             config: Some(config),
                         })
                         .await?;
-                    Ok(format!(
-                        "% Neighbor {} administratively shut down\n",
-                        addr
-                    ))
+                    Ok(format!("% Neighbor {} administratively shut down\n", addr))
                 }
                 None => Err(anyhow::anyhow!(
                     "% Neighbor {} not found in configuration",
@@ -265,7 +273,10 @@ pub fn help_for_context(tokens: &[&str], mode: CliMode) -> String {
         CliMode::Exec => match tokens {
             [] => &[
                 ("show", "Display system information"),
-                ("clear", "Clear BGP peer sessions (RFC 9003 shutdown communication)"),
+                (
+                    "clear",
+                    "Clear BGP peer sessions (RFC 9003 shutdown communication)",
+                ),
                 ("configure", "Enter configuration mode (configure terminal)"),
                 ("write", "Save running config to disk"),
                 ("exit", "Exit the CLI"),
@@ -294,7 +305,9 @@ pub fn help_for_context(tokens: &[&str], mode: CliMode) -> String {
                 ("reason", "Include RFC 9003 shutdown reason"),
                 ("<enter>", "Send Cease without reason"),
             ],
-            ["clear", "bgp", "peer", _, "shutdown", "reason"] => &[("<text>", "Shutdown reason (e.g. \"maintenance window\")")],
+            ["clear", "bgp", "peer", _, "shutdown", "reason"] => {
+                &[("<text>", "Shutdown reason (e.g. \"maintenance window\")")]
+            }
             _ => &[],
         },
         CliMode::Config => match tokens {
@@ -333,7 +346,11 @@ mod tests {
     fn test_help_exec_root() {
         let output = help_for_context(&[], CliMode::Exec);
         assert!(output.contains("show"), "missing show: {}", output);
-        assert!(output.contains("configure"), "missing configure: {}", output);
+        assert!(
+            output.contains("configure"),
+            "missing configure: {}",
+            output
+        );
         assert!(output.contains("write"), "missing write: {}", output);
         assert!(output.contains("exit"), "missing exit: {}", output);
     }
@@ -342,7 +359,11 @@ mod tests {
     fn test_help_show_bgp() {
         let output = help_for_context(&["show", "bgp"], CliMode::Exec);
         assert!(output.contains("summary"), "missing summary: {}", output);
-        assert!(output.contains("neighbors"), "missing neighbors: {}", output);
+        assert!(
+            output.contains("neighbors"),
+            "missing neighbors: {}",
+            output
+        );
     }
 
     #[test]
@@ -359,7 +380,11 @@ mod tests {
         assert!(output.contains("bgp"), "missing bgp: {}", output);
         assert!(output.contains("ip"), "missing ip: {}", output);
         assert!(output.contains("ipv6"), "missing ipv6: {}", output);
-        assert!(output.contains("running-config"), "missing running-config: {}", output);
+        assert!(
+            output.contains("running-config"),
+            "missing running-config: {}",
+            output
+        );
         assert!(output.contains("bfd"), "missing bfd: {}", output);
         assert!(output.contains("diff"), "missing diff: {}", output);
     }
@@ -394,11 +419,19 @@ mod tests {
     fn test_clear_bgp_peer_addr_formatting() {
         // Verify IPv4 addr gets :179 appended, IPv6 with port stays as-is
         let addr_v4 = "10.0.0.1";
-        let peer_str = if addr_v4.contains(':') { addr_v4.to_string() } else { format!("{addr_v4}:179") };
+        let peer_str = if addr_v4.contains(':') {
+            addr_v4.to_string()
+        } else {
+            format!("{addr_v4}:179")
+        };
         assert_eq!(peer_str, "10.0.0.1:179");
 
         let addr_v6 = "[::1]:179";
-        let peer_str_v6 = if addr_v6.contains(':') { addr_v6.to_string() } else { format!("{addr_v6}:179") };
+        let peer_str_v6 = if addr_v6.contains(':') {
+            addr_v6.to_string()
+        } else {
+            format!("{addr_v6}:179")
+        };
         assert_eq!(peer_str_v6, "[::1]:179");
     }
 

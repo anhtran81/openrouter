@@ -1,6 +1,6 @@
+use crate::rib::types::RouteV6;
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use crate::rib::types::RouteV6;
 
 /// Stores per-peer outbound IPv6 routes (Adj-RIB-Out per RFC 4271 §3.2, IPv6 AFI).
 ///
@@ -14,6 +14,13 @@ pub struct AdjRibOutV6 {
     add_path_tables: HashMap<SocketAddr, Vec<(u32, RouteV6)>>,
 }
 
+impl Default for AdjRibOutV6 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[allow(dead_code)]
 impl AdjRibOutV6 {
     pub fn new() -> Self {
         Self {
@@ -53,11 +60,11 @@ impl AdjRibOutV6 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rib::types::{RouteV6, RouteSource, PeerInfo};
+    use crate::rib::types::{PeerInfo, RouteSource, RouteV6};
+    use ipnetwork::Ipv6Network;
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::str::FromStr;
     use std::time::Instant;
-    use ipnetwork::Ipv6Network;
 
     fn peer_a() -> SocketAddr {
         SocketAddr::from_str("[2001:db8::1]:179").unwrap()
@@ -83,10 +90,10 @@ mod tests {
                 peer_supports_enhanced_route_refresh: false,
                 peer_supports_ipv6_unicast: true,
                 peer_bgp_role: None,
-            peer_add_path_send_ipv4: false,
-            peer_add_path_recv_ipv4: false,
-            peer_add_path_send_ipv6: false,
-            peer_add_path_recv_ipv6: false,
+                peer_add_path_send_ipv4: false,
+                peer_add_path_recv_ipv4: false,
+                peer_add_path_send_ipv6: false,
+                peer_add_path_recv_ipv6: false,
             },
             received_at: Instant::now(),
             is_stale: false,
@@ -107,7 +114,9 @@ mod tests {
     fn set_routes_with_empty_vec() {
         let mut rib = AdjRibOutV6::new();
         rib.set_routes(peer_a(), vec![]);
-        let got = rib.get_routes(peer_a()).expect("entry exists even if empty");
+        let got = rib
+            .get_routes(peer_a())
+            .expect("entry exists even if empty");
         assert!(got.is_empty());
     }
 
@@ -141,7 +150,9 @@ mod tests {
         let mut rib = AdjRibOutV6::new();
         let routes = vec![(1u32, make_route()), (2u32, make_route())];
         rib.set_routes_add_path(peer_a(), routes);
-        let got = rib.get_routes_add_path(peer_a()).expect("should have add-path routes");
+        let got = rib
+            .get_routes_add_path(peer_a())
+            .expect("should have add-path routes");
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].0, 1u32);
         assert_eq!(got[1].0, 2u32);

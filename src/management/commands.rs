@@ -1,6 +1,6 @@
-use tokio::sync::oneshot;
 use crate::bfd::manager::BfdPeerInfo;
 use crate::config::types::RouterConfig;
+use tokio::sync::oneshot;
 
 /// Per-peer operational state for gRPC Get response.
 #[derive(Debug, Clone, Default)]

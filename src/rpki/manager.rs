@@ -1,12 +1,12 @@
-use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot, RwLock};
-use tokio::net::TcpStream;
-use tokio_util::codec::Framed;
-use futures::SinkExt;
-use futures::StreamExt;
 use crate::rib::manager::RibCommand;
 use crate::rpki::codec::{RtrCodec, RtrPdu, FLAG_ANNOUNCE};
-use crate::rpki::types::{VrpTable};
+use crate::rpki::types::VrpTable;
+use futures::SinkExt;
+use futures::StreamExt;
+use std::sync::Arc;
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot, RwLock};
+use tokio_util::codec::Framed;
 
 /// Commands that can be sent to the RpkiManager actor.
 pub enum RpkiCommand {
@@ -101,16 +101,17 @@ impl RpkiManager {
             let mut framed = Framed::new(stream, RtrCodec::new(1));
 
             // Decide whether to send Reset Query or Serial Query based on session state.
-            let send_result = if self.known_session_id.is_some() && self.known_serial.is_some() {
+            let send_result = if let (Some(session_id), Some(serial)) =
+                (self.known_session_id, self.known_serial)
+            {
                 tracing::info!(
                     session_id = ?self.known_session_id,
                     serial = ?self.known_serial,
                     "RTR sending Serial Query"
                 );
-                framed.send(RtrPdu::SerialQuery {
-                    session_id: self.known_session_id.unwrap(),
-                    serial: self.known_serial.unwrap(),
-                }).await
+                framed
+                    .send(RtrPdu::SerialQuery { session_id, serial })
+                    .await
             } else {
                 tracing::info!("RTR sending Reset Query");
                 framed.send(RtrPdu::ResetQuery).await
@@ -322,10 +323,10 @@ impl RpkiManager {
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, SocketAddr};
-    use tokio::net::TcpListener;
-    use tokio::io::AsyncWriteExt;
-    use tokio::time::timeout;
     use std::time::Duration;
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+    use tokio::time::timeout;
 
     /// Build a CacheResponse PDU bytes: version, type=3, session_id, length=8
     fn cache_response(session_id: u16) -> Vec<u8> {
@@ -355,7 +356,7 @@ mod tests {
         pdu.extend_from_slice(&24u32.to_be_bytes());
         pdu.extend_from_slice(&serial.to_be_bytes());
         pdu.extend_from_slice(&3600u32.to_be_bytes()); // refresh
-        pdu.extend_from_slice(&600u32.to_be_bytes());  // retry
+        pdu.extend_from_slice(&600u32.to_be_bytes()); // retry
         pdu.extend_from_slice(&7200u32.to_be_bytes()); // expire
         pdu
     }
@@ -426,28 +427,50 @@ mod tests {
 
         // Send: CacheResponse + 2 IPv4Prefix announcements + EndOfData.
         let session_id = 7u16;
-        server_stream.write_all(&cache_response(session_id)).await.unwrap();
-        server_stream.write_all(&ipv4_prefix(FLAG_ANNOUNCE, 24, 24, [192, 168, 1, 0], 65001)).await.unwrap();
-        server_stream.write_all(&ipv4_prefix(FLAG_ANNOUNCE, 16, 24, [10, 0, 0, 0], 65002)).await.unwrap();
-        server_stream.write_all(&end_of_data(session_id, 100)).await.unwrap();
+        server_stream
+            .write_all(&cache_response(session_id))
+            .await
+            .unwrap();
+        server_stream
+            .write_all(&ipv4_prefix(FLAG_ANNOUNCE, 24, 24, [192, 168, 1, 0], 65001))
+            .await
+            .unwrap();
+        server_stream
+            .write_all(&ipv4_prefix(FLAG_ANNOUNCE, 16, 24, [10, 0, 0, 0], 65002))
+            .await
+            .unwrap();
+        server_stream
+            .write_all(&end_of_data(session_id, 100))
+            .await
+            .unwrap();
         server_stream.flush().await.unwrap();
 
         // Wait for RpkiVrpUpdate command.
-        let cmd = timeout(Duration::from_secs(5), rib_rx.recv()).await
+        let cmd = timeout(Duration::from_secs(5), rib_rx.recv())
+            .await
             .expect("timeout waiting for RpkiVrpUpdate")
             .expect("channel closed");
-        assert!(matches!(cmd, RibCommand::RpkiVrpUpdate), "expected RpkiVrpUpdate");
+        assert!(
+            matches!(cmd, RibCommand::RpkiVrpUpdate),
+            "expected RpkiVrpUpdate"
+        );
 
         // Verify VrpTable was populated.
         let table = vrp_table_clone.read().await;
         assert_eq!(table.vrp_count(), 2, "should have 2 VRPs");
         assert_eq!(table.serial, 100);
         assert_eq!(table.session_id, session_id);
-        assert!(!table.stale, "table should not be stale after successful EndOfData");
+        assert!(
+            !table.stale,
+            "table should not be stale after successful EndOfData"
+        );
 
         // Verify specific VRP is present.
         let key = (Ipv4Addr::new(192, 168, 1, 0), 24u8);
-        assert!(table.v4.contains_key(&key), "192.168.1.0/24 should be in VRP table");
+        assert!(
+            table.v4.contains_key(&key),
+            "192.168.1.0/24 should be in VRP table"
+        );
     }
 
     #[tokio::test]
@@ -464,20 +487,34 @@ mod tests {
         spawn_manager(addr, Arc::clone(&vrp_table), rib_tx, rpki_rx).await;
 
         let (mut server_stream, _) = timeout(Duration::from_secs(5), listener.accept())
-            .await.unwrap().unwrap();
+            .await
+            .unwrap()
+            .unwrap();
 
         // Read Reset Query.
         let _ = read_pdu_from_client(&mut server_stream).await;
 
         // Send one VRP then EndOfData.
         let session_id = 3u16;
-        server_stream.write_all(&cache_response(session_id)).await.unwrap();
-        server_stream.write_all(&ipv4_prefix(FLAG_ANNOUNCE, 24, 24, [10, 1, 0, 0], 65010)).await.unwrap();
-        server_stream.write_all(&end_of_data(session_id, 50)).await.unwrap();
+        server_stream
+            .write_all(&cache_response(session_id))
+            .await
+            .unwrap();
+        server_stream
+            .write_all(&ipv4_prefix(FLAG_ANNOUNCE, 24, 24, [10, 1, 0, 0], 65010))
+            .await
+            .unwrap();
+        server_stream
+            .write_all(&end_of_data(session_id, 50))
+            .await
+            .unwrap();
         server_stream.flush().await.unwrap();
 
         // Wait for VRP update.
-        let _ = timeout(Duration::from_secs(5), rib_rx.recv()).await.unwrap().unwrap();
+        let _ = timeout(Duration::from_secs(5), rib_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
 
         // Drop server stream to simulate disconnect (EOF).
         drop(server_stream);
@@ -488,7 +525,10 @@ mod tests {
         // Verify stale=true AND vrp_count > 0 (table retained, not flushed).
         let table = vrp_table_clone.read().await;
         assert!(table.stale, "table should be stale after disconnect");
-        assert!(table.vrp_count() > 0, "table should retain VRPs on disconnect (RFC 8210 §6)");
+        assert!(
+            table.vrp_count() > 0,
+            "table should retain VRPs on disconnect (RFC 8210 §6)"
+        );
     }
 
     #[tokio::test]
@@ -506,35 +546,64 @@ mod tests {
 
         // ── First connection: full Reset Query flow ──
         let (mut server_stream, _) = timeout(Duration::from_secs(5), listener.accept())
-            .await.unwrap().unwrap();
+            .await
+            .unwrap()
+            .unwrap();
 
         let reset_query = read_pdu_from_client(&mut server_stream).await;
-        assert_eq!(reset_query[1], 2, "first connection: expect Reset Query (type=2)");
+        assert_eq!(
+            reset_query[1], 2,
+            "first connection: expect Reset Query (type=2)"
+        );
 
         let session_id = 42u16;
-        server_stream.write_all(&cache_response(session_id)).await.unwrap();
-        server_stream.write_all(&ipv4_prefix(FLAG_ANNOUNCE, 24, 24, [192, 168, 1, 0], 65001)).await.unwrap();
-        server_stream.write_all(&end_of_data(session_id, 200)).await.unwrap();
+        server_stream
+            .write_all(&cache_response(session_id))
+            .await
+            .unwrap();
+        server_stream
+            .write_all(&ipv4_prefix(FLAG_ANNOUNCE, 24, 24, [192, 168, 1, 0], 65001))
+            .await
+            .unwrap();
+        server_stream
+            .write_all(&end_of_data(session_id, 200))
+            .await
+            .unwrap();
         server_stream.flush().await.unwrap();
 
         // Wait for RpkiVrpUpdate.
-        let _ = timeout(Duration::from_secs(5), rib_rx.recv()).await.unwrap().unwrap();
+        let _ = timeout(Duration::from_secs(5), rib_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
 
         // Drop first connection (simulate disconnect).
         drop(server_stream);
 
         // ── Second connection: manager will reconnect after 50ms retry interval ──
         let (mut server_stream2, _) = timeout(Duration::from_secs(5), listener.accept())
-            .await.unwrap().unwrap();
+            .await
+            .unwrap()
+            .unwrap();
 
         let second_pdu = read_pdu_from_client(&mut server_stream2).await;
-        assert_eq!(second_pdu[1], 1, "second connection: expect Serial Query (type=1)");
+        assert_eq!(
+            second_pdu[1], 1,
+            "second connection: expect Serial Query (type=1)"
+        );
 
         // Verify session_id and serial in SerialQuery.
         let sent_session_id = u16::from_be_bytes([second_pdu[2], second_pdu[3]]);
-        let sent_serial = u32::from_be_bytes([second_pdu[8], second_pdu[9], second_pdu[10], second_pdu[11]]);
-        assert_eq!(sent_session_id, session_id, "Serial Query must carry last known session_id");
-        assert_eq!(sent_serial, 200, "Serial Query must carry last known serial");
+        let sent_serial =
+            u32::from_be_bytes([second_pdu[8], second_pdu[9], second_pdu[10], second_pdu[11]]);
+        assert_eq!(
+            sent_session_id, session_id,
+            "Serial Query must carry last known session_id"
+        );
+        assert_eq!(
+            sent_serial, 200,
+            "Serial Query must carry last known serial"
+        );
     }
 
     #[tokio::test]
@@ -553,19 +622,33 @@ mod tests {
 
         // ── First connection: populate table with Reset Query ──
         let (mut server_stream, _) = timeout(Duration::from_secs(5), listener.accept())
-            .await.unwrap().unwrap();
+            .await
+            .unwrap()
+            .unwrap();
 
         let _ = read_pdu_from_client(&mut server_stream).await; // Read Reset Query
 
         let session_id = 9u16;
-        server_stream.write_all(&cache_response(session_id)).await.unwrap();
+        server_stream
+            .write_all(&cache_response(session_id))
+            .await
+            .unwrap();
         // Announce one VRP
-        server_stream.write_all(&ipv4_prefix(FLAG_ANNOUNCE, 24, 24, [172, 16, 0, 0], 65100)).await.unwrap();
-        server_stream.write_all(&end_of_data(session_id, 10)).await.unwrap();
+        server_stream
+            .write_all(&ipv4_prefix(FLAG_ANNOUNCE, 24, 24, [172, 16, 0, 0], 65100))
+            .await
+            .unwrap();
+        server_stream
+            .write_all(&end_of_data(session_id, 10))
+            .await
+            .unwrap();
         server_stream.flush().await.unwrap();
 
         // Wait for first VRP update.
-        let _ = timeout(Duration::from_secs(5), rib_rx.recv()).await.unwrap().unwrap();
+        let _ = timeout(Duration::from_secs(5), rib_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
 
         // Verify VRP is present.
         {
@@ -578,23 +661,44 @@ mod tests {
         drop(server_stream);
 
         let (mut server_stream2, _) = timeout(Duration::from_secs(5), listener.accept())
-            .await.unwrap().unwrap();
+            .await
+            .unwrap()
+            .unwrap();
 
         let second_pdu = read_pdu_from_client(&mut server_stream2).await;
-        assert_eq!(second_pdu[1], 1, "second connection: expect Serial Query (type=1)");
+        assert_eq!(
+            second_pdu[1], 1,
+            "second connection: expect Serial Query (type=1)"
+        );
 
         // Send CacheResponse (same session_id) + Withdrawal + EndOfData.
-        server_stream2.write_all(&cache_response(session_id)).await.unwrap();
+        server_stream2
+            .write_all(&cache_response(session_id))
+            .await
+            .unwrap();
         // Withdraw the VRP we just announced (flags=0 = withdraw)
-        server_stream2.write_all(&ipv4_prefix(0u8, 24, 24, [172, 16, 0, 0], 65100)).await.unwrap();
-        server_stream2.write_all(&end_of_data(session_id, 11)).await.unwrap();
+        server_stream2
+            .write_all(&ipv4_prefix(0u8, 24, 24, [172, 16, 0, 0], 65100))
+            .await
+            .unwrap();
+        server_stream2
+            .write_all(&end_of_data(session_id, 11))
+            .await
+            .unwrap();
         server_stream2.flush().await.unwrap();
 
         // Wait for second VRP update.
-        let _ = timeout(Duration::from_secs(5), rib_rx.recv()).await.unwrap().unwrap();
+        let _ = timeout(Duration::from_secs(5), rib_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
 
         // Verify VRP was removed.
         let table = vrp_table_clone.read().await;
-        assert_eq!(table.vrp_count(), 0, "VRP should be removed after withdrawal");
+        assert_eq!(
+            table.vrp_count(),
+            0,
+            "VRP should be removed after withdrawal"
+        );
     }
 }

@@ -1,7 +1,7 @@
-use bitflags::bitflags;
-use std::net::{Ipv4Addr, Ipv6Addr};
-use ipnetwork::Ipv6Network;
 use crate::bgp::messages::NotificationMessage;
+use bitflags::bitflags;
+use ipnetwork::Ipv6Network;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,37 +14,38 @@ bitflags! {
 }
 
 pub mod attr_type {
-    pub const ORIGIN: u8          = 1;
-    pub const AS_PATH: u8         = 2;
-    pub const NEXT_HOP: u8        = 3;
-    pub const MED: u8             = 4;
-    pub const LOCAL_PREF: u8      = 5;
+    pub const ORIGIN: u8 = 1;
+    pub const AS_PATH: u8 = 2;
+    pub const NEXT_HOP: u8 = 3;
+    pub const MED: u8 = 4;
+    pub const LOCAL_PREF: u8 = 5;
     pub const ATOMIC_AGGREGATE: u8 = 6;
-    pub const AGGREGATOR: u8      = 7;
-    pub const COMMUNITY: u8       = 8;
-    pub const ORIGINATOR_ID: u8   = 9;
-    pub const CLUSTER_LIST: u8    = 10;
-    pub const EXT_COMMUNITY: u8   = 16;
-    pub const AS4_PATH: u8        = 17;
-    pub const AS4_AGGREGATOR: u8  = 18;
+    pub const AGGREGATOR: u8 = 7;
+    pub const COMMUNITY: u8 = 8;
+    pub const ORIGINATOR_ID: u8 = 9;
+    pub const CLUSTER_LIST: u8 = 10;
+    pub const EXT_COMMUNITY: u8 = 16;
+    pub const AS4_PATH: u8 = 17;
+    pub const AS4_AGGREGATOR: u8 = 18;
     pub const LARGE_COMMUNITY: u8 = 32;
-    pub const MP_REACH_NLRI: u8   = 14;
+    pub const MP_REACH_NLRI: u8 = 14;
     pub const MP_UNREACH_NLRI: u8 = 15;
     /// RFC 9234 §4: Only To Customer attribute type code.
-    pub const OTC: u8             = 35;
+    pub const OTC: u8 = 35;
 }
 
+#[allow(dead_code)]
 pub mod community {
-    pub const NO_EXPORT: u32            = 0xFFFF_FF01;
-    pub const NO_ADVERTISE: u32         = 0xFFFF_FF02;
-    pub const NO_EXPORT_SUBCONFED: u32  = 0xFFFF_FF03;
+    pub const NO_EXPORT: u32 = 0xFFFF_FF01;
+    pub const NO_ADVERTISE: u32 = 0xFFFF_FF02;
+    pub const NO_EXPORT_SUBCONFED: u32 = 0xFFFF_FF03;
 }
 
 /// RFC 4271 §5.1.1 — ORIGIN attribute values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Origin {
-    Igp        = 0,
-    Egp        = 1,
+    Igp = 0,
+    Egp = 1,
     Incomplete = 2,
 }
 
@@ -64,10 +65,13 @@ impl AsPath {
     /// - AS_SEQUENCE: each ASN contributes 1.
     /// - AS_SET: the entire set contributes 1, regardless of member count.
     pub fn as_path_length(&self) -> usize {
-        self.0.iter().map(|seg| match seg {
-            AsPathSegment::Sequence(asns) => asns.len(),
-            AsPathSegment::Set(_) => 1,
-        }).sum()
+        self.0
+            .iter()
+            .map(|seg| match seg {
+                AsPathSegment::Sequence(asns) => asns.len(),
+                AsPathSegment::Set(_) => 1,
+            })
+            .sum()
     }
 }
 
@@ -88,7 +92,10 @@ pub enum PathAttribute {
     Med(u32),
     LocalPref(u32),
     AtomicAggregate,
-    Aggregator { asn: u32, addr: Ipv4Addr },
+    Aggregator {
+        asn: u32,
+        addr: Ipv4Addr,
+    },
     Community(Vec<u32>),
     /// RFC 4456 §8: ORIGINATOR_ID — BGP ID of the original route originator within the AS.
     OriginatorId(Ipv4Addr),
@@ -101,7 +108,10 @@ pub enum PathAttribute {
     /// RFC 6793: AS4_PATH — carries 4-byte ASNs for 2-byte-only peers.
     As4Path(AsPath),
     /// RFC 6793: AS4_AGGREGATOR — carries 4-byte ASN aggregator for 2-byte-only peers.
-    As4Aggregator { asn: u32, addr: Ipv4Addr },
+    As4Aggregator {
+        asn: u32,
+        addr: Ipv4Addr,
+    },
     /// RFC 4760 section 3: MP_REACH_NLRI -- carries IPv6 next-hop and advertised prefixes.
     /// Flags: OPTIONAL | NON-TRANSITIVE (0x80).
     MpReachNlri {
@@ -124,7 +134,11 @@ pub enum PathAttribute {
     /// Prevents route leaks by marking routes that have been sent to a customer.
     OnlyToCustomer(u32),
     /// Unknown attribute — preserved for optional-transitive forwarding.
-    Unknown { flags: u8, type_code: u8, value: Vec<u8> },
+    Unknown {
+        flags: u8,
+        type_code: u8,
+        value: Vec<u8>,
+    },
 }
 
 /// RFC 7606 §2 error handling outcomes for a malformed UPDATE.
@@ -192,10 +206,14 @@ mod tests {
     }
 
     #[test]
-    fn originator_id_type_code_is_9() { assert_eq!(attr_type::ORIGINATOR_ID, 9u8); }
+    fn originator_id_type_code_is_9() {
+        assert_eq!(attr_type::ORIGINATOR_ID, 9u8);
+    }
 
     #[test]
-    fn cluster_list_type_code_is_10() { assert_eq!(attr_type::CLUSTER_LIST, 10u8); }
+    fn cluster_list_type_code_is_10() {
+        assert_eq!(attr_type::CLUSTER_LIST, 10u8);
+    }
 
     #[test]
     fn community_constants_are_correct() {

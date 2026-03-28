@@ -1,23 +1,23 @@
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde::de::{self, Visitor};
-use std::fmt;
-use std::net::{IpAddr, Ipv4Addr};
-use std::net::Ipv6Addr;
+use crate::rpki::types::RpkiPolicy;
 use ipnetwork::Ipv4Network;
 use ipnetwork::Ipv6Network;
-use crate::rpki::types::RpkiPolicy;
+use serde::de::{self, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::fmt;
+use std::net::Ipv6Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 /// RFC 9234 §2 — BGP Role values for route leak prevention.
 /// Used in the BGP Role capability (code 9) and OTC attribute enforcement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BgpRole {
-    Provider  = 0,
-    Rs        = 1,
+    Provider = 0,
+    Rs = 1,
     #[serde(rename = "rs_client")]
-    RsClient  = 2,
-    Customer  = 3,
-    Peer      = 4,
+    RsClient = 2,
+    Customer = 3,
+    Peer = 4,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,7 +158,9 @@ pub struct PeerConfig {
     pub add_path_receive: bool,
 }
 
-fn default_connect_retry_interval() -> u64 { 30 }
+fn default_connect_retry_interval() -> u64 {
+    30
+}
 
 // ── Extended Community hex newtype ────────────────────────────────────────────
 
@@ -191,10 +193,7 @@ impl<'de> Visitor<'de> for ExtCommunityHexVisitor {
         E: de::Error,
     {
         if v.len() != 16 {
-            return Err(E::custom(format!(
-                "expected 16 hex chars, got {}",
-                v.len()
-            )));
+            return Err(E::custom(format!("expected 16 hex chars, got {}", v.len())));
         }
         let mut bytes = [0u8; 8];
         for (i, byte) in bytes.iter_mut().enumerate() {
@@ -267,11 +266,20 @@ pub struct PrefixListV6 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MatchClause {
-    PrefixList { name: String },
-    Community { value: u32 },
-    AsPathContains { substring: String },
+    PrefixList {
+        name: String,
+    },
+    Community {
+        value: u32,
+    },
+    AsPathContains {
+        substring: String,
+    },
     /// Match on Extended Community type and subtype bytes (RFC 4360).
-    ExtCommunity { type_byte: u8, subtype_byte: u8 },
+    ExtCommunity {
+        type_byte: u8,
+        subtype_byte: u8,
+    },
     /// Match on Large Community global_admin and optional local_data fields (RFC 8092).
     LargeCommunity {
         global_admin: u32,
@@ -283,23 +291,47 @@ pub enum MatchClause {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SetAction {
-    LocalPref { value: u32 },
-    NextHop { addr: Ipv4Addr },
-    NextHopV6 { addr: Ipv6Addr },
-    Med { value: u32 },
-    CommunityAdd { values: Vec<u32> },
-    CommunityRemove { values: Vec<u32> },
-    CommunityReplace { values: Vec<u32> },
+    LocalPref {
+        value: u32,
+    },
+    NextHop {
+        addr: Ipv4Addr,
+    },
+    NextHopV6 {
+        addr: Ipv6Addr,
+    },
+    Med {
+        value: u32,
+    },
+    CommunityAdd {
+        values: Vec<u32>,
+    },
+    CommunityRemove {
+        values: Vec<u32>,
+    },
+    CommunityReplace {
+        values: Vec<u32>,
+    },
     /// Replace entire Extended Community attribute with given values.
-    ExtCommunityReplace { values: Vec<ExtCommunityHex> },
+    ExtCommunityReplace {
+        values: Vec<ExtCommunityHex>,
+    },
     /// Add values to the Extended Community attribute (no duplicates).
-    ExtCommunityAdd { values: Vec<ExtCommunityHex> },
+    ExtCommunityAdd {
+        values: Vec<ExtCommunityHex>,
+    },
     /// Replace entire Large Community attribute with given values.
-    LargeCommunityReplace { values: Vec<LargeCommunityConfig> },
+    LargeCommunityReplace {
+        values: Vec<LargeCommunityConfig>,
+    },
     /// Add values to the Large Community attribute (no duplicates).
-    LargeCommunityAdd { values: Vec<LargeCommunityConfig> },
+    LargeCommunityAdd {
+        values: Vec<LargeCommunityConfig>,
+    },
     /// Remove matching entries from the Large Community attribute.
-    LargeCommunityRemove { values: Vec<LargeCommunityConfig> },
+    LargeCommunityRemove {
+        values: Vec<LargeCommunityConfig>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -328,7 +360,9 @@ mod tests {
     fn policy_action_permit_deserializes() {
         let s = r#"action = "permit""#;
         #[derive(Deserialize)]
-        struct Wrapper { action: PolicyAction }
+        struct Wrapper {
+            action: PolicyAction,
+        }
         let w: Wrapper = toml::from_str(s).expect("should deserialize");
         assert_eq!(w.action, PolicyAction::Permit);
     }
@@ -337,7 +371,9 @@ mod tests {
     fn policy_action_deny_deserializes() {
         let s = r#"action = "deny""#;
         #[derive(Deserialize)]
-        struct Wrapper { action: PolicyAction }
+        struct Wrapper {
+            action: PolicyAction,
+        }
         let w: Wrapper = toml::from_str(s).expect("should deserialize");
         assert_eq!(w.action, PolicyAction::Deny);
     }
@@ -363,7 +399,10 @@ le = 24
         assert_eq!(config.prefix_lists[0].name, "MY-LIST");
         assert_eq!(config.prefix_lists[0].entries.len(), 1);
         assert_eq!(config.prefix_lists[0].entries[0].seq, 10);
-        assert_eq!(config.prefix_lists[0].entries[0].action, PolicyAction::Permit);
+        assert_eq!(
+            config.prefix_lists[0].entries[0].action,
+            PolicyAction::Permit
+        );
         assert_eq!(config.prefix_lists[0].entries[0].ge, Some(16));
         assert_eq!(config.prefix_lists[0].entries[0].le, Some(24));
     }
@@ -401,7 +440,10 @@ remote_as = 65001
 inbound_route_map = "MY-MAP"
 "#;
         let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize");
-        assert_eq!(config.peers[0].inbound_route_map, Some("MY-MAP".to_string()));
+        assert_eq!(
+            config.peers[0].inbound_route_map,
+            Some("MY-MAP".to_string())
+        );
     }
 
     #[test]
@@ -416,7 +458,10 @@ remote_as = 65001
 outbound_route_map = "OUT-MAP"
 "#;
         let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize");
-        assert_eq!(config.peers[0].outbound_route_map, Some("OUT-MAP".to_string()));
+        assert_eq!(
+            config.peers[0].outbound_route_map,
+            Some("OUT-MAP".to_string())
+        );
     }
 
     #[test]
@@ -425,7 +470,8 @@ outbound_route_map = "OUT-MAP"
 router_id = "10.0.0.1"
 local_as = 65000
 "#;
-        let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize without policy fields");
+        let config: RouterConfig =
+            toml::from_str(toml_str).expect("should deserialize without policy fields");
         assert!(config.prefix_lists.is_empty());
         assert!(config.route_maps.is_empty());
     }
@@ -472,7 +518,8 @@ local_as = 65000
 address = "10.0.0.2"
 remote_as = 65001
 "#;
-        let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize without policy fields");
+        let config: RouterConfig =
+            toml::from_str(toml_str).expect("should deserialize without policy fields");
         assert_eq!(config.peers[0].inbound_route_map, None);
         assert_eq!(config.peers[0].outbound_route_map, None);
     }
@@ -572,7 +619,7 @@ remote_as = 65001
         if pw.is_empty() {
             return Err("empty password".to_string());
         }
-        if pw.as_bytes().len() > 80 {
+        if pw.len() > 80 {
             return Err("password exceeds 80 bytes".to_string());
         }
         Ok(())
@@ -684,7 +731,8 @@ le = 48
             ge: Option<u8>,
             le: Option<u8>,
         }
-        let w: Wrapper = toml::from_str(toml_str).expect("should deserialize PrefixListEntryV6 fields");
+        let w: Wrapper =
+            toml::from_str(toml_str).expect("should deserialize PrefixListEntryV6 fields");
         assert_eq!(w.seq, 10);
         assert_eq!(w.action, PolicyAction::Permit);
         assert_eq!(w.prefix, "2001:db8::/32".parse::<Ipv6Network>().unwrap());
@@ -698,7 +746,8 @@ le = 48
 router_id = "10.0.0.1"
 local_as = 65000
 "#;
-        let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize without prefix_lists_v6");
+        let config: RouterConfig =
+            toml::from_str(toml_str).expect("should deserialize without prefix_lists_v6");
         assert!(config.prefix_lists_v6.is_empty());
     }
 
@@ -723,7 +772,10 @@ le = 48
         assert_eq!(config.prefix_lists_v6[0].name, "V6-LIST");
         assert_eq!(config.prefix_lists_v6[0].entries.len(), 1);
         assert_eq!(config.prefix_lists_v6[0].entries[0].seq, 10);
-        assert_eq!(config.prefix_lists_v6[0].entries[0].action, PolicyAction::Permit);
+        assert_eq!(
+            config.prefix_lists_v6[0].entries[0].action,
+            PolicyAction::Permit
+        );
         assert_eq!(config.prefix_lists_v6[0].entries[0].ge, Some(32));
         assert_eq!(config.prefix_lists_v6[0].entries[0].le, Some(48));
     }
@@ -733,7 +785,8 @@ le = 48
         let toml_str = r#"type = "next_hop_v6"
 addr = "2001:db8::1"
 "#;
-        let action: SetAction = toml::from_str(toml_str).expect("should deserialize SetAction::NextHopV6");
+        let action: SetAction =
+            toml::from_str(toml_str).expect("should deserialize SetAction::NextHopV6");
         match action {
             SetAction::NextHopV6 { addr } => {
                 assert_eq!(addr, "2001:db8::1".parse::<Ipv6Addr>().unwrap());
@@ -755,7 +808,10 @@ addr = "2001:db8::1"
     fn strict_mode_defaults_to_false() {
         let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001";
         let c: RouterConfig = toml::from_str(toml).unwrap();
-        assert!(!c.peers[0].strict_mode, "strict_mode should default to false");
+        assert!(
+            !c.peers[0].strict_mode,
+            "strict_mode should default to false"
+        );
     }
 
     #[test]
@@ -792,7 +848,10 @@ addr = "2001:db8::1"
     fn ttl_security_defaults_to_false() {
         let toml = "router_id=\"10.0.0.1\"\nlocal_as=65000\n[[peers]]\naddress=\"10.0.0.2\"\nremote_as=65001";
         let c: RouterConfig = toml::from_str(toml).unwrap();
-        assert!(!c.peers[0].ttl_security, "ttl_security should default to false");
+        assert!(
+            !c.peers[0].ttl_security,
+            "ttl_security should default to false"
+        );
     }
 
     #[test]
@@ -817,7 +876,10 @@ ttl_security = true
         assert!(config.peers[0].ttl_security);
         let serialized = toml::to_string_pretty(&config).expect("should serialize");
         let config2: RouterConfig = toml::from_str(&serialized).expect("round-trip deserialize");
-        assert!(config2.peers[0].ttl_security, "ttl_security should survive round-trip");
+        assert!(
+            config2.peers[0].ttl_security,
+            "ttl_security should survive round-trip"
+        );
     }
 
     // ── IpAddr dual-stack PeerConfig tests ──────────────────────────────────
@@ -863,7 +925,8 @@ enable_ipv6 = false
 "#;
         let config: RouterConfig = toml::from_str(toml_str).expect("should deserialize");
         let serialized = toml::to_string_pretty(&config).expect("should serialize");
-        let config2: RouterConfig = toml::from_str(&serialized).expect("should deserialize after round-trip");
+        let config2: RouterConfig =
+            toml::from_str(&serialized).expect("should deserialize after round-trip");
         assert_eq!(config.router_id, config2.router_id);
         assert_eq!(config.local_as, config2.local_as);
         assert_eq!(config.hold_time, config2.hold_time);
@@ -876,10 +939,16 @@ enable_ipv6 = false
     fn ext_community_hex_serialize_produces_hex_string() {
         let ec = ExtCommunityHex([0x00, 0x02, 0x00, 0x00, 0xfd, 0xe8, 0x00, 0x64]);
         #[derive(Serialize, Deserialize)]
-        struct Wrapper { value: ExtCommunityHex }
+        struct Wrapper {
+            value: ExtCommunityHex,
+        }
         let w = Wrapper { value: ec };
         let serialized = toml::to_string_pretty(&w).expect("should serialize");
-        assert!(serialized.contains("00020000fde80064"), "got: {}", serialized);
+        assert!(
+            serialized.contains("00020000fde80064"),
+            "got: {}",
+            serialized
+        );
         let w2: Wrapper = toml::from_str(&serialized).expect("should deserialize after round-trip");
         assert_eq!(w2.value.0, [0x00, 0x02, 0x00, 0x00, 0xfd, 0xe8, 0x00, 0x64]);
     }
@@ -901,8 +970,11 @@ inbound_route_map = "MY-MAP"
         let serialized = toml::to_string_pretty(&config).expect("should serialize");
         let config2: RouterConfig = toml::from_str(&serialized).expect("round-trip deserialize");
         assert_eq!(config2.peers[0].password, Some("secret".to_string()));
-        assert_eq!(config2.peers[0].enable_ipv6, true);
-        assert_eq!(config2.peers[0].inbound_route_map, Some("MY-MAP".to_string()));
+        assert!(config2.peers[0].enable_ipv6);
+        assert_eq!(
+            config2.peers[0].inbound_route_map,
+            Some("MY-MAP".to_string())
+        );
     }
 
     #[test]
@@ -934,7 +1006,10 @@ values = ["00020000fde80064"]
         assert_eq!(config2.route_maps[0].entries[0].seq, 10);
         match &config2.route_maps[0].entries[0].set_actions[0] {
             SetAction::ExtCommunityReplace { values } => {
-                assert_eq!(values[0].0, [0x00, 0x02, 0x00, 0x00, 0xfd, 0xe8, 0x00, 0x64]);
+                assert_eq!(
+                    values[0].0,
+                    [0x00, 0x02, 0x00, 0x00, 0xfd, 0xe8, 0x00, 0x64]
+                );
             }
             _ => panic!("unexpected SetAction variant"),
         }
@@ -946,7 +1021,11 @@ values = ["00020000fde80064"]
         let mut config: RouterConfig = toml::from_str(toml_str).expect("should deserialize");
         config.is_restarting = true;
         let serialized = toml::to_string_pretty(&config).expect("should serialize");
-        assert!(!serialized.contains("is_restarting"), "is_restarting should not appear in serialized output: {}", serialized);
+        assert!(
+            !serialized.contains("is_restarting"),
+            "is_restarting should not appear in serialized output: {}",
+            serialized
+        );
     }
 
     // ── Existing tests ───────────────────────────────────────────────────────
@@ -990,7 +1069,9 @@ hold_time = 30
         // "00020000fde80064" = [0x00, 0x02, 0x00, 0x00, 0xfd, 0xe8, 0x00, 0x64]
         let toml = r#"value = "00020000fde80064""#;
         #[derive(Deserialize)]
-        struct Wrapper { value: ExtCommunityHex }
+        struct Wrapper {
+            value: ExtCommunityHex,
+        }
         let w: Wrapper = toml::from_str(toml).expect("should deserialize");
         assert_eq!(w.value.0, [0x00, 0x02, 0x00, 0x00, 0xfd, 0xe8, 0x00, 0x64]);
     }
@@ -1000,7 +1081,10 @@ hold_time = 30
         // 14 chars — should fail
         let toml = r#"value = "00020000fde800""#;
         #[derive(Deserialize)]
-        struct Wrapper { value: ExtCommunityHex }
+        #[allow(dead_code)]
+        struct Wrapper {
+            value: ExtCommunityHex,
+        }
         let result = toml::from_str::<Wrapper>(toml);
         assert!(result.is_err(), "should fail with wrong length");
     }
@@ -1013,7 +1097,10 @@ subtype_byte = 2
 "#;
         let clause: MatchClause = toml::from_str(toml).expect("should deserialize");
         match clause {
-            MatchClause::ExtCommunity { type_byte, subtype_byte } => {
+            MatchClause::ExtCommunity {
+                type_byte,
+                subtype_byte,
+            } => {
                 assert_eq!(type_byte, 0);
                 assert_eq!(subtype_byte, 2);
             }
@@ -1028,7 +1115,11 @@ global_admin = 65000
 "#;
         let clause: MatchClause = toml::from_str(toml).expect("should deserialize");
         match clause {
-            MatchClause::LargeCommunity { global_admin, local_data_1, local_data_2 } => {
+            MatchClause::LargeCommunity {
+                global_admin,
+                local_data_1,
+                local_data_2,
+            } => {
                 assert_eq!(global_admin, 65000);
                 assert_eq!(local_data_1, None);
                 assert_eq!(local_data_2, None);
@@ -1046,7 +1137,10 @@ values = ["00020000fde80064"]
         match action {
             SetAction::ExtCommunityAdd { values } => {
                 assert_eq!(values.len(), 1);
-                assert_eq!(values[0].0, [0x00, 0x02, 0x00, 0x00, 0xfd, 0xe8, 0x00, 0x64]);
+                assert_eq!(
+                    values[0].0,
+                    [0x00, 0x02, 0x00, 0x00, 0xfd, 0xe8, 0x00, 0x64]
+                );
             }
             _ => panic!("unexpected variant"),
         }

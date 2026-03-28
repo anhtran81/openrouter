@@ -1,6 +1,6 @@
+use crate::config::types::{PolicyAction, PrefixListEntry, PrefixListEntryV6};
 use ipnetwork::Ipv4Network;
 use ipnetwork::Ipv6Network;
-use crate::config::types::{PrefixListEntry, PrefixListEntryV6, PolicyAction};
 
 /// Returns true if `candidate` matches the ge/le constraints and base network of `entry`.
 pub fn entry_matches(entry: &PrefixListEntry, candidate: &Ipv4Network) -> bool {
@@ -10,9 +10,9 @@ pub fn entry_matches(entry: &PrefixListEntry, candidate: &Ipv4Network) -> bool {
     }
     let plen = candidate.prefix();
     match (entry.ge, entry.le) {
-        (None, None)         => plen == entry.prefix.prefix(),
-        (Some(ge), None)     => plen >= ge,
-        (None, Some(le))     => plen <= le,
+        (None, None) => plen == entry.prefix.prefix(),
+        (Some(ge), None) => plen >= ge,
+        (None, Some(le)) => plen <= le,
         (Some(ge), Some(le)) => plen >= ge && plen <= le,
     }
 }
@@ -24,9 +24,9 @@ pub fn entry_matches_v6(entry: &PrefixListEntryV6, candidate: &Ipv6Network) -> b
     }
     let plen = candidate.prefix();
     match (entry.ge, entry.le) {
-        (None, None)         => plen == entry.prefix.prefix(),
-        (Some(ge), None)     => plen >= ge,
-        (None, Some(le))     => plen <= le,
+        (None, None) => plen == entry.prefix.prefix(),
+        (Some(ge), None) => plen >= ge,
+        (None, Some(le)) => plen <= le,
         (Some(ge), Some(le)) => plen >= ge && plen <= le,
     }
 }
@@ -51,7 +51,10 @@ pub fn evaluate_prefix_list_v6(
 /// Evaluate an ordered list of entries against a candidate prefix.
 /// Entries are sorted by seq ascending before evaluation.
 /// Returns Some(PolicyAction) for the first matching entry, or None for implicit deny.
-pub fn evaluate_prefix_list(entries: &[PrefixListEntry], prefix: &Ipv4Network) -> Option<PolicyAction> {
+pub fn evaluate_prefix_list(
+    entries: &[PrefixListEntry],
+    prefix: &Ipv4Network,
+) -> Option<PolicyAction> {
     let mut sorted: Vec<&PrefixListEntry> = entries.iter().collect();
     sorted.sort_by_key(|e| e.seq);
     for entry in sorted {
@@ -67,7 +70,13 @@ mod tests {
     use super::*;
     use crate::config::types::PolicyAction;
 
-    fn make_entry(seq: u32, action: PolicyAction, prefix_str: &str, ge: Option<u8>, le: Option<u8>) -> PrefixListEntry {
+    fn make_entry(
+        seq: u32,
+        action: PolicyAction,
+        prefix_str: &str,
+        ge: Option<u8>,
+        le: Option<u8>,
+    ) -> PrefixListEntry {
         PrefixListEntry {
             seq,
             action,
@@ -77,7 +86,13 @@ mod tests {
         }
     }
 
-    fn make_entry_v6(seq: u32, action: PolicyAction, prefix_str: &str, ge: Option<u8>, le: Option<u8>) -> PrefixListEntryV6 {
+    fn make_entry_v6(
+        seq: u32,
+        action: PolicyAction,
+        prefix_str: &str,
+        ge: Option<u8>,
+        le: Option<u8>,
+    ) -> PrefixListEntryV6 {
         PrefixListEntryV6 {
             seq,
             action,
@@ -99,7 +114,13 @@ mod tests {
     #[test]
     fn v6_ge_le_candidate_within_range_matches() {
         // 2001:db8::/32 ge 32 le 48 — candidate /48 is within
-        let entry = make_entry_v6(10, PolicyAction::Permit, "2001:db8::/32", Some(32), Some(48));
+        let entry = make_entry_v6(
+            10,
+            PolicyAction::Permit,
+            "2001:db8::/32",
+            Some(32),
+            Some(48),
+        );
         let candidate: Ipv6Network = "2001:db8:1::/48".parse().unwrap();
         assert!(entry_matches_v6(&entry, &candidate));
     }
@@ -107,7 +128,13 @@ mod tests {
     #[test]
     fn v6_candidate_outside_network_does_not_match() {
         // 2001:db8::/32 — candidate is in 2001:db9::/32 (different prefix)
-        let entry = make_entry_v6(10, PolicyAction::Permit, "2001:db8::/32", Some(32), Some(48));
+        let entry = make_entry_v6(
+            10,
+            PolicyAction::Permit,
+            "2001:db8::/32",
+            Some(32),
+            Some(48),
+        );
         let candidate: Ipv6Network = "2001:db9::/32".parse().unwrap();
         assert!(!entry_matches_v6(&entry, &candidate));
     }
@@ -115,7 +142,13 @@ mod tests {
     #[test]
     fn v6_candidate_prefix_length_outside_ge_le_does_not_match() {
         // ge 32 le 48 — candidate /64 is too long
-        let entry = make_entry_v6(10, PolicyAction::Permit, "2001:db8::/32", Some(32), Some(48));
+        let entry = make_entry_v6(
+            10,
+            PolicyAction::Permit,
+            "2001:db8::/32",
+            Some(32),
+            Some(48),
+        );
         let candidate: Ipv6Network = "2001:db8:1:1::/64".parse().unwrap();
         assert!(!entry_matches_v6(&entry, &candidate));
     }
@@ -134,18 +167,31 @@ mod tests {
     fn v6_evaluate_returns_first_matching_entry_by_seq() {
         let entries = vec![
             make_entry_v6(20, PolicyAction::Deny, "2001:db8::/32", Some(32), Some(48)),
-            make_entry_v6(10, PolicyAction::Permit, "2001:db8::/32", Some(32), Some(48)),
+            make_entry_v6(
+                10,
+                PolicyAction::Permit,
+                "2001:db8::/32",
+                Some(32),
+                Some(48),
+            ),
         ];
         let candidate: Ipv6Network = "2001:db8:1::/48".parse().unwrap();
         // seq=10 permit fires first
-        assert_eq!(evaluate_prefix_list_v6(&entries, &candidate), Some(PolicyAction::Permit));
+        assert_eq!(
+            evaluate_prefix_list_v6(&entries, &candidate),
+            Some(PolicyAction::Permit)
+        );
     }
 
     #[test]
     fn v6_evaluate_no_match_returns_none() {
-        let entries = vec![
-            make_entry_v6(10, PolicyAction::Permit, "2001:db8::/32", Some(32), Some(48)),
-        ];
+        let entries = vec![make_entry_v6(
+            10,
+            PolicyAction::Permit,
+            "2001:db8::/32",
+            Some(32),
+            Some(48),
+        )];
         // candidate is not in 2001:db8::/32
         let candidate: Ipv6Network = "2001:db9::/32".parse().unwrap();
         assert_eq!(evaluate_prefix_list_v6(&entries, &candidate), None);
@@ -215,15 +261,22 @@ mod tests {
             make_entry(20, PolicyAction::Permit, "10.0.0.0/8", Some(16), Some(24)),
         ];
         let candidate: Ipv4Network = "10.1.0.0/24".parse().unwrap();
-        assert_eq!(evaluate_prefix_list(&entries, &candidate), Some(PolicyAction::Deny));
+        assert_eq!(
+            evaluate_prefix_list(&entries, &candidate),
+            Some(PolicyAction::Deny)
+        );
     }
 
     // Test: evaluate_prefix_list: no matching entries → returns None (implicit deny)
     #[test]
     fn evaluate_no_matching_entries_returns_none() {
-        let entries = vec![
-            make_entry(10, PolicyAction::Permit, "10.0.0.0/8", Some(16), Some(24)),
-        ];
+        let entries = vec![make_entry(
+            10,
+            PolicyAction::Permit,
+            "10.0.0.0/8",
+            Some(16),
+            Some(24),
+        )];
         let candidate: Ipv4Network = "192.168.0.0/24".parse().unwrap();
         assert_eq!(evaluate_prefix_list(&entries, &candidate), None);
     }
@@ -238,6 +291,9 @@ mod tests {
             make_entry(10, PolicyAction::Permit, "10.0.0.0/8", Some(16), Some(24)),
         ];
         let candidate: Ipv4Network = "10.1.0.0/24".parse().unwrap();
-        assert_eq!(evaluate_prefix_list(&entries, &candidate), Some(PolicyAction::Permit));
+        assert_eq!(
+            evaluate_prefix_list(&entries, &candidate),
+            Some(PolicyAction::Permit)
+        );
     }
 }

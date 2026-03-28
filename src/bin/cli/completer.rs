@@ -35,10 +35,7 @@ impl RouterCompleter {
 
         match tokens {
             // Root level
-            [] => filter_candidates(
-                &["clear", "configure", "exit", "show", "write"],
-                partial,
-            ),
+            [] => filter_candidates(&["clear", "configure", "exit", "show", "write"], partial),
             ["show"] => filter_candidates(
                 &["bfd", "bgp", "diff", "ip", "ipv6", "running-config"],
                 partial,
@@ -118,7 +115,11 @@ impl Completer for RouterCompleter {
         };
 
         // Compute span: replace the partial word at cursor
-        let word_start = if at_boundary { pos } else { pos - partial.len() };
+        let word_start = if at_boundary {
+            pos
+        } else {
+            pos - partial.len()
+        };
         let span = Span {
             start: word_start,
             end: pos,
@@ -191,7 +192,10 @@ mod tests {
         let suggestions = suggestion_values(c.complete("show ", 5));
         let mut sorted = suggestions;
         sorted.sort();
-        assert_eq!(sorted, vec!["bfd", "bgp", "diff", "ip", "ipv6", "running-config"]);
+        assert_eq!(
+            sorted,
+            vec!["bfd", "bgp", "diff", "ip", "ipv6", "running-config"]
+        );
     }
 
     #[test]

@@ -1,5 +1,5 @@
+use socket2::Socket;
 use std::os::unix::io::AsRawFd;
-use socket2::{Domain, Protocol, Socket, Type};
 
 // ============================================================================
 // Kernel socket option constants (Linux)
@@ -110,6 +110,7 @@ pub(crate) fn set_gtsm_options_v6(socket: &Socket) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use socket2::{Domain, Protocol, Type};
 
     /// Verify set_gtsm_options_v4 calls setsockopt on an IPv4 socket without error.
     /// Requires CAP_NET_ADMIN or root (IP_MINTTL requires privilege on some kernels).
@@ -120,11 +121,7 @@ mod tests {
         let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))
             .expect("failed to create IPv4 socket");
         let result = set_gtsm_options_v4(&socket);
-        assert!(
-            result.is_ok(),
-            "set_gtsm_options_v4 failed: {:?}",
-            result
-        );
+        assert!(result.is_ok(), "set_gtsm_options_v4 failed: {:?}", result);
     }
 
     /// Verify set_gtsm_options_v6 calls setsockopt on an IPv6 socket without error.
@@ -136,11 +133,7 @@ mod tests {
         let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))
             .expect("failed to create IPv6 socket");
         let result = set_gtsm_options_v6(&socket);
-        assert!(
-            result.is_ok(),
-            "set_gtsm_options_v6 failed: {:?}",
-            result
-        );
+        assert!(result.is_ok(), "set_gtsm_options_v6 failed: {:?}", result);
     }
 
     /// Verify that the GTSM constants match the expected kernel values.
@@ -149,6 +142,9 @@ mod tests {
     fn gtsm_constants_have_correct_values() {
         assert_eq!(IP_TTL, 2, "IP_TTL should be 2 (linux/in.h)");
         assert_eq!(IP_MINTTL, 21, "IP_MINTTL should be 21 (linux/in.h)");
-        assert_eq!(IPV6_MINHOPCOUNT, 73, "IPV6_MINHOPCOUNT should be 73 (linux/in6.h)");
+        assert_eq!(
+            IPV6_MINHOPCOUNT, 73,
+            "IPV6_MINHOPCOUNT should be 73 (linux/in6.h)"
+        );
     }
 }

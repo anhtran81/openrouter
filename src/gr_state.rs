@@ -41,9 +41,15 @@ mod tests {
         std::fs::write(GR_STATE_PATH, b"restarting\n").unwrap();
 
         let result = detect_restart();
-        assert!(result, "detect_restart must return true when state file exists");
+        assert!(
+            result,
+            "detect_restart must return true when state file exists"
+        );
         // File should be removed after detection
-        assert!(!std::path::Path::new(GR_STATE_PATH).exists(), "state file must be removed after detection");
+        assert!(
+            !std::path::Path::new(GR_STATE_PATH).exists(),
+            "state file must be removed after detection"
+        );
     }
 
     #[test]
@@ -51,6 +57,9 @@ mod tests {
         // Ensure no state file
         let _ = std::fs::remove_file(GR_STATE_PATH);
         let result = detect_restart();
-        assert!(!result, "detect_restart must return false when state file is absent");
+        assert!(
+            !result,
+            "detect_restart must return false when state file is absent"
+        );
     }
 }

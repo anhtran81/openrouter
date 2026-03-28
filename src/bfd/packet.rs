@@ -81,7 +81,8 @@ impl BfdPacket {
         let your_discriminator = u32::from_be_bytes([buf[8], buf[9], buf[10], buf[11]]);
         let desired_min_tx_interval = u32::from_be_bytes([buf[12], buf[13], buf[14], buf[15]]);
         let required_min_rx_interval = u32::from_be_bytes([buf[16], buf[17], buf[18], buf[19]]);
-        let required_min_echo_rx_interval = u32::from_be_bytes([buf[20], buf[21], buf[22], buf[23]]);
+        let required_min_echo_rx_interval =
+            u32::from_be_bytes([buf[20], buf[21], buf[22], buf[23]]);
         Some(Self {
             version,
             diag,
@@ -133,8 +134,14 @@ mod tests {
         assert_eq!(decoded.my_discriminator, pkt.my_discriminator);
         assert_eq!(decoded.your_discriminator, pkt.your_discriminator);
         assert_eq!(decoded.desired_min_tx_interval, pkt.desired_min_tx_interval);
-        assert_eq!(decoded.required_min_rx_interval, pkt.required_min_rx_interval);
-        assert_eq!(decoded.required_min_echo_rx_interval, pkt.required_min_echo_rx_interval);
+        assert_eq!(
+            decoded.required_min_rx_interval,
+            pkt.required_min_rx_interval
+        );
+        assert_eq!(
+            decoded.required_min_echo_rx_interval,
+            pkt.required_min_echo_rx_interval
+        );
     }
 
     #[test]
@@ -143,7 +150,10 @@ mod tests {
         let encoded = pkt.encode();
         // 20-byte buffer — too short
         let result = BfdPacket::decode(&encoded[..20]);
-        assert!(result.is_none(), "should reject buffer shorter than 24 bytes");
+        assert!(
+            result.is_none(),
+            "should reject buffer shorter than 24 bytes"
+        );
     }
 
     #[test]

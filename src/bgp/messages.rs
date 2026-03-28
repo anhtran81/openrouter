@@ -1,5 +1,7 @@
+use crate::bgp::capabilities::{
+    encode_capabilities, parse_capabilities, Capability, CapabilityError,
+};
 use std::net::Ipv4Addr;
-use crate::bgp::capabilities::{Capability, CapabilityError, encode_capabilities, parse_capabilities};
 
 pub const BGP_MARKER: [u8; 16] = [0xFF; 16];
 pub const BGP_HEADER_LEN: usize = 19;
@@ -28,17 +30,29 @@ pub struct RouteRefreshMessage {
 impl RouteRefreshMessage {
     /// Normal Route Refresh for IPv4 unicast (AFI=1, subtype=0, SAFI=1).
     pub fn ipv4_unicast() -> Self {
-        Self { afi: 1, subtype: 0, safi: 1 }
+        Self {
+            afi: 1,
+            subtype: 0,
+            safi: 1,
+        }
     }
 
     /// Beginning of Route Refresh (BoRR) marker — RFC 7313.
     pub fn borr() -> Self {
-        Self { afi: 1, subtype: 1, safi: 1 }
+        Self {
+            afi: 1,
+            subtype: 1,
+            safi: 1,
+        }
     }
 
     /// End of Route Refresh (EoRR) marker — RFC 7313.
     pub fn eorr() -> Self {
-        Self { afi: 1, subtype: 2, safi: 1 }
+        Self {
+            afi: 1,
+            subtype: 2,
+            safi: 1,
+        }
     }
 
     /// Encode to 4-byte wire format: AFI (big-endian, 2 bytes), subtype (1 byte), SAFI (1 byte).
@@ -67,7 +81,7 @@ impl RouteRefreshMessage {
 #[derive(Debug, Clone, PartialEq)]
 pub enum BgpMessage {
     Open(OpenMessage),
-    Update(Vec<u8>),             // opaque in Phase 1 — Phase 2 will parse UPDATE body
+    Update(Vec<u8>), // opaque in Phase 1 — Phase 2 will parse UPDATE body
     Keepalive,
     Notification(NotificationMessage),
     RouteRefresh(RouteRefreshMessage),
@@ -99,8 +113,12 @@ impl BgpMessage {
             MSG_TYPE_OPEN => Ok(BgpMessage::Open(OpenMessage::decode(payload)?)),
             MSG_TYPE_UPDATE => Ok(BgpMessage::Update(payload.to_vec())),
             MSG_TYPE_KEEPALIVE => Ok(BgpMessage::Keepalive),
-            MSG_TYPE_NOTIFICATION => Ok(BgpMessage::Notification(NotificationMessage::decode(payload)?)),
-            MSG_TYPE_ROUTE_REFRESH => Ok(BgpMessage::RouteRefresh(RouteRefreshMessage::decode(payload)?)),
+            MSG_TYPE_NOTIFICATION => Ok(BgpMessage::Notification(NotificationMessage::decode(
+                payload,
+            )?)),
+            MSG_TYPE_ROUTE_REFRESH => Ok(BgpMessage::RouteRefresh(RouteRefreshMessage::decode(
+                payload,
+            )?)),
             unknown => Err(BgpMessageError::UnknownType(unknown)),
         }
     }
@@ -108,10 +126,10 @@ impl BgpMessage {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenMessage {
-    pub version: u8,       // must be 4
-    pub my_as: u16,        // 2-byte wire field; use AS_TRANS if local_as > 65535
-    pub hold_time: u16,    // seconds
-    pub bgp_id: Ipv4Addr,  // router identifier
+    pub version: u8,      // must be 4
+    pub my_as: u16,       // 2-byte wire field; use AS_TRANS if local_as > 65535
+    pub hold_time: u16,   // seconds
+    pub bgp_id: Ipv4Addr, // router identifier
     pub capabilities: Vec<Capability>,
 }
 
@@ -124,7 +142,11 @@ impl OpenMessage {
     ) -> Self {
         Self {
             version: 4,
-            my_as: if local_as > 65535 { AS_TRANS } else { local_as as u16 },
+            my_as: if local_as > 65535 {
+                AS_TRANS
+            } else {
+                local_as as u16
+            },
             hold_time,
             bgp_id,
             capabilities,
@@ -194,27 +216,48 @@ pub struct NotificationMessage {
 impl NotificationMessage {
     /// Error code 4 = Hold Timer Expired (RFC 4271 §4.5)
     pub fn hold_timer_expired() -> Self {
-        Self { error_code: 4, error_subcode: 0, data: vec![] }
+        Self {
+            error_code: 4,
+            error_subcode: 0,
+            data: vec![],
+        }
     }
 
     /// Error code 8 = Send Hold Timer Expired (RFC 9687 §5.1)
     pub fn send_hold_timer_expired() -> Self {
-        Self { error_code: 8, error_subcode: 0, data: vec![] }
+        Self {
+            error_code: 8,
+            error_subcode: 0,
+            data: vec![],
+        }
     }
 
     /// Error code 6, subcode 4 = Administrative Reset (RFC 4271 Cease)
     pub fn cease() -> Self {
-        Self { error_code: 6, error_subcode: 4, data: vec![] }
+        Self {
+            error_code: 6,
+            error_subcode: 4,
+            data: vec![],
+        }
     }
 
     /// Error code 5, subcode N = FSM error with RFC 6608 subcode
     pub fn fsm_error(subcode: u8) -> Self {
-        Self { error_code: 5, error_subcode: subcode, data: vec![] }
+        Self {
+            error_code: 5,
+            error_subcode: subcode,
+            data: vec![],
+        }
     }
 
     /// RFC 8538: Hard Reset — error code 6, subcode 6 (Cease / Hard Reset).
+    #[allow(dead_code)]
     pub fn hard_reset() -> Self {
-        Self { error_code: 6, error_subcode: 6, data: vec![] }
+        Self {
+            error_code: 6,
+            error_subcode: 6,
+            data: vec![],
+        }
     }
 
     /// Returns true if this NOTIFICATION is a Hard Reset (RFC 8538: code=6, subcode=6).
@@ -224,14 +267,22 @@ impl NotificationMessage {
 
     /// RFC 9384: BFD Down — error code 6 (Cease), subcode 10.
     pub fn bfd_down() -> Self {
-        Self { error_code: 6, error_subcode: 10, data: vec![] }
+        Self {
+            error_code: 6,
+            error_subcode: 10,
+            data: vec![],
+        }
     }
 
     /// RFC 9234 §5: Role Mismatch — error code 2 (OPEN Message Error), subcode 11.
     /// Sent when the received BGP Role capability value is incompatible with the local role.
     /// Only used when strict_mode = true on either end.
     pub fn role_mismatch() -> Self {
-        Self { error_code: 2, error_subcode: 11, data: vec![] }
+        Self {
+            error_code: 2,
+            error_subcode: 11,
+            data: vec![],
+        }
     }
 
     /// RFC 9003: Administrative Shutdown with optional UTF-8 reason.
@@ -251,10 +302,15 @@ impl NotificationMessage {
         let mut data = Vec::with_capacity(1 + len);
         data.push(len as u8);
         data.extend_from_slice(&bytes[..len]);
-        Self { error_code: 6, error_subcode: 2, data }
+        Self {
+            error_code: 6,
+            error_subcode: 2,
+            data,
+        }
     }
 
     /// RFC 9003: Administrative Reset with optional UTF-8 reason (subcode 4).
+    #[allow(dead_code)]
     pub fn administrative_reset_with_reason(reason: &str) -> Self {
         let mut msg = Self::administrative_shutdown_with_reason(reason);
         msg.error_subcode = 4;
@@ -264,11 +320,19 @@ impl NotificationMessage {
     /// RFC 9003: Decode shutdown reason from Cease NOTIFICATION data.
     /// Returns Some(reason) if error_code=6, subcode in {2,4}, data has valid length+UTF-8.
     pub fn shutdown_reason(&self) -> Option<String> {
-        if self.error_code != 6 { return None; }
-        if self.error_subcode != 2 && self.error_subcode != 4 { return None; }
-        if self.data.is_empty() { return None; }
+        if self.error_code != 6 {
+            return None;
+        }
+        if self.error_subcode != 2 && self.error_subcode != 4 {
+            return None;
+        }
+        if self.data.is_empty() {
+            return None;
+        }
         let reason_len = self.data[0] as usize;
-        if self.data.len() < 1 + reason_len { return None; }
+        if self.data.len() < 1 + reason_len {
+            return None;
+        }
         std::str::from_utf8(&self.data[1..1 + reason_len])
             .ok()
             .map(|s| s.to_string())
@@ -379,7 +443,11 @@ mod tests {
     #[test]
     fn keepalive_encodes_to_19_bytes() {
         let encoded = BgpMessage::Keepalive.encode();
-        assert_eq!(encoded.len(), 19, "KEEPALIVE message must be exactly 19 bytes (header only)");
+        assert_eq!(
+            encoded.len(),
+            19,
+            "KEEPALIVE message must be exactly 19 bytes (header only)"
+        );
     }
 
     #[test]
@@ -461,27 +529,58 @@ mod tests {
         let notif = NotificationMessage::hard_reset();
         assert_eq!(notif.error_code, 6);
         assert_eq!(notif.error_subcode, 6);
-        assert!(notif.is_hard_reset(), "hard_reset() must be detected by is_hard_reset()");
+        assert!(
+            notif.is_hard_reset(),
+            "hard_reset() must be detected by is_hard_reset()"
+        );
 
         // cease() (6, 4) must NOT be detected as hard reset
         let cease = NotificationMessage::cease();
-        assert!(!cease.is_hard_reset(), "cease() (6,4) must not be detected as hard reset");
+        assert!(
+            !cease.is_hard_reset(),
+            "cease() (6,4) must not be detected as hard reset"
+        );
 
         // hold_timer_expired (4, 0) must NOT be detected as hard reset
         let hold = NotificationMessage::hold_timer_expired();
-        assert!(!hold.is_hard_reset(), "hold_timer_expired (4,0) must not be detected as hard reset");
+        assert!(
+            !hold.is_hard_reset(),
+            "hold_timer_expired (4,0) must not be detected as hard reset"
+        );
 
         // (2, 6) OPEN Error: Unacceptable Hold Time must NOT be detected as hard reset
-        let open_err = NotificationMessage { error_code: 2, error_subcode: 6, data: vec![] };
-        assert!(!open_err.is_hard_reset(), "(2,6) must not be detected as hard reset");
+        let open_err = NotificationMessage {
+            error_code: 2,
+            error_subcode: 6,
+            data: vec![],
+        };
+        assert!(
+            !open_err.is_hard_reset(),
+            "(2,6) must not be detected as hard reset"
+        );
     }
 
     #[test]
     fn notification_is_hard_reset_checks_both_code_and_subcode() {
         // Only (6, 6) is Hard Reset — not (6, anything_else) or (anything_else, 6)
-        assert!(NotificationMessage { error_code: 6, error_subcode: 6, data: vec![] }.is_hard_reset());
-        assert!(!NotificationMessage { error_code: 6, error_subcode: 5, data: vec![] }.is_hard_reset());
-        assert!(!NotificationMessage { error_code: 5, error_subcode: 6, data: vec![] }.is_hard_reset());
+        assert!(NotificationMessage {
+            error_code: 6,
+            error_subcode: 6,
+            data: vec![]
+        }
+        .is_hard_reset());
+        assert!(!NotificationMessage {
+            error_code: 6,
+            error_subcode: 5,
+            data: vec![]
+        }
+        .is_hard_reset());
+        assert!(!NotificationMessage {
+            error_code: 5,
+            error_subcode: 6,
+            data: vec![]
+        }
+        .is_hard_reset());
     }
 
     // ── RFC 9003 Shutdown Communication tests ─────────────────────────────────
@@ -494,7 +593,10 @@ mod tests {
         // data[0] = length byte = 18, followed by "maintenance window" bytes
         assert_eq!(msg.data[0], 18u8);
         assert_eq!(&msg.data[1..], b"maintenance window");
-        assert_eq!(msg.shutdown_reason(), Some("maintenance window".to_string()));
+        assert_eq!(
+            msg.shutdown_reason(),
+            Some("maintenance window".to_string())
+        );
     }
 
     #[test]
@@ -522,7 +624,11 @@ mod tests {
     #[test]
     fn test_shutdown_reason_malformed() {
         // data claims reason_len=10 but only 1 byte present — return None
-        let msg = NotificationMessage { error_code: 6, error_subcode: 2, data: vec![10] };
+        let msg = NotificationMessage {
+            error_code: 6,
+            error_subcode: 2,
+            data: vec![10],
+        };
         assert_eq!(msg.shutdown_reason(), None);
     }
 
@@ -558,7 +664,11 @@ mod tests {
         // data with invalid UTF-8 after length byte — should return None
         let mut data = vec![3u8]; // claims 3 bytes
         data.extend_from_slice(&[0xFF, 0xFE, 0xFD]); // invalid UTF-8
-        let msg = NotificationMessage { error_code: 6, error_subcode: 2, data };
+        let msg = NotificationMessage {
+            error_code: 6,
+            error_subcode: 2,
+            data,
+        };
         assert_eq!(msg.shutdown_reason(), None);
     }
 
@@ -567,9 +677,18 @@ mod tests {
     #[test]
     fn role_mismatch_has_error_code_2_subcode_11() {
         let notif = NotificationMessage::role_mismatch();
-        assert_eq!(notif.error_code, 2, "role_mismatch should have error_code=2 (OPEN Message Error)");
-        assert_eq!(notif.error_subcode, 11, "role_mismatch should have error_subcode=11 (Role Mismatch)");
-        assert!(notif.data.is_empty(), "role_mismatch should have empty data");
+        assert_eq!(
+            notif.error_code, 2,
+            "role_mismatch should have error_code=2 (OPEN Message Error)"
+        );
+        assert_eq!(
+            notif.error_subcode, 11,
+            "role_mismatch should have error_subcode=11 (Role Mismatch)"
+        );
+        assert!(
+            notif.data.is_empty(),
+            "role_mismatch should have empty data"
+        );
     }
 
     #[test]

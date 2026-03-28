@@ -8,9 +8,17 @@ pub struct PathIdAllocator {
     counters: HashMap<(SocketAddr, u16, u8), u32>,
 }
 
+impl Default for PathIdAllocator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PathIdAllocator {
     pub fn new() -> Self {
-        Self { counters: HashMap::new() }
+        Self {
+            counters: HashMap::new(),
+        }
     }
 
     /// Returns the next path ID for this (peer, AFI, SAFI) tuple.

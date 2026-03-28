@@ -1,7 +1,7 @@
+use crate::rib::types::Route;
+use ipnetwork::Ipv4Network;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
-use ipnetwork::Ipv4Network;
-use crate::rib::types::Route;
 
 /// Stores per-peer received routes (Adj-RIB-In per RFC 4271 §3.2).
 ///
@@ -12,9 +12,17 @@ pub struct AdjRibIn {
     tables: HashMap<SocketAddr, HashMap<(Ipv4Addr, u8, u32), Route>>,
 }
 
+impl Default for AdjRibIn {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AdjRibIn {
     pub fn new() -> Self {
-        Self { tables: HashMap::new() }
+        Self {
+            tables: HashMap::new(),
+        }
     }
 
     /// Insert or replace the route for (peer, prefix) using path_id=0.
@@ -25,8 +33,14 @@ impl AdjRibIn {
 
     /// Insert a route keyed by (peer, prefix, path_id).
     /// For Add-Path peers, different path_ids store independent routes for the same prefix.
-    pub fn insert_with_path_id(&mut self, peer: SocketAddr, prefix: Ipv4Network, path_id: u32, route: Route) {
-        let peer_table = self.tables.entry(peer).or_insert_with(HashMap::new);
+    pub fn insert_with_path_id(
+        &mut self,
+        peer: SocketAddr,
+        prefix: Ipv4Network,
+        path_id: u32,
+        route: Route,
+    ) {
+        let peer_table = self.tables.entry(peer).or_default();
         peer_table.insert((prefix.network(), prefix.prefix(), path_id), route);
     }
 
@@ -50,9 +64,8 @@ impl AdjRibIn {
         if let Some(peer_table) = self.tables.get_mut(&peer) {
             let net = prefix.network();
             let len = prefix.prefix();
-            peer_table.retain(|(addr, prefix_len, _path_id), _| {
-                !(*addr == net && *prefix_len == len)
-            });
+            peer_table
+                .retain(|(addr, prefix_len, _path_id), _| !(*addr == net && *prefix_len == len));
         }
     }
 
@@ -79,8 +92,8 @@ impl AdjRibIn {
             Some(table) => table
                 .iter()
                 .map(|((addr, len, path_id), route)| {
-                    let prefix = Ipv4Network::new(*addr, *len)
-                        .expect("stored key is always a valid prefix");
+                    let prefix =
+                        Ipv4Network::new(*addr, *len).expect("stored key is always a valid prefix");
                     (prefix, *path_id, route)
                 })
                 .collect(),
@@ -126,7 +139,8 @@ impl AdjRibIn {
 
     /// Count stale routes for a peer (observability / testing).
     pub fn stale_count_for_peer(&self, peer: SocketAddr) -> usize {
-        self.tables.get(&peer)
+        self.tables
+            .get(&peer)
             .map(|t| t.values().filter(|r| r.is_stale).count())
             .unwrap_or(0)
     }
@@ -137,8 +151,8 @@ impl AdjRibIn {
         let mut result = Vec::new();
         for (peer, table) in &self.tables {
             for ((addr, len, _path_id), route) in table {
-                let prefix = Ipv4Network::new(*addr, *len)
-                    .expect("stored key is always a valid prefix");
+                let prefix =
+                    Ipv4Network::new(*addr, *len).expect("stored key is always a valid prefix");
                 result.push((*peer, prefix, route.clone()));
             }
         }
@@ -148,15 +162,18 @@ impl AdjRibIn {
     /// Iterate all routes mutably, yielding (prefix, &mut Route) for each entry.
     /// Used by RPKI re-validation to update rpki_validity in place.
     /// Returns the set of prefixes whose rpki_validity changed.
-    pub fn update_rpki_validity<F>(&mut self, mut update_fn: F) -> std::collections::HashSet<Ipv4Network>
+    pub fn update_rpki_validity<F>(
+        &mut self,
+        mut update_fn: F,
+    ) -> std::collections::HashSet<Ipv4Network>
     where
         F: FnMut(Ipv4Network, &mut Route) -> bool,
     {
         let mut changed = std::collections::HashSet::new();
         for table in self.tables.values_mut() {
             for ((addr, len, _path_id), route) in table.iter_mut() {
-                let prefix = Ipv4Network::new(*addr, *len)
-                    .expect("stored key is always a valid prefix");
+                let prefix =
+                    Ipv4Network::new(*addr, *len).expect("stored key is always a valid prefix");
                 if update_fn(prefix, route) {
                     changed.insert(prefix);
                 }
@@ -169,11 +186,11 @@ impl AdjRibIn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rib::types::{Route, RouteSource, PeerInfo};
+    use crate::rib::types::{PeerInfo, Route, RouteSource};
+    use ipnetwork::Ipv4Network;
     use std::net::{Ipv4Addr, SocketAddr};
     use std::str::FromStr;
     use std::time::Instant;
-    use ipnetwork::Ipv4Network;
 
     fn peer_a() -> SocketAddr {
         SocketAddr::from_str("10.0.0.1:179").unwrap()
@@ -206,10 +223,10 @@ mod tests {
                 peer_supports_enhanced_route_refresh: false,
                 peer_supports_ipv6_unicast: false,
                 peer_bgp_role: None,
-            peer_add_path_send_ipv4: false,
-            peer_add_path_recv_ipv4: false,
-            peer_add_path_send_ipv6: false,
-            peer_add_path_recv_ipv6: false,
+                peer_add_path_send_ipv4: false,
+                peer_add_path_recv_ipv4: false,
+                peer_add_path_send_ipv6: false,
+                peer_add_path_recv_ipv6: false,
             },
             received_at: Instant::now(),
             is_stale: false,
@@ -407,7 +424,11 @@ mod tests {
         rib.insert_with_path_id(peer_a(), prefix, 1, make_route(peer_a(), prefix));
         rib.insert_with_path_id(peer_a(), prefix, 2, make_route(peer_a(), prefix));
         let routes = rib.routes_for_prefix(&prefix);
-        assert_eq!(routes.len(), 2, "Two distinct paths stored for same prefix with different path_ids");
+        assert_eq!(
+            routes.len(),
+            2,
+            "Two distinct paths stored for same prefix with different path_ids"
+        );
     }
 
     #[test]
@@ -431,7 +452,10 @@ mod tests {
         rib.insert_with_path_id(peer_a(), prefix, 3, make_route(peer_a(), prefix));
         rib.withdraw_all_paths(peer_a(), &prefix);
         let routes = rib.routes_for_prefix(&prefix);
-        assert!(routes.is_empty(), "All path_ids removed by withdraw_all_paths");
+        assert!(
+            routes.is_empty(),
+            "All path_ids removed by withdraw_all_paths"
+        );
     }
 
     #[test]
@@ -465,7 +489,8 @@ mod tests {
         rib.insert_with_path_id(peer_a(), prefix, 2, make_route(peer_a(), prefix));
         let routes = rib.peer_routes(peer_a());
         assert_eq!(routes.len(), 2);
-        let path_ids: std::collections::HashSet<u32> = routes.iter().map(|(_, pid, _)| *pid).collect();
+        let path_ids: std::collections::HashSet<u32> =
+            routes.iter().map(|(_, pid, _)| *pid).collect();
         assert!(path_ids.contains(&1));
         assert!(path_ids.contains(&2));
     }
