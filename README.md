@@ -89,6 +89,7 @@ OpenRouter is built as a set of async Tokio actors communicating over bounded ch
 - **Rust** (stable toolchain) — `rustup install stable`
 - **protoc** (Protocol Buffers compiler) — `sudo apt-get install protobuf-compiler`
 - **Linux** — required for rtnetlink, TCP_MD5SIG, and IP_MINTTL syscalls
+- **Docker** + [**Containerlab**](https://containerlab.dev/install/) — for running lab topologies
 
 ### Build from Source
 
@@ -98,19 +99,43 @@ cd openrouter
 cargo build --release
 ```
 
-### Run
+### Install from Git
+
+```bash
+cargo install --git https://github.com/anhtran81/openrouter --bin openrouter
+```
+
+### Run with Containerlab
+
+The fastest way to see OpenRouter in action is the ISP lab topology — OpenRouter peers with 3 FRR routers, a route reflector, and a BIRD instance:
+
+```bash
+# Build and place binary
+cargo build --release
+cp target/release/openrouter labs/openrouter-binary
+
+# Deploy the 6-node topology
+sudo clab deploy -t labs/topology.clab.yml
+
+# Verify BGP sessions from the FRR side
+sudo docker exec clab-openrouter-isp-frr-1 vtysh -c "show bgp summary"
+
+# Run the full integration test suite
+sudo bash labs/run-tests.sh
+
+# Tear down when done
+sudo clab destroy -t labs/topology.clab.yml --cleanup
+```
+
+See [labs/README.md](labs/README.md) for the full topology diagram, IP assignments, and all available test suites (auth, graceful restart, IPv6).
+
+### Run Standalone
 
 ```bash
 sudo ./target/release/openrouter --config examples/ebgp-basic.toml
 ```
 
 `sudo` (or `CAP_NET_ADMIN`) is required for FIB route installation via netlink.
-
-### Install from Git
-
-```bash
-cargo install --git https://github.com/anhtran81/openrouter --bin openrouter
-```
 
 ## Example Configurations
 
@@ -128,7 +153,16 @@ See [examples/](examples/) for the full annotated configs.
 cargo test --all
 ```
 
-The test suite has 680+ unit and integration tests covering FSM state transitions, attribute parsing, policy evaluation, RIB pipeline, graceful restart, IPv6 MP-BGP, BFD, RPKI validation, and more.
+1400+ unit and integration tests covering FSM state transitions, attribute parsing, policy evaluation, RIB pipeline, graceful restart, IPv6 MP-BGP, BFD, RPKI validation, and more.
+
+### Lab Topologies
+
+| Topology | File | Description |
+|----------|------|-------------|
+| ISP Core | `labs/topology.clab.yml` | 5 peers (3 FRR + 1 RR + 1 BIRD), eBGP + iBGP route reflection |
+| Auth | `labs/topology-auth.clab.yml` | TCP-MD5 auth with correct/missing/wrong password peers |
+| Graceful Restart | `labs/topology-gr.clab.yml` | GR helper + restarting speaker with FRR and BIRD |
+| IPv6 | `labs/topology-ipv6.clab.yml` | Dual-stack MP-BGP with FRR, BIRD, and Cisco XRd |
 
 ## License
 

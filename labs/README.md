@@ -147,3 +147,13 @@ grpcurl -plaintext -d '{"router_id": "192.168.0.1", "local_as": 65000}' \
 
 Without `management_addr` in the config, the gRPC server is disabled and TST-04 gRPC assertions
 will fail.
+
+## Other Lab Topologies
+
+| Topology | Deploy | Test |
+|----------|--------|------|
+| TCP-MD5 Auth | `sudo clab deploy -t labs/topology-auth.clab.yml` | `sudo bash labs/run-tests-auth.sh` |
+| Graceful Restart | `sudo clab deploy -t labs/topology-gr.clab.yml` | `sudo bash labs/run-tests-gr.sh` |
+| IPv6 / MP-BGP | `sudo clab deploy -t labs/topology-ipv6.clab.yml` | `sudo bash labs/run-tests-ipv6.sh` |
+
+Each topology requires the binary at `labs/openrouter-binary` (same build step as above).
