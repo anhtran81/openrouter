@@ -54,7 +54,24 @@ None deferred — all proposed features included in v3.0.
 
 ## Traceability
 
-<!-- Filled by roadmapper -->
-
 | REQ-ID | Phase | Plan |
 |--------|-------|------|
+| HYGIENE-01 | Phase 30 | TBD |
+| HYGIENE-02 | Phase 30 | TBD |
+| HYGIENE-03 | Phase 30 | TBD |
+| HYGIENE-04 | Phase 30 | TBD |
+| QUALITY-01 | Phase 30 | TBD |
+| QUALITY-02 | Phase 30 | TBD |
+| QUALITY-03 | Phase 30 | TBD |
+| QUALITY-04 | Phase 30 | TBD |
+| CI-01 | Phase 31 | TBD |
+| CI-02 | Phase 31 | TBD |
+| DOCS-01 | Phase 32 | TBD |
+| DOCS-02 | Phase 32 | TBD |
+| DOCS-03 | Phase 32 | TBD |
+| DOCS-04 | Phase 32 | TBD |
+| PKG-01 | Phase 32 | TBD |
+| PKG-02 | Phase 32 | TBD |
+| PKG-03 | Phase 32 | TBD |
+| CI-03 | Phase 33 | TBD |
+| PKG-04 | Phase 33 | TBD |
