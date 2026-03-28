@@ -1,450 +1,328 @@
 # Pitfalls Research
 
-**Domain:** Adding RPKI/ROV, Add-Path, BGP Roles/OTC, GTSM, and Shutdown Communication to existing Rust BGP router (v2.3)
-**Researched:** 2026-03-23
-**Confidence:** HIGH (RFC text verified for all five features, FRR/BIRD interop issues reviewed, codebase inspected directly for integration points)
+**Domain:** GitHub publishing readiness — adding CI, packaging, documentation, and repo hygiene to an existing private Rust networking project
+**Researched:** 2026-03-28
+**Confidence:** HIGH (project structure inspected directly; tracked files audited via `git ls-files`; web research verified against cargo/GitHub documentation)
 
 ---
 
 ## Critical Pitfalls
 
-### Pitfall 1: RPKI "Fail Open" Not Implemented — Invalid Routes Accepted When RTR Disconnects
+### Pitfall 1: Compiled Binary Tracked in Git
 
 **What goes wrong:**
-When the RTR connection to the RPKI validator drops (validator restart, network partition, crash), the VRP table becomes stale. If the implementation treats a disconnected RTR session as "no data" and falls through to accepting all routes unchecked, it silently disables ROV. If it treats disconnected RTR as "block all unknown routes", it incorrectly drops routes whose ROAs haven't expired yet. RFC 8210 §7 specifies explicit behavior: the router should retain the last-received VRP table and continue validating against it until the cache reconnects or the cache's configured expiry is exceeded.
-
-The RPKI standard is designed to "fail open": if no valid VRPs are available for a prefix, the validation state is `NotFound` (not `Invalid`), and `NotFound` routes should still be accepted per RFC 7115. Dropping all routes on RTR disconnection would black-hole traffic for the ~35% of prefixes that currently have ROAs.
+`labs/openrouter-binary` (9 MB ELF binary) is currently tracked by git (`git ls-files` confirms it). When the repo goes public, GitHub will serve this binary to anyone who clones the repo. This is not a security issue, but it signals amateur practice, inflates repo size permanently (git history is immutable), and breaks the narrative that users should build from source or use GitHub Releases artifacts. Any future clone downloads 9 MB of stale binary before the user builds anything.
 
 **Why it happens:**
-Clearing the VRP table on RTR disconnection is the simplest state management: "if we have no fresh data, empty the cache." This feels conservative (safe default) but is actually the wrong behavior — it degrades ROV to a binary on/off rather than a graceful staleness handler.
+The binary was placed in `labs/` alongside configuration files for Containerlab. The `.gitignore` only excludes `/target/` (the Rust build directory), not `labs/openrouter-binary`. When `git add .` was run, the binary was staged and committed without a deliberate decision.
 
 **How to avoid:**
-The RTR client actor must maintain two states independently:
-1. `VrpTable`: the last successfully received set of VRPs, retained indefinitely until replaced by a fresh full refresh or the configurable expiry (default: 3600s per RFC 8210).
-2. `RtrConnectionState`: `Connected`, `Reconnecting(backoff)`, or `Stale(since)`.
+Before making the repo public:
+1. Remove the binary from tracking: `git rm --cached labs/openrouter-binary labs/openrouter-cli-binary`
+2. Add entries to `.gitignore`: `labs/openrouter-binary` and `labs/openrouter-cli-binary`
+3. Update `labs/README.md` with instructions for how to produce the binary (`cargo build --release && cp target/release/openrouter labs/`)
+4. Commit the `git rm --cached` and `.gitignore` changes before the repo goes public
 
-On RTR disconnection: keep `VrpTable` intact, change `RtrConnectionState` to `Reconnecting`. Only downgrade to `NotFound` for all prefixes if the staleness timer exceeds the configured expiry. Log a warning with the staleness duration so operators can monitor it.
-
-```rust
-// Correct: separate connection state from VRP data lifetime
-struct RpkiState {
-    vrps: VrpTable,                       // retained on disconnect
-    connection: RtrConnectionState,        // tracks reconnect backoff
-    last_refresh: Instant,
-    expiry_secs: u64,                     // configurable, default 3600
-}
-```
+The topology YAML files use `./openrouter-binary` as a bind mount path — this is correct and intentional. The binary itself does not belong in the repo; only the path reference in the topology file does.
 
 **Warning signs:**
-- All routes show `NotFound` immediately after RTR disconnects, even for prefixes with known ROAs
-- ROV resumes instantly on RTR reconnect without a full reset handshake (implies old data was kept but state was wrong)
-- No `staleness_since` timestamp in operational state output
+- `git ls-files labs/` shows binary files
+- `git ls-files` reports a file ending in `-binary` with no extension
+- `du -sh .git/objects/` is unexpectedly large (binary objects inflate pack files)
 
 **Phase to address:**
-RPKI RTR client phase — the VRP store and connection state machine must separate data lifetime from connection health before any route-validation code is written.
+Repo hygiene phase (first phase) — must be done before the repo is made public. Cannot be undone from history without a full rewrite.
 
 ---
 
-### Pitfall 2: RTR Session ID Mismatch Not Handled — Stale VRPs After Cache Restart
+### Pitfall 2: Hardcoded Password in Tracked Configuration File
 
 **What goes wrong:**
-RFC 8210 §5.1 assigns each cache instance a `Session ID` (16-bit value that changes when the cache restarts or resets). If the router reconnects to a cache that has restarted, the cache's `Session ID` will differ from what the router stored. If the router ignores this mismatch and attempts an incremental update (`Serial Query`) using the old serial number, the cache cannot serve a valid delta and must respond with a `Cache Reset` PDU. If the router treats `Cache Reset` as an error rather than a signal to flush and request a fresh table, the VRP store diverges from reality.
-
-RFC 8210 §7: "If the router receives a Cache Reset, it MUST flush all data learned from that cache, then initiate a Reset Query." If the implementation instead logs a warning and retains stale VRPs without triggering a reset, invalid-origin routes will be incorrectly accepted as `Valid`.
+`labs/openrouter-auth.toml` is tracked in git and contains `password = "secretpassword"` repeated three times for TCP-MD5 authentication tests. When the repo goes public, this password is visible to everyone who reads the file or browses the GitHub UI. While `secretpassword` is clearly a test credential and not a production secret, its presence trains bad habits and may trigger GitHub Secret Scanning alerts, which notifies project maintainers and creates noise. More importantly, it sets a bad example in a networking project that demonstrates security features.
 
 **Why it happens:**
-RTR state transitions involve four PDU types in the reset path (`Cache Reset → Reset Query → Cache Response → End of Data`). Implementations often handle the happy path (`Serial Query → Cache Response → incremental updates → End of Data`) correctly but skip the `Cache Reset` branch or mishandle it as a fatal error that tears down the session entirely.
+During development, the password was chosen for clarity and convenience. The lab topology uses it consistently across FRR and BIRD configuration files to test TCP-MD5 authentication. There was no automated secret-scanning step to catch this.
 
 **How to avoid:**
-Implement the full RTR FSM per RFC 8210 §7:
-- On `Session ID` mismatch at reconnect: send `Reset Query`, flush current VRP table.
-- On `Cache Reset` PDU received: flush VRP table, send `Reset Query`.
-- On `End of Data` PDU: mark VRP table as current, update serial number.
-- Test with a validator that has been deliberately restarted between two RTR sessions (Routinator and StayRTR both support this).
-
-```rust
-// State machine entry for RTR reconnect
-match (stored_session_id, received_session_id) {
-    (Some(stored), received) if stored != received => {
-        vrp_table.flush();
-        send_pdu(ResetQuery)?;
-    }
-    _ => {
-        send_pdu(SerialQuery { serial: last_serial })?;
-    }
-}
-```
+Replace all occurrences of the hardcoded password in `labs/openrouter-auth.toml` with a clearly documented placeholder: `<your-md5-password>` or document it inline as `# Replace with your test password`. Add a comment at the top of the file explaining that this is a demo credential for local lab use. Verify no other lab configs (`labs/frr-auth/frr.conf`, `labs/bird-auth/bird.conf`) contain the same string in a way that looks like a real secret rather than a test value. GitHub Secret Scanning does not flag common test strings by default, but it is better to address this proactively.
 
 **Warning signs:**
-- VRP table never resets after a validator restart in the integration test
-- Logs show "unexpected Cache Reset PDU" treated as a fatal error rather than handled gracefully
-- `Session ID` is stored but never compared on reconnect
+- `grep -r "password" labs/` finds values that look like real credentials
+- Lab config files contain fixed strings used for authentication
+- GitHub Secret Scanning alert fires after repo goes public
 
 **Phase to address:**
-RPKI RTR client phase — RTR FSM must handle `Cache Reset` before integration testing with a real validator.
+Repo hygiene phase — change the credential to a documented placeholder before publishing. This should be audited alongside `.gitignore` changes.
 
 ---
 
-### Pitfall 3: RPKI Validation State Not Wired Into the BGP Decision Process
+### Pitfall 3: Entire `.planning/` Directory Is Tracked and Will Be Publicly Visible
 
 **What goes wrong:**
-The ROV feature is implemented in two parts: (1) the RTR client that populates a VRP table, and (2) the validation check in the decision process that uses that table to filter or prefer routes. Implementing the RTR client without wiring it into the decision process means the feature compiles and passes unit tests but has no effect on routing. BGP will still select `Invalid` origin routes when they have higher local preference.
-
-A second failure mode: the validation check is wired in but placed at the wrong step. RFC 6811 §5 / RFC 7115 specifies that ROV should be consulted *before* local-preference comparison, so that a `Valid` route wins over an `Invalid` route regardless of local-pref. Placing the validation check after local-pref means an operator-configured `LOCAL_PREF = 500` on an invalid route overrides the ROV decision.
-
-The existing decision process in `src/decision/select.rs` uses a `step_*` chain — `step_local_pref → step_as_path_length → …`. Adding ROV at the wrong step (e.g., at the end) produces a silent correctness bug.
+`git ls-files | grep "^\.planning/"` returns 281 files — every planning artifact, milestone audit, phase plan, debug note, retrospective, and session log is tracked. When the repo goes public, all 281 files become publicly readable. This is not a security risk for this project but it is unexpected: most public Rust projects do not publish their internal development planning to GitHub. It clutters the repo tree, makes automated tooling (dependency scanners, code search) index non-code files, and may expose notes written for internal consumption (e.g., debug session logs from `SESSION-2026-03-20-v1.1-autonomous.md`).
 
 **Why it happens:**
-RTR client and decision process integration are in different modules. The RTR client is a straightforward network client; integrating it into the decision process requires passing the VRP table handle into the RibManager and threading it through the `compare_routes` function. This integration step is easy to defer ("we'll wire it up in the next phase") and then forget.
+The `.planning/` directory was added to the repo as a convenient way to track project management artifacts alongside the code. With a private repo, there is no audience concern. The files were committed incrementally alongside feature work so removing them requires a decision, not just a `.gitignore` update.
 
 **How to avoid:**
-Before writing the RTR client, define the integration interface:
-```rust
-// ValidationState must be computed for each route before decision process
-pub enum ValidationState { Valid, NotFound, Invalid }
-pub fn validate_origin(prefix: &Ipv4Net, origin_asn: u32, vrps: &VrpTable) -> ValidationState;
-```
+Three options in order of preference:
+1. **Keep `.planning/` in the repo but add it to a `.gitignore` exception path and commit a cleaned snapshot**: This is the lowest-risk approach. Add `.planning/` to `.gitignore`, use `git rm -r --cached .planning/` to untrack all files, and commit the change. The files remain on disk for local use but no longer appear in the public repo. Future planning files are ignored automatically.
+2. **Keep `.planning/` tracked but document it**: Add a note at the top of `README.md` and in `.planning/PROJECT.md` that these are internal planning artifacts. Many projects publish their process artifacts as a transparency feature.
+3. **Rewrite git history**: Use `git filter-repo --path .planning/ --invert-paths` to remove `.planning/` from all historical commits. This produces a clean history but requires a force-push and invalidates any existing clones (the repo is currently private, so this is feasible).
 
-Add `validation_state: ValidationState` to `Route` and `RouteV6`. Add `step_rpki_validation(a, b)` as the first step in `compare_routes`, *before* `step_local_pref`. Invalidated routes should be filtered from Adj-RIB-Out (not just deprioritized) per operator policy, which means the filter belongs in the best-path selection, not just in the announcement path.
-
-Write an integration test before the RTR client is functional: inject a VRP table directly and verify `Invalid` routes lose to `NotFound` routes, which lose to `Valid` routes.
+Recommended: Option 1 is fastest and lowest risk. The planning files add no value to external contributors.
 
 **Warning signs:**
-- `ValidationState` type exists but no `Route` field stores it
-- `compare_routes` has no step referencing RPKI
-- RTR client tests pass but no test verifies routing decisions change based on validity
+- `git ls-files | grep "^\.planning/"` returns more than a handful of entries
+- `.planning/config.json` contains workflow configuration that external users may misread as application config
+- GitHub file browser shows `.planning/` as a top-level directory
 
 **Phase to address:**
-RPKI decision integration phase — must follow RTR client but must be designed before RTR client to define the interface.
+Repo hygiene phase — this decision must be made before the repo goes public. The choice determines whether to run `git rm -r --cached` or `git filter-repo`.
 
 ---
 
-### Pitfall 4: Add-Path Path ID Space Not Per-Session — Duplicate IDs Across Peers
+### Pitfall 4: GitHub Actions CI Will Fail on macOS and Windows Runners
 
 **What goes wrong:**
-RFC 7911 §3 defines Path Identifier as a 4-octet field that is "local to the BGP speaker" and scoped to a specific (AFI, SAFI, peer) tuple. The same `path_id` value can (and should) be reused across different peers — it is a per-session label, not a globally unique route identifier.
+This project uses Linux-specific APIs throughout: `rtnetlink` and `netlink-packet-route` for FIB sync, `libc::setsockopt` with `IP_RECVTTL`, `IP_MINTTL`, and `IPV6_MINHOPCOUNT` for GTSM and BFD, and `socket2` with TCP-MD5 socket options that are Linux-only (the `TCP_MD5SIG` socket option does not exist on macOS or Windows). If the CI workflow uses a standard Rust matrix with `ubuntu-latest`, `macos-latest`, and `windows-latest`, the macOS and Windows builds will fail at compile time with missing symbols or at test time with failed system calls.
 
-If the Path ID allocator is global (a single `AtomicU32` counter for all peers), two issues arise:
-1. IDs grow indefinitely even as old paths are withdrawn. IDs should be recycled when paths are withdrawn from a session.
-2. If paths are stored in the RIB with a global `(prefix, path_id)` key rather than `(prefix, peer_addr, path_id)`, a path from peer A with `path_id=1` and a path from peer B with `path_id=1` for the same prefix collide and one silently overwrites the other.
+This is an immediately visible failure when CI first runs. Public CI badges showing red are worse than no CI.
 
 **Why it happens:**
-A monotonically increasing counter is the easiest way to ensure uniqueness. It is correct for correctness (no duplicates) but wrong for scoping (same prefix from two peers gets different IDs when they should be independent) and for recycling (IDs accumulate without bound).
+The standard GitHub Actions Rust template from documentation and community examples uses a three-platform matrix as a best practice. For a generic library this is fine. For a Linux networking project that wraps Linux kernel interfaces, this is wrong.
 
 **How to avoid:**
-Maintain a per-session `PathIdAllocator` (a small bitset or counter) inside each session's `AdjRibIn`. The RIB key for Add-Path routes must include the peer identifier:
+Restrict CI to `ubuntu-latest` only. This is the correct and honest approach for a Linux BGP router — it only runs on Linux, and the CI should reflect this. Document the Linux-only requirement in the README. If multi-platform testing is desired in the future, gate it behind `#[cfg(target_os = "linux")]` conditionals and use `cfg` attributes to skip Linux-specific tests on other platforms — but that is a significant refactor not warranted by v3.0.
 
-```rust
-// Adj-RIB-In key must include peer address for Add-Path
-struct AdjRibInKey {
-    prefix: Ipv4Net,
-    path_id: u32,       // local to this session only
-}
-// Loc-RIB key when redistributing from Adj-RIB-In
-struct LocRibKey {
-    prefix: Ipv4Net,
-    peer_addr: IpAddr,  // disambiguates same path_id from different peers
-    path_id: u32,
-}
+The CI YAML should explicitly set:
+```yaml
+runs-on: ubuntu-latest
+```
+Not:
+```yaml
+strategy:
+  matrix:
+    os: [ubuntu-latest, macos-latest, windows-latest]
 ```
 
-Write a test with two peers advertising the same prefix — both with `path_id=1` (which is valid per RFC 7911) — and verify the Loc-RIB holds two independent entries.
-
 **Warning signs:**
-- Path ID is allocated from a global counter rather than a per-session allocator
-- Loc-RIB key is `(prefix, path_id)` without a peer identifier
-- Adding a second peer advertising the same prefix causes a route to disappear from the RIB
+- CI matrix includes `macos-latest` or `windows-latest`
+- Build fails with `error[E0425]: cannot find function 'setsockopt'` or similar on non-Linux runners
+- `rtnetlink` fails to compile on macOS with missing netlink header errors
 
 **Phase to address:**
-Add-Path RIB phase — RIB key design must be correct before any path ID allocation code is written.
+CI setup phase — the CI YAML must be Linux-only from the first commit. Getting CI green before any other work proceeds is the correct order.
 
 ---
 
-### Pitfall 5: Add-Path Capability Negotiation Direction Asymmetry Breaks UPDATE Encoding
+### Pitfall 5: `cargo build` on CI Fails Without `protoc` Installed
 
 **What goes wrong:**
-RFC 7911 §4 defines the Add-Path capability as a list of `(AFI, SAFI, Send/Receive)` tuples. A session can be configured as:
-- `Send` only: this speaker sends multiple paths, peer sends one path per prefix
-- `Receive` only: peer sends multiple paths, this speaker sends one path per prefix
-- `Send+Receive`: both sides send multiple paths
+`build.rs` calls `tonic_prost_build::configure().compile_protos(...)` which requires `protoc` (the Protocol Buffers compiler) to be installed on the system. The `ubuntu-latest` GitHub Actions runner does not have `protoc` pre-installed. The build will fail with:
 
-The critical encoding rule from RFC 7911 §3: "A BGP speaker MUST prepend a Path Identifier to UPDATE NLRI **only if** it has negotiated the Add-Path capability for the corresponding (AFI, SAFI) with Send capability." This means the encoding of `UPDATE` messages for a given peer depends on what was negotiated, not on a global flag.
-
-If the codec uses a single global `add_path_enabled: bool` flag rather than a per-session per-direction capability table, it will encode Path ID fields for peers that did not negotiate `Send`, causing those peers to misparse the NLRI (they expect the standard 1-byte length prefix, not a 4-byte path ID prefix).
-
-The existing `capabilities.rs` and `session.rs` track negotiated capabilities per session. The Add-Path capability adds two directional sub-capabilities that must both be tracked.
-
-**Why it happens:**
-"Add-Path is enabled or disabled per peer" is a natural simplification. The send/receive asymmetry is a detail in §4 that is easy to miss when reading RFC 7911 for the first time.
-
-**How to avoid:**
-Add explicit direction tracking to the Add-Path capability:
-```rust
-pub enum AddPathDirection { SendOnly, ReceiveOnly, SendReceive }
-// In the per-session negotiated capabilities:
-pub struct NegotiatedCapabilities {
-    // ... existing fields ...
-    pub add_path: Option<HashMap<(Afi, Safi), AddPathDirection>>,
-}
+```
+error: failed to run custom build command for `openrouter`
+...
+Could not find `protoc`. If `protoc` is not installed, please download it from https://github.com/protocolbuffers/protobuf
 ```
 
-Before encoding any UPDATE NLRI, check: "does this session have Add-Path Send negotiated for (AFI=1, SAFI=1)?" If not, use standard NLRI encoding. The codec must accept the per-session capability as a parameter rather than reading a global flag.
+This is the most common failure mode for Rust gRPC projects on CI. Every Tonic project hitting CI for the first time sees this error.
+
+**Why it happens:**
+`protoc` is not part of the Rust toolchain. It is a separate binary from the Protocol Buffers project. Local development machines often have it installed from a prior project or package manager install. CI runners start from a clean image.
+
+**How to avoid:**
+Add a `protoc` installation step before `cargo build` in the CI workflow:
+
+```yaml
+- name: Install protoc
+  run: |
+    sudo apt-get update -q
+    sudo apt-get install -q -y protobuf-compiler
+```
+
+This installs from the Ubuntu package repository (current version as of Ubuntu 22.04 is protoc 3.12.x, which is sufficient for Tonic's generated code). Alternatively, use the `arduino/setup-protoc` action:
+
+```yaml
+- uses: arduino/setup-protoc@v3
+  with:
+    version: "25.x"
+```
+
+The `arduino/setup-protoc` approach installs the latest upstream protoc and is the more commonly recommended approach in the Tonic community.
 
 **Warning signs:**
-- A single `bool` or `AtomicBool` controls Add-Path encoding globally rather than per-session
-- FRR or BIRD peer reports malformed UPDATE (NLRI parse error) after Add-Path capability is advertised
-- Sessions without Add-Path negotiated receive UPDATEs with 4-byte path ID prefix in NLRI
+- CI workflow has `cargo build` or `cargo test` steps without a prior `protoc` installation step
+- Local build works but CI build fails on the `build.rs` step
+- Error message mentions `tonic_prost_build` or `compile_protos`
 
 **Phase to address:**
-Add-Path capability negotiation phase — encoding must be direction-aware before any UPDATE is sent to a peer.
+CI setup phase — the `protoc` step must be added before `cargo build` in the workflow YAML, or the very first CI run will fail.
 
 ---
 
-### Pitfall 6: Add-Path Requires Session Reset — Not a Dynamic Capability
+### Pitfall 6: `cargo publish` Dry Run Fails Due to Missing Cargo.toml Fields
 
 **What goes wrong:**
-BGP dynamic capability negotiation (RFC 5492 §4) allows some capabilities to be renegotiated without session teardown via a `CAPABILITY` message. Add-Path is **not** a dynamic capability. It must be negotiated in the initial `OPEN` message. Enabling Add-Path on an existing established session without tearing down and reestablishing the session means the peer is operating under old capability assumptions while we have changed ours.
+The current `Cargo.toml` is missing fields required by crates.io: `description`, `license`, `repository`, `categories`, and `keywords`. Running `cargo publish --dry-run` will fail with:
 
-FRR explicitly tears down BGP sessions when Add-Path is configured or changed. If OpenRouter enables Add-Path without triggering a session reset, FRR will receive UPDATEs with unexpected Path ID fields (if we start sending them) or will continue sending multiple paths that we do not have the `Receive` capability for (if FRR enables Add-Path on its side).
+```
+error: failed to publish package `openrouter`
+...
+Caused by:
+  missing field `description` in manifest
+```
+
+Even for a project that is not publishing to crates.io, the missing fields prevent `cargo install` from working cleanly from a GitHub URL (crates.io discovery aside, the metadata is used by users who find the repo). Missing `license` field is particularly important — without a SPDX identifier in `Cargo.toml` and a `LICENSE` file in the repo root, the project is legally "all rights reserved" by default, which discourages contributions.
 
 **Why it happens:**
-The project already has a capability negotiation framework (v1.1). Adding a new capability looks like it should "just work" the next time the OPEN is sent — but the OPEN is only sent at session establishment, not mid-session. The capability change does not take effect until the session is torn down and reestablished.
+`cargo new` only generates a minimal `Cargo.toml` with `name`, `version`, and `edition`. The additional metadata fields are only required when publishing, so they are often deferred indefinitely. Internal projects never hit the crates.io validation gate.
 
 **How to avoid:**
-When the operator configures Add-Path for a peer via gRPC/CLI:
-1. Mark the peer session's capability set as dirty.
-2. Send a `NOTIFICATION` Cease/Administrative Reset (subcode 4) to the peer.
-3. The session transitions to `Idle` then reconnects with the updated OPEN that includes the Add-Path capability.
+Before making the repo public, add to `Cargo.toml`:
 
-This is the same pattern used by FRR when `neighbor X addpath-tx-all-paths` is configured. The gRPC `EditConfig` handler for Add-Path configuration must include the session reset step, not just the config update.
+```toml
+[package]
+name = "openrouter"
+version = "0.1.0"
+edition = "2021"
+description = "A Rust BGP router implementing RFC 4271, MP-BGP, Graceful Restart, RPKI, Add-Path, and BGP security extensions"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/<username>/openrouter"
+keywords = ["bgp", "networking", "router", "routing", "rpki"]
+categories = ["network-programming", "command-line-utilities"]
+readme = "README.md"
+```
+
+Create both `LICENSE-MIT` and `LICENSE-APACHE` files (or a combined `LICENSE` file). MIT OR Apache-2.0 is the standard for Rust projects and aligns with the Rust toolchain itself.
 
 **Warning signs:**
-- `show bgp neighbor` shows Add-Path capability in the running config but negotiated capabilities (from the current OPEN) do not include it
-- FRR peer log shows "unexpected NLRI format" because we started sending Path IDs without renegotiating
-- Capability change takes effect immediately in unit tests (because tests create new sessions) but not in integration tests with live FRR peers
+- `cargo publish --dry-run` exits non-zero
+- `Cargo.toml` has no `description`, `license`, or `repository` fields
+- No `LICENSE` file exists in the repo root
 
 **Phase to address:**
-Add-Path capability negotiation phase — config change handler must trigger session reset as part of the same transaction.
+Cargo.toml polish phase — add metadata fields and license files as a dedicated phase deliverable, with `cargo publish --dry-run` as the verification step.
 
 ---
 
-### Pitfall 7: BGP Roles Strict Mode Mismatch Sends Wrong NOTIFICATION Subcode
+### Pitfall 7: CI Times Out or Burns Minutes Due to Missing Build Cache
 
 **What goes wrong:**
-RFC 9234 §4.2 defines a new OPEN Message Error subcode: `Role Mismatch` (subcode 11). When a BGP speaker sends the `BGP Role` capability and the received role does not form a valid pair with the local role (e.g., both sides advertise `Provider`), the session must be rejected with `OPEN Message Error / Role Mismatch` — not with the generic `Unsupported Capability` (subcode 7) or `Unspecified` (subcode 0).
-
-Sending the wrong NOTIFICATION subcode causes logging confusion in the remote peer (FRR, BIRD, Junos all log the NOTIFICATION subcode as the session teardown reason). If the subcode is wrong, operators cannot diagnose role configuration mismatches from logs alone.
-
-Additionally, RFC 9234 §4.2 defines "strict mode" as requiring the remote also advertises a `BGP Role` capability. If strict mode is configured and the remote sends no capability, the session must also be rejected with `Role Mismatch` (not simply accepted without role enforcement). Implementing strict mode as "log a warning and continue" rather than "send Role Mismatch NOTIFICATION" violates the RFC and defeats the route leak prevention purpose.
+This project has 382 tracked source files and dependencies including `tokio`, `tonic`, `prost`, `rtnetlink`, `reedline`, and `clap`. A cold `cargo build` from scratch on GitHub Actions takes 8–15 minutes. Without dependency caching, every CI run is a cold build. GitHub Actions provides 10 GB of cache storage and 10 minutes default timeout — a cold build may hit the timeout or consume the monthly free tier minutes rapidly if CI runs on every push.
 
 **Why it happens:**
-The `NotificationMessage` struct (in `src/bgp/messages.rs`) has constructors for existing CEASE subcodes. Adding subcode 11 to `error_code = 2 (OPEN Message Error)` requires a new constructor and a new enum variant. If the Role Mismatch logic reuses the closest existing subcode without adding a proper constructor, the wrong code is sent.
+The standard `cargo test` step in CI documentation does not include caching. Caching is an optimization that developers add after experiencing slow CI, but it should be built in from the start.
 
 **How to avoid:**
-Add a `NotificationMessage::role_mismatch()` constructor before implementing any role negotiation logic:
-```rust
-impl NotificationMessage {
-    /// RFC 9234 §4.2 — OPEN Message Error, subcode 11: Role Mismatch.
-    pub fn role_mismatch() -> Self {
-        Self { error_code: 2, error_subcode: 11, data: vec![] }
-    }
-}
+Use `Swatinem/rust-cache` as the first optimization step:
+
+```yaml
+- uses: Swatinem/rust-cache@v2
 ```
 
-Write a unit test that verifies the FSM sends `role_mismatch()` (not `cease()` or any other code) when role negotiation fails. Test both mismatch cases:
-1. Both sides advertise the same role (e.g., both `Provider`)
-2. Strict mode: local has role configured, remote sends no capability
+This action caches `~/.cargo/registry`, `~/.cargo/git`, and `./target` using a key derived from `Cargo.lock` and the OS. It handles cache invalidation correctly when dependencies change. Place it immediately after the `actions/checkout` and `rustup` setup steps, before any `cargo` command.
+
+Do not use raw `actions/cache` with `./target` — the `./target` directory can exceed the 10 GB GitHub cache limit for a project with many dependencies, causing silent cache save failures.
 
 **Warning signs:**
-- No `role_mismatch()` constructor exists in `NotificationMessage`
-- Role mismatch sends `error_code=6` (Cease) rather than `error_code=2` (OPEN Message Error)
-- Strict mode configuration exists in config but no NOTIFICATION is sent when remote lacks role capability
+- CI workflow has no `Swatinem/rust-cache` or equivalent step
+- CI runs take 10+ minutes consistently
+- GitHub Actions cache storage is near 10 GB limit
 
 **Phase to address:**
-BGP Roles capability negotiation phase — NOTIFICATION constructors must exist before FSM role-check logic is written.
+CI setup phase — add caching from the first CI commit. Measure CI time before and after to confirm the cache is working.
 
 ---
 
-### Pitfall 8: OTC Attribute Forwarded Transitively When It Must Not Be
+### Pitfall 8: Clippy Warnings Silently Pass Because `-D warnings` Is Missing
 
 **What goes wrong:**
-The OTC attribute (RFC 9234 §4.3) is defined as `Optional Transitive` in the BGP attribute flags. However, RFC 9234 §4.3 explicitly states: "A BGP speaker MUST NOT propagate the OTC attribute to peers that are Providers or Peers (only to Customers)." The attribute flag (`Transitive = 1`) means it survives unknown attribute forwarding through routers that do not understand RFC 9234 — it does not mean it should be unconditionally forwarded.
+`cargo clippy` exits 0 even when there are warnings, unless the `-D warnings` flag is passed. A CI step of:
 
-The existing attribute pipeline (v1.1) correctly forwards unknown optional-transitive attributes with the `PARTIAL` bit per RFC 4271 §5.1.8. If OTC is implemented by storing it as an ordinary attribute and letting the existing forwarding logic handle propagation, it will be forwarded to Providers and Peers — exactly the route leak scenario RFC 9234 is designed to prevent.
-
-**Why it happens:**
-The `PARTIAL` bit forwarding behavior is correct for unknown attributes (RFC 4271 §5.1.8). OTC is *known* to an RFC 9234-aware implementation. Known attributes must have their propagation logic explicitly implemented, not inherited from the unknown-attribute fallback.
-
-**How to avoid:**
-Add OTC to the known-attribute dispatch in the UPDATE encoder. Before including OTC in an outgoing UPDATE:
-```rust
-match peer_role {
-    PeerRole::Customer => include_otc,   // OTC propagates to customers
-    PeerRole::Provider | PeerRole::Peer | PeerRole::RS | PeerRole::RSClient => strip_otc,
-}
+```yaml
+- run: cargo clippy
 ```
 
-Also: on *ingress*, if a Customer sends us a route with OTC already set, RFC 9234 §4.3 requires us to reject the UPDATE (potential route leak). This ingress check must also exist, not just the egress strip.
+will pass even if clippy emits 50 warnings. External contributors who run `cargo clippy -- -D warnings` locally will see failures that CI does not catch, creating inconsistency. The correct invocation is:
 
-Write a test: receive a route from a Provider peer, add OTC, re-advertise to another Provider peer — verify OTC is stripped from the outgoing UPDATE.
+```yaml
+- run: cargo clippy --all-targets -- -D warnings
+```
+
+The `--all-targets` flag ensures tests, examples, and benchmarks are also checked (not just the main binary and library).
+
+**Why it happens:**
+`cargo clippy` defaults to warning-level output (exit 0) for historical compatibility. The `-D warnings` flag is documented but not the default, so CI templates often omit it.
+
+**How to avoid:**
+Use `cargo clippy --all-targets -- -D warnings` in CI. Run this locally first and fix all existing warnings before adding CI — a project that has never run clippy with `-D warnings` will likely have accumulated suppressible warnings.
+
+Check for existing `#[allow(...)]` attributes that may be suppressing real issues. The codebase currently has minimal suppressions (1 instance found in `src/`), so the surface area is small.
 
 **Warning signs:**
-- OTC attribute is stored in `PathAttribute` but the UPDATE encoder has no special case for it
-- Routes to Provider peers include OTC (visible in Wireshark or FRR `show bgp neighbor X advertised-routes`)
-- No ingress OTC-on-customer-ingress rejection logic exists
+- CI clippy step does not include `-- -D warnings`
+- `cargo clippy -- -D warnings` locally shows warnings that CI does not report
+- `#[allow(unused_imports)]` or similar suppressions scattered through the codebase hiding real issues
 
 **Phase to address:**
-BGP Roles/OTC attribute phase — attribute propagation rules must be implemented alongside the attribute parsing, not deferred.
+CI setup phase — add `-D warnings` before CI is considered done. Run `cargo clippy --all-targets -- -D warnings` locally first to establish a clean baseline.
 
 ---
 
-### Pitfall 9: GTSM Requires IP_MINTTL on Both Outbound and Accept Sockets
+### Pitfall 9: README Assumes Lab Infrastructure That New Users Cannot Reproduce
 
 **What goes wrong:**
-RFC 5082 §3 requires two things: (1) outgoing packets sent with TTL=255, and (2) incoming packets rejected if TTL < 255 (for single-hop, the accepted range is `[255 - max_hops, 255]`, defaulting to TTL must equal 255 for single-hop eBGP).
+The `labs/` directory contains 14 Containerlab topology files with references to `frrouting/frr:latest` Docker images and assumes `clab` is installed. If the README's "Getting Started" guide jumps to `clab deploy -t topology.clab.yml` without first explaining that Containerlab requires Linux kernel capabilities (`NET_ADMIN`, `SYS_MODULE`) and does not work in standard cloud VMs or Docker Desktop on macOS, new users hit opaque failures on their first run.
 
-The common single-sided mistake: set TTL=255 on the outbound connect socket but forget to set `IP_MINTTL` on the accept/listen socket. Linux provides `IP_MINTTL` (since kernel 2.6.34) for exactly this: the kernel drops incoming TCP segments with TTL below the minimum at the IP layer, before they reach the TCP state machine. Without `IP_MINTTL` on the listener, a spoofed BGP SYN with TTL=64 will still complete the TCP handshake and reach the BGP FSM — GTSM provides no protection.
-
-The existing `peer_manager.rs` uses `socket2` for the listener and `build_listener_with_md5`. The TCP-MD5 path already uses `setsockopt` calls — adding `IP_MINTTL` to the same listener build path is straightforward. The outbound `connect_with_md5` path also needs `IP_TTL = 255` set before `connect()`.
+A networking project's primary audience (engineers who know BGP) will expect a lab setup guide. Engineers who are learning will be blocked by the lab prerequisites and have no path forward if the README only covers the lab.
 
 **Why it happens:**
-TTL-setting on the outbound socket is visible (you set it on the socket you're connecting with). TTL-enforcement on the incoming listener is a separate `setsockopt` call on a different socket that is easy to omit. The BFD implementation in this codebase already has TTL validation experience (`bfd/manager.rs`) — that pattern should be applied here.
+The developer wrote the lab scripts for their own environment (bare-metal Linux with Containerlab pre-installed). The README in `labs/README.md` covers the lab but the top-level README will be the entry point for most GitHub visitors.
 
 **How to avoid:**
-Extend `build_listener_with_md5` (and the plain listener path) to accept a `gtsm_enabled: bool` parameter. When enabled:
-```rust
-// On listener socket (IP_MINTTL = minimum acceptable incoming TTL)
-libc::setsockopt(
-    fd, libc::IPPROTO_IP, libc::IP_MINTTL,
-    &255i32 as *const _ as *const _,
-    std::mem::size_of::<i32>() as _,
-)?;
-// On connect socket (IP_TTL = outgoing TTL)
-socket.set_ttl(255)?;
-```
+Structure the README with two distinct getting-started paths:
+1. **Unit/integration tests only** (no special tooling beyond Rust + Linux): `cargo test --workspace` — this works on any Linux system including GitHub Codespaces, CI, and standard VMs.
+2. **Full Containerlab lab** (requires Linux with Docker and Containerlab installed): `clab deploy -t labs/topology.clab.yml` — explicitly document the requirements and point to the Containerlab installation guide.
 
-Note: `IP_MINTTL` is Linux-specific (glibc constant 21 for `IPPROTO_IP`). For IPv6 peers, the equivalent is `IPV6_MINHOPCOUNT` (kernel 3.7+). Test by attempting to connect a non-GTSM peer (TTL=64 on incoming) and verifying the connection is rejected at the kernel level.
+Document the Linux requirement at the top of the README with a `> [!NOTE]` callout: this router uses Linux netlink interfaces and only runs on Linux.
 
 **Warning signs:**
-- GTSM is enabled but `IP_MINTTL` is not set on the listener socket (check with `strace` on `setsockopt` calls)
-- A peer without GTSM (TTL=64) still establishes a BGP session when GTSM should reject it
-- TTL is set on outbound connect sockets but not on inbound accept sockets
+- README has `clab deploy` as the first command in "Getting Started"
+- No mention of Linux requirement in README
+- No path for users who want to run unit tests without lab tooling
+- Containerlab prerequisites are buried inside `labs/README.md` rather than the top-level README
 
 **Phase to address:**
-GTSM phase — listener socket setup. The outbound path (`connect_with_md5` / `connect`) must also set TTL=255.
+README phase — structure the getting-started section before publishing. Getting-started is the first thing reviewers read.
 
 ---
 
-### Pitfall 10: Shutdown Communication Length Prefix Must Exclude the Length Field Itself
+### Pitfall 10: `cargo fmt --check` Fails on CI Because Code Was Never Formatted
 
 **What goes wrong:**
-RFC 8203 §2 defines the wire format of the NOTIFICATION `data` field for Administrative Shutdown/Reset as:
-```
- 0                   1
- 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|    Length     |     ...       |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|  ... Shutdown Communication  |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-```
-`Length` is 1 byte and specifies the length of the UTF-8 string that follows — it does **not** include the `Length` byte itself.
-
-RFC 9003 (which obsoletes RFC 8203) extends this to 2 bytes for the length field and up to 255 octets for the message. The off-by-one (encoding length as `message.len() + 1` instead of `message.len()`) causes the receiving peer to read one extra garbage byte as part of the message text. FRR and BIRD both validate that the `Length` field matches the actual remaining data in the NOTIFICATION — a mismatch causes them to log a warning and discard the human-readable reason, defeating the purpose of the feature.
+If the project was developed without enforcing `cargo fmt`, there will be formatting inconsistencies in the existing 27,500 LOC. Adding `cargo fmt --check` to CI will cause it to fail on the first run. The fix (running `cargo fmt` on the whole codebase) produces a large diff that obscures meaningful code changes in git history.
 
 **Why it happens:**
-Length-prefixed encoding where the length excludes itself is the standard BGP encoding convention (the BGP message header length includes the header). Including the length field in the count is a natural mistake when adapting from header encoding patterns.
+`cargo fmt` is often run opportunistically ("I'll format this file before committing") rather than enforced globally. Over 29 phases, small inconsistencies accumulate. CI enforcement was not in place, so there was no gate.
 
 **How to avoid:**
-When encoding the Shutdown Communication:
-```rust
-pub fn administrative_shutdown(reason: &str) -> Self {
-    let utf8 = reason.as_bytes();
-    // Truncate to 128 bytes max (RFC 8203) or 255 bytes (RFC 9003)
-    let truncated = &utf8[..utf8.len().min(128)];
-    let mut data = Vec::with_capacity(1 + truncated.len());
-    data.push(truncated.len() as u8);  // length of message only, NOT including this byte
-    data.extend_from_slice(truncated);
-    Self { error_code: 6, error_subcode: 2, data }
-}
+Run `cargo fmt --all` on the entire codebase as a single dedicated commit before adding the CI check. This creates a clear "formatting normalization" commit that is easy to exclude from `git blame` using `.git-blame-ignore-revs`. Then add the CI check:
+
+```yaml
+- run: cargo fmt --all -- --check
 ```
 
-Write a unit test that round-trips the encoding: encode a reason string, decode it, verify the decoded string matches the original. Also test the maximum-length truncation case.
+Commit the formatting normalization commit SHA to `.git-blame-ignore-revs` so that `git blame` continues to show meaningful authorship on lines that were only reformatted.
 
 **Warning signs:**
-- FRR `show log` shows "malformed shutdown communication" or displays one character of garbage at the start/end of the reason
-- Encoding length is `message.len() + 1` instead of `message.len()`
-- No round-trip unit test for the shutdown communication encoding
+- `cargo fmt --all -- --check` exits non-zero on the current codebase
+- CI fmt check fails on the first run after being added
+- Large reformatting diffs mixed with feature commits in git history
 
 **Phase to address:**
-Shutdown Communication phase — the encoding function. This is a small feature; get the encoding right in a unit test before any integration testing.
-
----
-
-### Pitfall 11: RTR Reconnect Without Exponential Backoff Hammers the Validator
-
-**What goes wrong:**
-If the RTR connection to the RPKI validator drops and the reconnect loop retries immediately (or with a fixed 1-second delay), a transient validator restart or network hiccup causes the router to send hundreds of TCP connection attempts per minute. Most RPKI validators (Routinator, StayRTR, FORT Validator) have connection rate limiting; excessive reconnects can cause the validator to blacklist the router's IP, permanently preventing ROV updates.
-
-RFC 8210 §7.1 does not mandate a specific backoff strategy, but notes the router should "not reconnect immediately." In practice, all production implementations (FRR, BIRD, Cisco IOS-XR) use exponential backoff with jitter.
-
-**Why it happens:**
-The existing codebase has reconnect patterns for BGP peers (the FSM `connect_retry` timer). RTR is a new async TCP client actor — the `connect_retry` pattern must be replicated for it, not assumed to be inherited.
-
-**How to avoid:**
-The RTR client task must use exponential backoff on reconnect failure:
-```rust
-let mut backoff = Duration::from_secs(10);
-const MAX_BACKOFF: Duration = Duration::from_secs(300);
-loop {
-    match connect_and_run_rtr_session().await {
-        Ok(_) => { backoff = Duration::from_secs(10); }
-        Err(e) => {
-            warn!("RTR session failed: {e}, retrying in {backoff:?}");
-            tokio::time::sleep(backoff + jitter()).await;
-            backoff = (backoff * 2).min(MAX_BACKOFF);
-        }
-    }
-}
-```
-
-Add the `RetryInterval` timer from RFC 8210 §7 to the RTR operational state exposed via gRPC so operators can see when the next reconnect will occur.
-
-**Warning signs:**
-- RTR connection failure causes a tight reconnect loop visible in connection logs
-- No `retry_interval` or `next_reconnect_at` in RTR operational state
-- RTR task uses `loop { connect().await; }` without any backoff between attempts
-
-**Phase to address:**
-RPKI RTR client phase — the reconnect loop is the outermost loop; it must have backoff before any inner session logic is written.
-
----
-
-### Pitfall 12: Add-Path and Graceful Restart — Path IDs Not Preserved Across Restart
-
-**What goes wrong:**
-RFC 7911 §5 notes: "the underlying forwarding plane of a receiving speaker is not affected during graceful restart of a BGP session." When a BGP session using Add-Path undergoes Graceful Restart, the receiving speaker retains stale routes by their `(prefix, path_id)` key. If the restarting speaker reassigns Path IDs after restart (using a fresh counter), the same physical path gets a new `path_id`. The receiving speaker now holds two entries for the same route: the stale entry with the old `path_id` and the fresh entry with the new `path_id`. The old stale entry is not withdrawn (no explicit withdraw with the old path_id) and remains in the RIB until the stalepath timer fires.
-
-This means GR + Add-Path can cause temporary RIB bloat: up to 2x routes per prefix per peer during the stalepath window. In the existing GR implementation (v2.0), stale routes are tracked by `(prefix, peer_addr)` — this key must be extended to `(prefix, peer_addr, path_id)` when Add-Path is active.
-
-**Why it happens:**
-GR and Add-Path are both complex features. Their interaction is a footnote in RFC 7911 that implementors who are building each feature independently may not notice.
-
-**How to avoid:**
-When implementing GR stale-route tracking in the context of Add-Path:
-- GR stale route marking must iterate all `(prefix, peer_addr, path_id)` tuples for a peer, not just `(prefix, peer_addr)`.
-- The stalepath timer flush must withdraw all `path_id` variants of stale routes, not just one per prefix.
-- Add-Path path ID allocation should use a deterministic mapping (e.g., hash of next-hop or AS_PATH) rather than a monotonic counter, so that the same physical path is more likely to receive the same path_id after restart. This is not required by RFC 7911 but reduces the stale-route accumulation problem.
-
-Write a test: establish Add-Path session, receive two paths for prefix P with path_ids 1 and 2, simulate GR restart, verify stalepath timer correctly flushes both path_id=1 and path_id=2 entries.
-
-**Warning signs:**
-- GR stale route table key is `(prefix, peer_addr)` without `path_id`
-- After GR restart, `show bgp` shows duplicate routes for the same prefix from the same peer
-- Stalepath timer only withdraws one path per prefix per peer instead of all path_id variants
-
-**Phase to address:**
-Add-Path RIB phase — design the Adj-RIB-In key structure to include path_id from the start, so GR stale-route tracking inherits the correct key.
+Code cleanup phase — run `cargo fmt --all` as the first step of code cleanup, before any other changes, so the normalization commit is isolated.
 
 ---
 
@@ -452,13 +330,14 @@ Add-Path RIB phase — design the Adj-RIB-In key structure to include path_id fr
 
 | Shortcut | Immediate Benefit | Long-term Cost | When Acceptable |
 |----------|-------------------|----------------|-----------------|
-| Clear VRP table on RTR disconnect instead of retaining stale data | Simpler state machine | All routes become NotFound on validator restart; operator loses ROV protection for minutes | Never — retain stale table per RFC 8210 |
-| Global Add-Path path ID counter instead of per-session | One line of code | Path IDs collide across peers in Loc-RIB; GR stalepath tracking uses wrong key | Never |
-| Single `add_path_enabled: bool` flag instead of per-direction per-session | Simple config | Wrong UPDATE encoding for asymmetric capability; peers reject NLRI | Never |
-| GTSM only on outbound socket, not listener | TTL=255 on outgoing | Incoming spoofed connections bypass GTSM entirely | Never |
-| Skip OTC ingress check (only implement egress strip) | Half the OTC code | Route leaks from customers are not detected; silent routing policy violation | Only in a feature-flagged "OTC detection only" mode, never in enforcement mode |
-| RTR reconnect without backoff | Simpler reconnect loop | Validator rate-limits/blacklists the router; ROV permanently broken | Never |
-| Shutdown Communication without length truncation check | Simple implementation | Sending a message > 128 bytes (RFC 8203) or > 255 bytes (RFC 9003) causes peer parse errors | Never — truncate at encoding time |
+| Skip `protoc` install in CI | Simpler workflow YAML | Every CI run fails at `cargo build`; no green badge | Never |
+| CI matrix includes macOS/Windows | Appears "professional" | Build fails on first run due to Linux-specific syscalls; red badge is worse than no badge | Never for this project |
+| Keep `.planning/` tracked publicly | No migration work | 281 internal artifacts in public repo; confuses contributors; indexes as project code | Acceptable only if explicitly documented as "this is how we build" |
+| Skip `Swatinem/rust-cache` | One less CI step | 8-15 min CI runs; minutes burn through free tier | Never for a project this size |
+| Clippy without `-D warnings` | CI stays green | Warnings accumulate undetected; clippy becomes decorative | Never |
+| `cargo fmt` check without first normalizing | CI step exists | CI always fails; team ignores it | Never |
+| Compiled binary in git | Quick lab startup for developer | 9 MB in every clone; binary becomes stale; signals poor practices to public audience | Never in a public repo |
+| Missing `license` in Cargo.toml | No action required | Project is legally "all rights reserved"; discourages contributions; `cargo publish` fails | Never — add before going public |
 
 ---
 
@@ -466,13 +345,13 @@ Add-Path RIB phase — design the Adj-RIB-In key structure to include path_id fr
 
 | Integration | Common Mistake | Correct Approach |
 |-------------|----------------|------------------|
-| Routinator / StayRTR (RTR server) | Serial Query with stale serial after cache restart — cache responds Cache Reset, router treats it as error | Handle Cache Reset as a normal session reset: flush VRP table, send Reset Query |
-| FRR Add-Path | Configuring Add-Path on existing session without session reset — FRR reports NLRI parse error | Trigger Administrative Reset NOTIFICATION before re-establishing with Add-Path capability |
-| FRR BGP Roles | Configuring mismatched roles (both as Provider) — FRR correctly sends Role Mismatch NOTIFICATION | Implement Role Mismatch NOTIFICATION (error 2, subcode 11); do not remap to a different subcode |
-| BIRD BGP Roles | BIRD strict mode requires both sides to advertise role capability | Handle "remote sent no role capability" + "local strict mode" as Role Mismatch, not a silent accept |
-| FRR GTSM (`neighbor X ttl-security hops 1`) | Setting TTL=255 on outbound only — FRR drops incoming connections with TTL=64 from our side | Set IP_MINTTL=255 on listener socket AND TTL=255 on connect socket |
-| FRR Shutdown Communication | Length field counts itself — FRR decodes one garbage byte at start of message | Length byte = len(utf8_message), not len(utf8_message)+1 |
-| BIRD + RPKI ROV | BIRD 2.x does not auto-revalidate routes when VRP table changes — manual `configure soft` needed | Design for explicit revalidation trigger when VRP table updates, not just at route receipt time |
+| GitHub Actions + `tonic-prost-build` | No `protoc` install step | Add `sudo apt-get install -y protobuf-compiler` before `cargo build` |
+| GitHub Actions + Rust | Missing `actions/checkout` before `rustup` setup | Checkout first, then `dtolnay/rust-toolchain@stable`, then `Swatinem/rust-cache` |
+| GitHub Actions + Containerlab | Running `clab` in CI requires `NET_ADMIN` capability | Do not run Containerlab in standard CI — use unit/integration tests only in CI; document Containerlab for local use |
+| GitHub Releases + binary packaging | Building release binary on the CI runner's glibc version | Build on `ubuntu-22.04` (not `ubuntu-latest`) to target a stable glibc baseline; document minimum glibc requirement |
+| `cargo install` from GitHub | Missing `repository` field in Cargo.toml | Add `repository = "https://github.com/user/openrouter"` to enable `cargo install --git` to work predictably |
+| GitHub Secret Scanning | Hardcoded test passwords in config files | Replace with documented placeholders before repo goes public |
+| `docs.rs` auto-documentation | Missing `lib` doc comment (crate-level `//!`) | Add `//! [description]` to `src/lib.rs` so docs.rs renders a useful landing page |
 
 ---
 
@@ -480,10 +359,9 @@ Add-Path RIB phase — design the Adj-RIB-In key structure to include path_id fr
 
 | Trap | Symptoms | Prevention | When It Breaks |
 |------|----------|------------|----------------|
-| Revalidating the entire RIB on every VRP table update | CPU spike every 300s (RTR refresh interval) | Only revalidate routes whose origin AS or covering prefix changed in the VRP delta | Beyond ~500K routes with full VRP table (~400K VRPs) |
-| Full table Loc-RIB scan for OTC enforcement on every UPDATE | Slow UPDATE processing as RIB grows | OTC check is per-route at import/export time, not a scan | Beyond ~100K routes |
-| Add-Path doubling RIB memory usage (2 paths per prefix) | Memory usage 2x with Add-Path enabled | Bound max paths per prefix per session (default: 2–4); expose as config parameter | Full internet table + Add-Path without a bound exceeds 1GB |
-| RTR VRP table lookup on every route selection decision | Slow path selection under high BGP churn | Cache `ValidationState` in the `Route` struct; invalidate cache only when VRP table changes | Beyond ~100K BGP updates/minute during a BGP storm |
+| No dependency caching in CI | Every run rebuilds all dependencies from source | Use `Swatinem/rust-cache@v2` from day one | Immediately — first CI run takes 10-15 min |
+| `cargo test` without `--workspace` | Integration tests in separate crates are not run | Use `cargo test --workspace` | When integration tests are added outside the main crate |
+| Large git objects from binary files | `git clone` is slow; `git push` hangs | Never commit compiled artifacts; use `.gitignore` or `git rm --cached` | Any time a binary exceeds ~1 MB in git history |
 
 ---
 
@@ -491,31 +369,29 @@ Add-Path RIB phase — design the Adj-RIB-In key structure to include path_id fr
 
 | Mistake | Risk | Prevention |
 |---------|------|------------|
-| Not validating OTC on ingress from Customer (only stripping on egress) | Customer-originated route leaks are not detected; leaks propagate silently | Check: if route received from Customer already has OTC set, reject it (RFC 9234 §4.3) |
-| GTSM without TTL check on listener — GTSM only on connect socket | Off-link attacker can send BGP SYN with TTL=64, complete TCP handshake, send crafted BGP messages | Set IP_MINTTL=255 on listener socket via setsockopt before any accept() |
-| RTR connection without authentication | MITM attacker injects false VRPs, causing valid routes to appear Invalid | RTR over TLS (RFC 8210 §7) for production; at minimum, limit RTR server to loopback or trusted IP |
-| Shutdown Communication message containing operator credentials | Human-readable reason logged in peer's syslog — if reason contains passwords or tokens, they are exposed | Validate that Shutdown Communication content policy excludes secrets; document this in operator guide |
-| Add-Path path ID without bound — ID space exhaustion from malicious peer | Peer sends large number of paths per prefix, exhausting u32 ID space per session | Enforce per-session max-paths limit (e.g., 32 per prefix); reject paths beyond the limit with a log warning |
+| Hardcoded test password in tracked config file | GitHub Secret Scanning alert; sets bad example for security project | Replace with placeholder `<md5-test-password>` before repo goes public |
+| Planning artifacts with internal notes publicly visible | No security risk, but may contain unfinished thinking or wrong assumptions stated as fact | Remove from tracking with `git rm -r --cached .planning/` |
+| No `LICENSE` file | All rights reserved by default; legal blocker for users and contributors | Add `LICENSE-MIT` and `LICENSE-APACHE` files; add `license = "MIT OR Apache-2.0"` to Cargo.toml |
+| Binary committed to git with `chmod +x` | Executable binary served directly from GitHub could be downloaded and run by trusting users (no signature) | Remove binary from git; publish only via GitHub Releases with checksums |
 
 ---
 
 ## "Looks Done But Isn't" Checklist
 
-- [ ] **RPKI RTR client:** VRP table is retained (not cleared) on RTR disconnection. Operational state shows `staleness_since` timestamp when disconnected. Verified by stopping the RTR server and checking that route validation states do not immediately flip to NotFound.
-- [ ] **RPKI RTR Session ID:** Cache Reset PDU triggers VRP table flush + Reset Query, not a fatal error. Tested by restarting the RPKI validator mid-session.
-- [ ] **RPKI decision integration:** `compare_routes` has a `step_rpki_validation` step *before* `step_local_pref`. A route with `ValidationState::Invalid` loses to a route with `ValidationState::NotFound` regardless of local-pref value. Verified with a unit test injecting a VRP table directly.
-- [ ] **RPKI revalidation trigger:** When the VRP table updates (new ROA received), affected routes are re-evaluated in the decision process. Verified by adding a ROA for an existing prefix and confirming the route's validation state updates without a BGP session reset.
-- [ ] **Add-Path path IDs:** Path IDs are scoped per-session. Two peers can both advertise `path_id=1` for the same prefix and both entries exist in the Loc-RIB. Verified with a two-peer unit test.
-- [ ] **Add-Path encoding direction:** UPDATE NLRI includes 4-byte path ID prefix only for sessions with `Send` capability negotiated. Sessions without Add-Path receive standard NLRI encoding. Verified by inspecting encoded UPDATE bytes per session.
-- [ ] **Add-Path session reset:** Enabling Add-Path for a peer triggers an Administrative Reset NOTIFICATION and session reestablishment. The new OPEN includes the Add-Path capability. Verified in integration test with FRR peer.
-- [ ] **BGP Roles NOTIFICATION:** Role Mismatch sends `error_code=2, error_subcode=11`, not any other code. Verified with a unit test for the NotificationMessage constructor and an FSM state machine test for mismatched roles.
-- [ ] **OTC egress strip:** Routes sent to Provider and Peer peers do not include the OTC attribute. Routes sent to Customer peers retain OTC. Verified by inspecting outgoing UPDATE attributes per peer role.
-- [ ] **OTC ingress check:** Routes received from a Customer with OTC already set are rejected (not accepted). Verified with a unit test injecting such an UPDATE.
-- [ ] **GTSM listener:** `IP_MINTTL=255` is set on the listener socket (not just the connect socket). Verified by attempting to connect a peer with TTL < 255 and confirming the TCP connection is rejected at the kernel level (no BGP FSM interaction).
-- [ ] **GTSM outbound:** BGP connect socket sends packets with TTL=255. Verified by tcpdump showing TTL=255 on outgoing SYN.
-- [ ] **Shutdown Communication encoding:** Length byte = `message_bytes.len()` (not `+ 1`). Round-trip encode/decode test passes. Messages longer than 128 bytes are truncated at encoding time.
-- [ ] **RTR reconnect backoff:** RTR reconnect uses exponential backoff (max 300s). Operational state exposes `next_reconnect_at`. Verified by stopping RTR server and observing log backoff intervals.
-- [ ] **GR + Add-Path:** Stalepath timer flushes all `path_id` variants for a peer's routes, not just one per prefix. Verified with a GR + Add-Path combined integration test.
+- [ ] **Repo hygiene:** `git ls-files labs/` shows no binary files. `labs/openrouter-binary` is in `.gitignore` and untracked.
+- [ ] **Repo hygiene:** `grep -r "password" labs/` shows no hardcoded credential values — only comments or placeholders.
+- [ ] **Planning artifacts:** `.planning/` is either removed from tracking (`git ls-files | grep "^\.planning/"` returns nothing) or its presence is explicitly documented in the README.
+- [ ] **License:** `LICENSE-MIT` and/or `LICENSE-APACHE` files exist in the repo root. `Cargo.toml` has `license = "MIT OR Apache-2.0"`.
+- [ ] **Cargo.toml metadata:** `cargo publish --dry-run` exits 0. Fields `description`, `license`, `repository`, `keywords`, and `categories` are populated.
+- [ ] **CI basics:** `.github/workflows/ci.yml` exists with at minimum: `cargo build`, `cargo test --workspace`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --all -- --check`.
+- [ ] **CI Linux-only:** CI matrix does not include `macos-latest` or `windows-latest`. `runs-on: ubuntu-latest` only.
+- [ ] **CI protoc:** Workflow installs `protobuf-compiler` (or uses `arduino/setup-protoc`) before `cargo build`.
+- [ ] **CI cache:** Workflow uses `Swatinem/rust-cache@v2`. CI run time is under 5 minutes on a warm cache.
+- [ ] **CI green:** First CI run on `main` is green (no red badges at launch time).
+- [ ] **Formatting:** `cargo fmt --all -- --check` exits 0 on the current codebase. A normalization commit exists before the CI check was added.
+- [ ] **Clippy clean:** `cargo clippy --all-targets -- -D warnings` exits 0 with no suppressions hiding real issues.
+- [ ] **README:** Top-level README exists with: what it is, Linux-only requirement, `cargo build` getting-started path (no Containerlab required), feature matrix, Containerlab lab section (separate from quick-start).
+- [ ] **docs.rs:** `src/lib.rs` has a `//!` crate-level doc comment describing what the crate is.
 
 ---
 
@@ -523,14 +399,13 @@ Add-Path RIB phase — design the Adj-RIB-In key structure to include path_id fr
 
 | Pitfall | Recovery Cost | Recovery Steps |
 |---------|---------------|----------------|
-| VRP table cleared on RTR disconnect | MEDIUM | Refactor RTR client state: separate `VrpTable` from `RtrConnectionState`; add staleness timer; re-run VRP-dependent route selection tests |
-| Session ID mismatch not handled | LOW | Add `Cache Reset` branch to RTR FSM: flush + reset query; add unit test for this path |
-| RPKI not wired into decision process | MEDIUM | Add `ValidationState` to `Route` struct; add `step_rpki_validation` before `step_local_pref`; re-run decision process tests |
-| Add-Path global path ID counter | MEDIUM | Move path ID allocator into per-session `AdjRibIn`; update `LocRibKey` to include `peer_addr`; fix GR stale-route tracking key |
-| Add-Path wrong NOTIFICATION subcode on role mismatch | LOW | Add `NotificationMessage::role_mismatch()` constructor; update FSM role-check to use it; unit test the subcode |
-| GTSM only on connect socket, not listener | LOW | Add `IP_MINTTL` setsockopt to `build_listener_with_md5` and plain listener path; retest with non-GTSM peer |
-| Shutdown Communication off-by-one length | LOW | Fix length encoding to `message.len()` not `message.len() + 1`; add round-trip unit test |
-| RTR hammering validator on reconnect | LOW | Wrap RTR connect loop in exponential backoff; add jitter; expose retry state via gRPC |
+| Compiled binary tracked in git | LOW (repo is still private) | `git rm --cached labs/openrouter-binary`, update `.gitignore`, commit before going public |
+| Binary committed to public repo | HIGH | `git filter-repo --path labs/openrouter-binary --invert-paths`; force-push; invalidate all existing forks/clones |
+| Hardcoded password in public repo | MEDIUM | Rotate the credential immediately (it's a test secret, so low severity); replace in file; commit; optionally rewrite history with `git filter-repo` |
+| CI fails on first run (wrong matrix) | LOW | Edit workflow YAML to remove macOS/Windows matrix; CI passes on next push |
+| CI fails due to missing protoc | LOW | Add `protoc` install step to workflow YAML; push fix |
+| `cargo fmt --check` fails in CI | MEDIUM | Run `cargo fmt --all` locally; commit as "style: normalize formatting"; add commit SHA to `.git-blame-ignore-revs` |
+| Missing license causes legal concern | LOW | Add LICENSE files and Cargo.toml field; push; no history rewrite needed |
 
 ---
 
@@ -538,41 +413,35 @@ Add-Path RIB phase — design the Adj-RIB-In key structure to include path_id fr
 
 | Pitfall | Prevention Phase | Verification |
 |---------|------------------|--------------|
-| VRP table cleared on RTR disconnect | RPKI RTR client — VRP store design | Stop RTR server; confirm route validation states unchanged for 60+ seconds |
-| RTR Session ID / Cache Reset not handled | RPKI RTR client — FSM implementation | Restart validator mid-session; confirm VRP table resets cleanly via Reset Query |
-| RPKI not wired into decision process | RPKI ROV decision integration | Unit test: Invalid route loses to NotFound route regardless of local-pref |
-| RTR reconnect without backoff | RPKI RTR client — reconnect loop | Stop RTR server; log confirms exponential backoff intervals |
-| Add-Path path ID scoping | Add-Path RIB — Loc-RIB key design | Two-peer test with both using path_id=1 for same prefix; both entries in Loc-RIB |
-| Add-Path direction asymmetry encoding | Add-Path capability negotiation | Encode UPDATE for Send-only session; confirm no path ID prefix in NLRI for Receive-only session |
-| Add-Path requires session reset | Add-Path capability negotiation — config change handler | Configure Add-Path on live FRR session; confirm NOTIFICATION sent and session reestablished |
-| GR + Add-Path stale-route key | Add-Path RIB — key design (prerequisite to GR interaction) | GR test with Add-Path: stalepath timer flushes both path_id variants |
-| BGP Roles wrong NOTIFICATION subcode | BGP Roles — capability negotiation | Unit test role mismatch → error_code=2, error_subcode=11 |
-| OTC forwarded to Provider/Peer | BGP Roles — OTC attribute encoding | Wireshark / UPDATE byte inspection: Provider-peer UPDATE lacks OTC attribute |
-| OTC ingress from Customer not rejected | BGP Roles — OTC ingress check | Unit test: UPDATE from Customer with OTC already set → session sends NOTIFICATION UPDATE error |
-| GTSM listener missing IP_MINTTL | GTSM — socket setup | Connect with TTL=64 when GTSM enabled → TCP connection rejected, no BGP FSM event |
-| Shutdown Communication length off-by-one | Shutdown Communication — encoding | Unit test: encode "test reason" → decode → matches original string exactly |
+| Compiled binary in git | Repo hygiene phase | `git ls-files labs/` shows no binaries |
+| Hardcoded password in tracked file | Repo hygiene phase | `grep -r "password" labs/` shows only comments/placeholders |
+| `.planning/` publicly visible | Repo hygiene phase | `git ls-files \| grep "^\.planning/"` returns nothing (or is documented) |
+| Missing license | Cargo.toml polish phase | `ls LICENSE*` shows license files; `cargo publish --dry-run` exits 0 |
+| Missing Cargo.toml metadata | Cargo.toml polish phase | `cargo publish --dry-run` exits 0 |
+| CI fails on macOS/Windows | CI setup phase | Workflow YAML has `runs-on: ubuntu-latest` only; CI is green |
+| CI fails due to missing protoc | CI setup phase | CI runs `cargo build` successfully without manual intervention |
+| Slow CI without cache | CI setup phase | CI warm run completes under 5 minutes |
+| Clippy without `-D warnings` | CI setup phase | `cargo clippy --all-targets -- -D warnings` is in workflow and exits 0 |
+| `cargo fmt` check without normalization | Code cleanup phase | `cargo fmt --all -- --check` exits 0; normalization commit predates CI check |
+| README assumes lab prerequisites | README phase | README has two getting-started paths; Linux requirement is documented prominently |
 
 ---
 
 ## Sources
 
-- [RFC 8210 — RPKI to Router Protocol v1](https://www.rfc-editor.org/rfc/rfc8210) (HIGH — Session ID, Cache Reset, staleness handling)
-- [RFC 6811 — BGP Prefix Origin Validation](https://www.rfc-editor.org/rfc/rfc6811) (HIGH — Valid/NotFound/Invalid states, decision process integration point)
-- [RFC 7115 — Origin Validation Operation Based on RPKI](https://www.rfc-editor.org/rfc/rfc7115) (HIGH — prefer Valid over NotFound, fail-open behavior, do not manipulate LOCAL_PREF)
-- [RPKI ROV: About Stale RTR Servers and How to Monitor Them — RIPE Labs](https://labs.ripe.net/author/lukas_tribus/rpki-rov-about-stale-rtr-servers-and-how-to-monitor-them/) (HIGH — real-world stale VRP incidents, monitoring requirements)
-- [RFC 7911 — Advertisement of Multiple Paths in BGP (Add-Path)](https://www.rfc-editor.org/rfc/rfc7911) (HIGH — path ID scoping, direction encoding, GR interaction footnote)
-- [RFC 7911 / MANRS — What happens when routers do not speak the same language](https://manrs.org/2022/04/rfc-7911-what-happens-when-routers-do-not-speak-the-same-language/) (MEDIUM — FRR Add-Path compatibility issues, session teardown requirement)
-- [RFC 9234 — Route Leak Prevention Using BGP Roles](https://datatracker.ietf.org/doc/html/rfc9234) (HIGH — Role Mismatch NOTIFICATION subcode 11, OTC attribute propagation rules)
-- [BGP Route Leak Prevention with RFC 9234 — APNIC Blog](https://blog.apnic.net/2023/05/10/bgp-route-leak-prevention-and-detection-with-the-help-of-rfc-9234/) (MEDIUM — operational deployment patterns, strict vs loose mode behavior)
-- [RFC 9234 possible bug — BIRD users list](https://bird.network.cz/pipermail/bird-users/2023-May/016905.html) (MEDIUM — real-world RFC 9234 implementation edge case in BIRD)
-- [RFC 5082 — GTSM](https://www.rfc-editor.org/rfc/rfc5082) (HIGH — TTL=255 requirement, listener enforcement)
-- [Linux IP_MINTTL for RFC 5082 GTSM — LWN.net](https://lwn.net/Articles/379070/) (HIGH — Linux kernel IP_MINTTL socket option, applies to listener and connect sockets)
-- [BGP TTL Security Shortcomings — ipSpace.net](https://blog.ipspace.net/2023/11/bgp-ttl-security-shortcomings/) (MEDIUM — real-world GTSM implementation gaps across platforms)
-- [RFC 8203 — BGP Administrative Shutdown Communication](https://www.rfc-editor.org/rfc/rfc8203) (HIGH — length encoding, UTF-8 requirement, max 128 bytes)
-- [RFC 9003 — Extended BGP Administrative Shutdown Communication](https://datatracker.ietf.org/doc/html/rfc9003) (HIGH — extends RFC 8203 to 255 bytes, 2-byte length field)
-- Codebase inspection: `src/bgp/capabilities.rs`, `src/bgp/messages.rs`, `src/decision/select.rs`, `src/tcp_md5.rs`, `src/peer_manager.rs`, `src/bfd/manager.rs` (HIGH — direct review of existing capability negotiation, decision process steps, socket infrastructure, TTL patterns from BFD)
+- Direct codebase inspection: `git ls-files`, `labs/openrouter-auth.toml`, `build.rs`, `Cargo.toml`, `.gitignore`, `src/gtsm.rs`, `src/fib/netlink.rs` (HIGH — actual state of the tracked repository)
+- [Cargo — Publishing on crates.io](https://doc.rust-lang.org/cargo/reference/publishing.html) (HIGH — required fields, `cargo publish --dry-run` behavior)
+- [Cargo — The Manifest Format](https://doc.rust-lang.org/cargo/reference/manifest.html) (HIGH — `license`, `description`, `categories`, `keywords` field requirements)
+- [Cargo Issue #9398 — Sensitive information in dirty working tree during publish](https://github.com/rust-lang/cargo/issues/9398) (HIGH — untracked files included by `cargo publish --allow-dirty`)
+- [GitHub Docs — Removing sensitive data from a repository](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository) (HIGH — `git filter-repo` approach, cost of history rewrite after public exposure)
+- [shift.click — GitHub Actions recipes for Rust](https://shift.click/blog/github-actions-rust/) (MEDIUM — clippy `-D warnings`, fmt check, build matrix guidance)
+- [InfinyOn — GitHub Actions best practices for Rust projects](https://infinyon.com/blog/2021/04/github-actions-best-practices/) (MEDIUM — caching, matrix optimization, step ordering)
+- [Swatinem/rust-cache GitHub Action](https://github.com/Swatinem/rust-cache) (HIGH — de facto standard Rust cache action, cache key strategy)
+- [arduino/setup-protoc GitHub Action](https://github.com/arduino/setup-protoc) (MEDIUM — standard approach for installing protoc in CI for Tonic/prost projects)
+- [rust-netlink/rtnetlink — Linux-only nature confirmed](https://github.com/rust-netlink/rtnetlink) (HIGH — confirms rtnetlink is Linux-specific, makes macOS/Windows CI non-viable)
+- [Depot — Fast Rust Builds with sccache and GitHub Actions](https://depot.dev/blog/sccache-in-github-actions) (MEDIUM — cache limits, why `Swatinem/rust-cache` is preferred over raw `actions/cache`)
 
 ---
 
-*Pitfalls research for: OpenRouter v2.3 — RPKI/ROV, Add-Path, BGP Roles/OTC, GTSM, Shutdown Communication*
-*Researched: 2026-03-23*
+*Pitfalls research for: OpenRouter v3.0 — GitHub publishing readiness (CI, packaging, repo hygiene, documentation)*
+*Researched: 2026-03-28*

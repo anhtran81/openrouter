@@ -1,26 +1,29 @@
 # Feature Research
 
-**Domain:** BGP Security & Path Diversity — RPKI/ROV, Add-Path, BGP Roles/OTC, GTSM, Shutdown Communication (v2.3)
-**Researched:** 2026-03-23
-**Confidence:** HIGH — all five features grounded in official RFCs, verified against FRR/Juniper deployment notes and APNIC/MANRS operational guidance
+**Domain:** GitHub Publishing Readiness — Open Source Rust Networking Project
+**Researched:** 2026-03-28
+**Confidence:** HIGH — findings cross-verified against Rust GitHub Template, RustyBGP, bgpd-rs, cargo publishing docs, and current CI ecosystem
 
 ---
 
-## Context: v2.3 Scope Only
+## Context: What Already Exists
 
-v2.2 shipped BFD, CLI, and config persistence. This file covers ONLY what is new in v2.3.
+This is v3.0 polish on a complete 27,500 LOC Rust BGP implementation with 734 passing tests.
+The goal is NOT new protocol features. The goal is making the existing codebase presentable,
+discoverable, and usable by anyone who lands on the GitHub repo.
 
-**Do not re-implement:**
+**What already ships and does NOT need to be built:**
 
-| Feature | Status |
-|---------|--------|
-| BGP FSM, RIB, policy engine, decision process | DONE |
-| NOTIFICATION Cease encoder (subcodes 1–9) | DONE |
-| Per-session capability tracking | DONE |
-| TCP listener / socket2 infrastructure | DONE |
-| Unknown optional-transitive attribute forwarding | DONE |
-| MP-BGP per-AFI/SAFI RIBs (IPv4 + IPv6) | DONE |
-| BFD, CLI, config persistence | DONE |
+| Component | Status |
+|-----------|--------|
+| Core BGP implementation (FSM, RIB, policy, decision) | DONE |
+| Multi-vendor interop (FRR + BIRD) | DONE |
+| Containerlab topologies (multiple `.clab.yml` files) | DONE |
+| 734 passing tests | DONE |
+| gRPC management interface | DONE |
+| Interactive CLI (`openrouter-cli`) | DONE |
+| Config persistence | DONE |
+| Binary artifacts in `labs/` | DONE (but tracked in git — this is wrong) |
 
 ---
 
@@ -28,284 +31,188 @@ v2.2 shipped BFD, CLI, and config persistence. This file covers ONLY what is new
 
 ### Table Stakes (Users Expect These)
 
-In the context of a production-adjacent BGP implementation, all five v2.3 features are table stakes. A router without RPKI ROV is considered negligent by current ISP/MANRS standards. GTSM and Shutdown Communication are trivially expected by any operator peering with FRR/BIRD. Route leak prevention via BGP Roles is now required by major IXPs.
+Features that any serious open-source Rust project MUST have. Missing these signals
+an abandoned or unprofessional project. These are the baseline for GitHub publishing.
 
-| Feature | Why Expected | Complexity | Notes |
-|---------|--------------|------------|-------|
-| RPKI/ROV — validation state (Valid/Invalid/NotFound) | MANRS requirement; all production BGP implementations support origin validation; absent = considered insecure by modern ISP standards | HIGH | Requires async RTR client + VRP table + decision-process integration. Three states defined in RFC 6811: Valid (ROA matches), Invalid (covered by ROA but wrong origin AS), NotFound (no ROA covers it) |
-| RTR client (RFC 8210) | Needed to fetch VRP (Validated ROA Payload) data from external RPKI cache (Routinator, Cloudflare, etc.) | HIGH | TCP connection to cache; Reset Query on startup → Cache Response → IPv4/IPv6 Prefix PDUs → End-of-Data. Serial Query for incremental updates. Serial number tracks sync state. IPv4 and IPv6 prefix PDUs carry (prefix, max-len, origin-AS, flags) tuples |
-| BGP Add-Path (RFC 7911) | Expected for iBGP RR deployments to prevent path hiding; FRR, BIRD, Junos, and Cisco all support it; absent = suboptimal convergence in RR topologies | MEDIUM | Capability code 69, per-AFI/SAFI send/receive field (1=receive, 2=send, 3=both). 4-byte Path Identifier prepended to NLRI. Path ID assignment is per-peer. Best path SHOULD always be included in advertised set |
-| BGP Roles / OTC attribute (RFC 9234) | Route leak prevention; increasingly mandated at major IXPs (AMS-IX, LINX, MSK-IX, France-IX already enforce it). Junos 25.2R1, FRR, BIRD all support it | MEDIUM | BGP Role Capability (code 9, 1 octet). Role values: 0=Provider, 1=RS, 2=RS-Client, 3=Customer, 4=Peer. OTC attribute (type 35, transitive). Set on egress to Customer/Peer/RS-Client. Checked on ingress. Role Mismatch triggers NOTIFICATION error code 2, subcode 11 |
-| GTSM TTL Security (RFC 5082) | Single-call protection against off-path CPU exhaustion attacks; on every eBGP hardening checklist; enabled by default on most carrier-grade routers | LOW | Set IP_TTL=255 on outbound TCP. Set IP_MINTTL=255 via `setsockopt` on receive socket (Linux 2.6.34+ / IPv6: IPV6_MINHOPCOUNT on 2.6.35+). Silently drop sub-255 inbound packets. Per-peer opt-in config flag |
-| Shutdown Communication (RFC 9003, obsoletes RFC 8203) | Operators expect a human-readable reason when a BGP peer shuts down; universally supported in FRR/BIRD/Junos/Cisco; absence means operators see silent NOTIFICATION with no context | LOW | Cease NOTIFICATION subcodes 2 (Administrative Shutdown) and 4 (Administrative Reset) only. 8-bit length field, 0–255 octets (RFC 9003 raised limit from RFC 8203's 128). UTF-8 encoded string. Log malformed on receive. RFC 9003 is the current standard |
+| Feature | Why Expected | Complexity | Depends On |
+|---------|--------------|------------|------------|
+| README.md with architecture overview and feature list | Every repo needs a README — GitHub renders it as the homepage. Without it, users bounce immediately | LOW | Nothing; write from scratch |
+| README badges (CI status, license, Rust edition) | Signals "this project is alive and passing." CI badge alone increases perceived trustworthiness | LOW | CI pipeline must exist first |
+| LICENSE file (MIT OR Apache-2.0 dual) | Required by crates.io; Rust ecosystem convention; absence means "cannot legally use this" | LOW | Nothing; boilerplate |
+| CHANGELOG.md consolidating 6 milestones | Users want to understand project history; employers reviewing portfolio want to see evolution | MEDIUM | Requires consolidating existing milestone docs |
+| GitHub Actions CI (build + test + clippy + fmt) | Any PR or push should validate the build. Without CI, contributors have no confidence | MEDIUM | None (new `.github/workflows/` directory) |
+| `cargo fmt --check` in CI | Enforces consistent code style; Rust community expects it in any maintained project | LOW | CI pipeline |
+| `cargo clippy -- -D warnings` in CI | Catches common Rust mistakes; required for any project claiming production quality | LOW | CI pipeline |
+| Cargo.toml metadata (description, license, keywords, repository) | Required by crates.io; improves discoverability even if not publishing there | LOW | Nothing |
+| `.gitignore` excluding `target/` and build artifacts | Without it, `target/` gets committed accidentally; binary files in `labs/` are already wrong | LOW | Nothing |
+| One-command demo topology | Users need to be able to run the router in under 5 minutes; Containerlab topology already exists, just needs one entrypoint | LOW | Existing `labs/` structure |
 
-### Differentiators (Operationally Valuable, Demonstrate Deeper Protocol Mastery)
+### Differentiators (Competitive Advantage for this Portfolio Project)
+
+Features that go beyond baseline and make the project stand out. These demonstrate
+depth of understanding — important for the career goal (Cloudflare/Fly.io/Oxide/Fastly).
 
 | Feature | Value Proposition | Complexity | Notes |
 |---------|-------------------|------------|-------|
-| RPKI "invalid = reject" policy | Most implementations default to "prefer valid, tolerate invalid." Actively rejecting invalids is the correct posture per RIPE-800 and MANRS | LOW (policy hook only) | Implement as configurable per-peer policy action: accept/prefer-valid/reject-invalid. Hooks into existing policy engine and decision process |
-| RTR cache reconnection with VRP retention | Production RTR clients must survive cache restarts without losing VRP table — losing VRP data on reconnect would thrash route validation states | MEDIUM | Keep last known VRP table in memory during reconnect window. Exponential backoff on TCP failure. Mark table as "stale" not "empty" |
-| RFC 9003 full length (255 octets) not just RFC 8203 (128) | Operators using CJK/Cyrillic scripts hit the 128-byte limit; RFC 9003 example: "Planned work" = 65 bytes in English, 139 bytes in Russian | LOW (increment over RFC 8203) | Implement RFC 9003 from the start. Remain backward-compatible: messages ≤128 bytes work transparently with RFC 8203 peers; longer messages cause that peer to log an error (acceptable) |
-| Add-Path per-AFI/SAFI independence | Capability is negotiated per (AFI, SAFI) tuple; must work independently for IPv4 Unicast and IPv6 Unicast to support mixed-stack RR deployments | MEDIUM | Separate path ID namespaces per (AFI, SAFI, peer). Extend existing per-AFI/SAFI NLRI encoding path |
-| BGP Roles opportunistic mode (not strict) | RFC 9234 allows operation even if only one side advertises Role capability; strict mode breaks peers not supporting RFC 9234 | LOW (design decision) | Default: proceed if peer doesn't advertise Role capability (opportunistic). Strict mode as per-peer opt-in config. Matches FRR and Junos defaults |
+| Feature matrix in README (RFC number + version shipped + interop tested) | Very few Rust BGP projects document which RFCs they implement at this level of detail. This directly proves protocol depth to reviewers | MEDIUM | Data exists in PROJECT.md; needs reformatting |
+| Architecture diagram (ASCII or Mermaid) | Shows design thinking; networking employers assess system architecture skill. FRR/BIRD topology diagram shows real-world context | MEDIUM | Need to create from existing understanding of codebase |
+| Example configs for common topologies (eBGP, iBGP with RR, dual-stack) | Makes the project immediately usable. `labs/openrouter.toml` exists but is a lab-specific config; need clean, commented examples | LOW | Existing configs are starting points |
+| `cargo install` support with proper Cargo.toml bins declared | Enables `cargo install openrouter` if published. Even without crates.io publish, shows packaging intent | LOW | Cargo.toml already has `[[bin]]` entries |
+| GitHub Releases with pre-built binary | Users shouldn't need to compile from source; pre-built binary for x86_64-linux lowers barrier to trying the project | MEDIUM | Requires release workflow in GitHub Actions |
+| Code hygiene — dead code audit, `pub` visibility audit | Production-quality Rust projects don't have `#[allow(dead_code)]` scattered everywhere. Clean code signals professionalism | HIGH | Requires reading every module |
+| `cargo doc` clean (no broken doc links, rustdoc passes) | docs.rs will show this for any crates.io publish; also ensures code is documented | LOW | Moderate doc comment work |
+| SECURITY.md (vulnerability reporting policy) | Standard for any security-relevant project; a BGP router affects network infrastructure | LOW | Boilerplate + contact method |
 
-### Anti-Features (Do Not Build in v2.3)
+### Anti-Features (Do Not Build)
+
+Features that seem like good ideas for "polish" but create more work than value for this milestone.
 
 | Feature | Why Requested | Why Problematic | Alternative |
 |---------|---------------|-----------------|-------------|
-| RPKI inline validation (no external cache) | Avoid external cache dependency | Full RPKI relying party requires fetching/parsing/validating X.509 certificates, CRLs, manifests, and ROAs from IANA/RIR repositories; weeks of work orthogonal to BGP; security-critical correctness burden | RTR client to external validator (Routinator, OctoRPKI, Cloudflare) — the universal industry pattern |
-| BGPsec path validation (RFC 8205) | "While doing RPKI, add per-hop signatures too" | Requires per-hop RPKI Router Key infrastructure; near-zero real-world deployment; massively complex ASN.1/X.509 crypto per UPDATE; well beyond v2.3 scope | RPKI origin validation (RFC 6811) covers 95%+ of real-world route hijack/leak detection benefit |
-| Add-Path with ECMP FIB programming | "If I can see multiple paths, use them all locally" | ECMP FIB programming is a separate unimplemented feature; conflates advertisement diversity (Add-Path's purpose) with local forwarding diversity; scope explosion | Add-Path as advertisement extension only. ECMP FIB is a separate future feature |
-| BGP Roles strict mode as default | "Force role verification on all peers" | Breaking change for any peer not advertising Role capability; RFC 9234 explicitly allows asymmetric operation | Opportunistic mode default; strict mode as per-peer opt-in config option |
-| RTR over SSH/TLS transport | "Secure the RPKI cache connection" | SSH subsystem adds significant setup complexity; TLS cert management adds operational overhead; plaintext TCP to localhost/trusted validator is the universal deployment pattern | TCP to local or private-network cache. TLS deferred to future milestone |
-| Graceful RPKI cache failover with multiple caches | "What if the cache goes down?" | Multi-cache failover requires priority ordering, health tracking, and synchronization across VRP tables; adds significant RTR client complexity beyond v2.3 scope | Single cache connection with stale-table retention during reconnect. Multi-cache is v3+ |
+| Publish to crates.io | "Make it installable" | A BGP router daemon is not a library — it's a binary tool. crates.io is primarily for libraries. Publishing a binary to crates.io creates ongoing maintenance burden (version bumps, API stability expectations). The project isn't designed as a reusable library | GitHub Releases binary + `cargo install` from git. This is the pattern used by most CLI tools |
+| Docker image / Dockerfile | "Lower barrier to entry" | Containerlab already handles the networking isolation. A Docker image without Containerlab context is useless for BGP testing since BGP needs real network interfaces. Adds CI complexity for image build/push | Document Containerlab setup in README. That IS the correct deployment unit |
+| Code coverage badge (codecov/coveralls) | "Shows test quality" | Requires third-party service integration (codecov.io account, tokens, badge setup). Coverage % for a networking daemon is misleading — protocol edge cases aren't well-measured by line coverage | State the test count (734 tests) directly in README. More honest than a % |
+| GitHub Pages documentation site | "Professional docs site" | Requires Jekyll/mdBook setup, additional CI workflow, ongoing maintenance. Content would duplicate the README for a project of this scope | Well-structured README + rustdoc is sufficient. GitHub Pages is for projects with multiple users needing tutorials |
+| Dependabot / Renovate bot setup | "Keep dependencies up to date" | Automated PRs create noise without a real review process. A learning project's dependencies are fine as-is | Manual `cargo update` before releases |
+| CONTRIBUTING.md with full contributor workflow | "Looks professional" | This is a solo learning project. A detailed CONTRIBUTING.md implies an active contributor community that doesn't exist and won't exist | A one-paragraph note in README: "contributions welcome, open an issue" |
+| Multiple CI matrix targets (Windows, macOS) | "Cross-platform support" | The router uses Linux-specific socket options (`IP_MINTTL`, `SO_MARK`, netlink). It is Linux-only by design. Testing on Windows/macOS would fail on features that are intentionally Linux-specific | Single Ubuntu CI target. Document Linux requirement clearly |
+| Semantic release / automated version bumps | "Professional release process" | Adds significant workflow complexity (commit message format enforcement, changelog generation). The project uses milestone-based releases, not commit-driven versioning | Manual CHANGELOG entries + git tags on release |
 
 ---
 
 ## Feature Dependencies
 
 ```
-[RPKI/ROV: decision-process validation state assignment]
-    └──requires──> [VRP table: in-memory (prefix, max-len, origin-AS) store]
-                       └──requires──> [RTR client actor: TCP connection + PDU codec]
-                                          └──requires──> [Tokio async runtime] (already present)
+[README.md]
+    └──requires──> [CHANGELOG.md] (links to version history)
+    └──requires──> [LICENSE file] (badge links to it)
+    └──requires──> [CI badge] ──requires──> [GitHub Actions CI workflow]
+    └──requires──> [Architecture diagram] (embedded or linked)
+    └──requires──> [Feature matrix] (RFC table)
 
-[Add-Path: NLRI with prepended 4-byte path ID]
-    └──requires──> [Capability 69 negotiation in OPEN per-AFI/SAFI]
-    └──requires──> [Per-peer path ID allocator (counter per (peer, AFI, SAFI))]
-    └──requires──> [NLRI encoder/decoder that conditionally prepends path ID]
+[GitHub Actions CI workflow]
+    └──requires──> [.github/workflows/ directory]
+    └──runs──>     [cargo build, cargo test, cargo clippy, cargo fmt]
+    └──no CI matrix needed] — Linux only is intentional
 
-[BGP Roles / OTC attribute]
-    └──requires──> [BGP Role Capability (code 9) in OPEN encoder/decoder]
-    └──requires──> [OTC attribute encode/decode (type code 35, 4-byte AS value)]
-    └──requires──> [Ingress hook in UPDATE processing: check OTC on receive]
-    └──requires──> [Egress hook in Adj-RIB-Out: set OTC before advertising downstream]
+[GitHub Releases binary]
+    └──requires──> [release workflow in GitHub Actions]
+    └──requires──> [git tag convention documented]
+    └──produces──> [x86_64-unknown-linux-gnu binary artifact]
 
-[GTSM]
-    └──requires──> [Per-peer config flag: ttl-security]
-    └──uses──>     [Existing TCP listener infrastructure (socket2 crate)] (already present)
+[.gitignore]
+    └──fixes──>    [binary files currently in labs/ (openrouter-binary, openrouter-cli-binary)]
+    └──prevents──> [target/ directory being tracked]
 
-[Shutdown Communication]
-    └──requires──> [Existing NOTIFICATION Cease encoder] (already present)
-    └──enhances──> [Cease subcodes 2 and 4 only]
+[Cargo.toml metadata]
+    └──standalone — no dependencies
+    └──enables──>  [cargo install from git]
+    └──required for──> [crates.io publish, if ever desired]
+
+[Example configs]
+    └──derived from──> [existing labs/*.toml configs]
+    └──referenced by──> [README getting started section]
+
+[Code cleanup]
+    └──prerequisite for──> [cargo clippy -D warnings in CI]
+    └──prerequisite for──> [cargo doc clean]
 ```
 
 ### Dependency Notes
 
-- **RTR client must be an independent async Tokio task.** VRP data arrives asynchronously on a separate TCP connection from the RPKI cache. Communicate to the decision process via `Arc<RwLock<VrpTable>>` so route validation reads are non-blocking.
-- **RPKI ROV must not hard-drop routes without explicit policy.** RFC 6811 §5 states: "Implementations MUST NOT exclude a route from the Adj-RIB-In or from consideration in the decision process as a side effect of its validation state, unless explicitly configured to do so." Default behavior: NotFound and Invalid routes remain in Adj-RIB-In; policy can filter them.
-- **Add-Path requires extending per-session capability tracking (v1.1 infrastructure).** The existing `PeerCapabilities` struct needs an `add_path: HashMap<(Afi, Safi), AddPathMode>` field. No new capability negotiation infrastructure needed.
-- **OTC attribute (type 35) is handled transparently by peers without RFC 9234 support.** The existing unknown optional-transitive attribute forwarding (v1.1) passes OTC through correctly for non-RFC 9234 speakers. We need explicit encode/check logic only when we implement the Role capability.
-- **GTSM reuses socket2 infrastructure from v2.0 TCP-MD5.** The `socket2` crate already sets socket options on the BGP TCP listener. GTSM adds `setsockopt(IP_MINTTL, 255)` and `setsockopt(IP_TTL, 255)` on the same socket objects.
-- **Shutdown Communication is purely additive.** When sending Cease subcode 2 or 4, optionally append the 1-byte length + UTF-8 string. On receive, parse and log. No new codec infrastructure required.
+- **CI must be working before README badges.** Adding a broken CI badge is worse than no badge.
+- **Binary artifacts must be removed from git before release workflow.** `labs/openrouter-binary` and `labs/openrouter-cli-binary` are committed binaries (9MB + 4.5MB). These must be gitignored before creating any release workflow.
+- **Cargo.toml metadata is a prerequisite for everything.** License field is required; without it `cargo build` in CI may warn and crates.io publish would fail.
+- **Code cleanup must precede `clippy -D warnings` in CI.** If existing dead code / warnings exist, enabling `-D warnings` in CI will break the build immediately.
 
 ---
 
 ## MVP Definition
 
-### Launch With (v2.3)
+### Launch With (v3.0)
 
-All five features are committed per PROJECT.md. This is not an optional list — it is the full v2.3 scope.
+The minimum that makes the repo presentable to a hiring manager or senior engineer
+at a networking company who discovers it on GitHub.
 
-- [ ] **RTR client** — TCP connection to external RPKI cache; Reset Query on startup; parse IPv4/IPv6 Prefix PDUs and End-of-Data; build in-memory VRP table; Serial Query for incremental updates; reconnect with stale-table retention on TCP failure
-- [ ] **RPKI/ROV** — Assign Valid/Invalid/NotFound state to each prefix in Adj-RIB-In using VRP table lookup; expose state in decision process (configurable: prefer-valid, reject-invalid); re-validate on VRP table change
-- [ ] **Add-Path** — Capability 69 negotiation per-AFI/SAFI with send/receive field; 4-byte path ID prepended to NLRI on send when peer supports receive; parse path-ID-prefixed NLRI on receive when we support receive; path ID allocator per (peer, AFI, SAFI); always include best path in advertised set
-- [ ] **BGP Roles / OTC** — Capability code 9 with 1-byte role value in OPEN; OTC attribute (type 35) set on egress to Customer/Peer/RS-Client when not already present; OTC checked on ingress per RFC 9234 §4.2; Role Mismatch NOTIFICATION (error 2, subcode 11) on capability conflict; opportunistic mode default
-- [ ] **GTSM** — Per-peer `ttl-security` config flag; set `IP_TTL=255` on outbound TCP; set `IP_MINTTL=255` socket option on receive; silently drop sub-255 inbound packets; IPv6 via `IPV6_MINHOPCOUNT`
-- [ ] **Shutdown Communication** — RFC 9003 wire format: 8-bit length (0–255 octets), UTF-8 string; append to Cease subcode 2 and 4 on send when a reason string is configured; parse on receive and log; log malformed/invalid UTF-8 in hex
+- [ ] **README.md** — Project description, feature matrix (RFCs implemented), architecture diagram, getting started (Containerlab + one command), badge row (CI + license)
+- [ ] **LICENSE** — MIT OR Apache-2.0 dual license file(s)
+- [ ] **CHANGELOG.md** — Consolidated from 6 milestones, summarizes what shipped in each version
+- [ ] **GitHub Actions CI** — Single workflow: `cargo build`, `cargo test`, `cargo clippy -- -D warnings`, `cargo fmt --check` on push/PR to main
+- [ ] **Cargo.toml metadata** — `description`, `license = "MIT OR Apache-2.0"`, `keywords`, `categories`, `repository`, `readme` fields
+- [ ] **.gitignore** — Exclude `target/`, `labs/openrouter-binary`, `labs/openrouter-cli-binary`, `.planning/`, build artifacts
+- [ ] **Code cleanup** — Enough dead code removed and warnings resolved that `clippy -D warnings` passes
+- [ ] **Example configs** — 2-3 clean, commented TOML configs: basic eBGP, iBGP with RR, dual-stack
 
-### Recommended Phase Ordering Within v2.3
+### Add After Core Polish (v3.x)
 
-Order by risk and external dependency (lowest-risk first, validate infrastructure before adding complexity):
+- [ ] **GitHub Releases workflow** — Trigger on git tag; upload pre-built x86_64-linux binary
+- [ ] **SECURITY.md** — Vulnerability reporting policy (given this is network infrastructure)
+- [ ] **rustdoc cleanup** — `cargo doc --no-deps` passes without warnings
 
-1. **GTSM** — One socket option call + config flag. Zero new data structures. No external dependency.
-2. **Shutdown Communication** — Additive bytes to existing NOTIFICATION encoder. No new infrastructure. Zero risk.
-3. **BGP Roles / OTC** — New capability + new attribute type + ingress/egress hooks. Moderate scope. No external dependency.
-4. **Add-Path** — Capability negotiation + NLRI codec change + path ID allocator. Touches UPDATE encoding/decoding path. Needs comprehensive test coverage including FRR interop.
-5. **RPKI/ROV** — New async actor (RTR client) + VRP table + decision-process integration. Most complex; requires running external RPKI cache in Containerlab topology.
+### Future Consideration (v4+)
 
-### Defer to v2.4+
-
-- BGPsec (RFC 8205) — per-hop path validation with X.509 signatures
-- RTR over TLS — transport security for RPKI cache connection
-- Multi-cache RTR failover
-- ECMP multipath FIB integration with Add-Path paths
-- RPKI inline relying party (no external cache dependency)
-- BFD multihop (RFC 5883) — different UDP port, requires multihop BGP topology
+- [ ] **`pub` API visibility audit** — If the project ever grows a library consumer
+- [ ] **Comprehensive doc comments on all public items** — If crates.io publish becomes a goal
+- [ ] **Multi-arch builds** — aarch64-linux if running on ARM servers becomes relevant
 
 ---
 
 ## Feature Prioritization Matrix
 
-| Feature | Protocol Value | Implementation Cost | v2.3 Priority |
-|---------|----------------|---------------------|---------------|
-| GTSM | HIGH — eBGP session hardening | LOW — 1 socket option + config flag | P1 |
-| Shutdown Communication (RFC 9003) | HIGH — operator UX, universal expectation | LOW — additive bytes to existing encoder | P1 |
-| BGP Roles / OTC | HIGH — route leak prevention, IXP mandate | MEDIUM — new cap + attr + ingress/egress hooks | P1 |
-| Add-Path | HIGH — path diversity for RR topologies | MEDIUM — NLRI codec + path ID allocator | P1 |
-| RTR client + RPKI/ROV | VERY HIGH — origin security, MANRS compliance | HIGH — async actor + VRP table + decision-process | P1 |
+| Feature | Visibility Impact | Implementation Cost | Priority |
+|---------|-------------------|---------------------|----------|
+| README.md | HIGH — first thing any visitor sees | MEDIUM — need to write it, not just copy | P1 |
+| LICENSE | HIGH — legal requirement, badge dependency | LOW — boilerplate | P1 |
+| GitHub Actions CI | HIGH — CI badge is trust signal | MEDIUM — new infra, debug on first run | P1 |
+| Cargo.toml metadata | MEDIUM — invisible until crates.io | LOW — field additions | P1 |
+| .gitignore fix | HIGH — prevents embarrassing artifacts in repo | LOW — file edits | P1 |
+| Code cleanup (clippy gate) | MEDIUM — gating CI quality | HIGH — may find real issues | P1 |
+| CHANGELOG.md | MEDIUM — shows project history | MEDIUM — consolidation work | P1 |
+| Example configs | MEDIUM — usability | LOW — derives from existing | P2 |
+| Architecture diagram | MEDIUM — demonstrates design thinking | MEDIUM — ASCII art / Mermaid | P2 |
+| GitHub Releases binary | LOW — convenience feature | MEDIUM — release workflow | P2 |
+| SECURITY.md | LOW — compliance | LOW — boilerplate | P2 |
+| rustdoc cleanup | LOW — secondary docs | LOW-MEDIUM — doc comment work | P3 |
 
-All five are P1 per PROJECT.md scope. The matrix informs **phase ordering within the milestone**, not inclusion/exclusion.
-
----
-
-## Protocol Behavior Reference
-
-### RPKI/ROV (RFC 6811 + RFC 8210)
-
-**Validation states:**
-- **Valid**: At least one VRP matches (prefix covered, prefix length ≤ VRP max-length, origin AS matches VRP origin AS)
-- **Invalid**: At least one VRP covers the prefix (prefix address + length match) but no VRP's origin AS matches the route's origin AS
-- **NotFound**: No VRP covers the route prefix at all
-
-**ROA/VRP matching rule** (all three conditions must hold):
-1. VRP prefix length ≤ route prefix length (VRP is an exact match or less specific)
-2. VRP prefix address bits match the route prefix for the VRP prefix length
-3. Route prefix length ≤ VRP max-length
-4. Route origin AS = VRP origin AS
-
-**RTR session flow:**
-1. TCP connect to cache
-2. Send Reset Query (version=1, session-id=0)
-3. Receive Cache Response → IPv4 Prefix PDUs → IPv6 Prefix PDUs → End-of-Data (contains serial number)
-4. Store serial number; periodically send Serial Query (serial=last-seen) for incremental updates
-5. Receive announcements (flag=1) and withdrawals (flag=0) since last serial
-6. On TCP failure: retain current VRP table as stale; reconnect with backoff; re-issue Reset Query
-
-**Decision process integration:**
-- NotFound: neutral (no ROA exists — route proceeds normally)
-- Valid: prefer over NotFound via LOCAL_PREF adjustment or dedicated weight
-- Invalid: configurable — default accept with lower preference; strict mode rejects
-
-### BGP Add-Path (RFC 7911)
-
-**Capability code 69.** Each capability instance is a tuple: `(AFI, SAFI, Send/Receive)`. Send/Receive: 1=receive-only, 2=send-only, 3=both.
-
-**NLRI encoding with path ID:**
-```
-+--------------------------------+
-| Path Identifier (4 octets)     |
-+--------------------------------+
-| Length (1 octet)               |
-+--------------------------------+
-| Prefix (variable)              |
-+--------------------------------+
-```
-
-**Path ID rules:**
-- Must uniquely identify a path per (prefix, peer) pair
-- Generated fresh per peer — do not re-use upstream path IDs
-- Best path SHOULD always be included in the advertised set (RFC 7911 §4)
-- On withdrawal: if Path Identifier is unknown, silently ignore
-
-**Interaction with decision process:** The decision process selects the best path normally. Add-Path advertises additional paths beyond the best. The path ID is purely a disambiguation key — it carries no routing semantics.
-
-### BGP Roles / OTC (RFC 9234)
-
-**Role values (Capability code 9, 1-octet payload):**
-
-| Value | Role | May advertise to | May receive from |
-|-------|------|------------------|------------------|
-| 0 | Provider | Customer only (after OTC set) | Customer, Peer, RS-Client |
-| 1 | Route Server | RS-Client only | RS-Client |
-| 2 | RS-Client | Route Server | Route Server |
-| 3 | Customer | Provider, Peer, RS-Client | Provider |
-| 4 | Peer (lateral) | Customer only (after OTC set) | Customer, Peer |
-
-**OTC attribute (type code 35, 4-byte AS value):**
-
-Egress rules (when to set OTC):
-- Advertising to a Customer, Peer, or RS-Client: if OTC not present, add OTC with local AS number
-- If OTC already present and local role is Provider/Peer/RS: do NOT send (this would be a route leak)
-
-Ingress rules (when OTC indicates a leak):
-- Received from Customer or RS-Client: if OTC present → leak detected, mark route ineligible
-- Received from Peer: if OTC present and OTC value ≠ peer's AS → leak, mark ineligible
-- Received from Provider, Peer, or RS without OTC: add OTC with remote AS number (fill in for propagation tracking)
-
-**Role Mismatch NOTIFICATION:** Error code 2 (OPEN Message Error), subcode 11. Sent when both peers advertise Role capability but with incompatible pairs. Valid pairs: Provider-Customer, RS-RS-Client, Peer-Peer. Any other combination is a mismatch.
-
-### GTSM (RFC 5082)
-
-**Outbound:** `setsockopt(TCP_SOCKET, IPPROTO_IP, IP_TTL, 255)` — all packets sent with TTL=255.
-
-**Inbound:** `setsockopt(TCP_SOCKET, IPPROTO_IP, IP_MINTTL, 255)` — kernel silently drops any arriving TCP segment with TTL < 255.
-
-For IPv6: `setsockopt(TCP_SOCKET, IPPROTO_IPV6, IPV6_MINHOPCOUNT, 255)` — available on Linux 2.6.35+.
-
-**Why it works:** For directly connected eBGP peers (one hop), a genuine packet arrives with TTL=255 exactly. An off-path attacker's packet traverses at least one router, reducing TTL to ≤254. The kernel drops it before BGP ever processes it.
-
-**What it does NOT protect:** Multi-hop eBGP sessions, iBGP (TTL varies with topology), insider/on-wire spoofing.
-
-### Shutdown Communication (RFC 9003)
-
-**Wire format** (appended to Cease NOTIFICATION data):
-```
-+------------------+
-| Length (1 octet) |  0–255 inclusive
-+------------------+
-| Shutdown Comm.   |  UTF-8 string, Length octets
-| (variable)       |
-+------------------+
-```
-
-**Applies to:** Cease subcode 2 (Administrative Shutdown) and subcode 4 (Administrative Reset) only.
-
-**Encode:** When a per-peer shutdown reason string is configured and subcode is 2 or 4, append length + UTF-8 bytes after the standard Cease NOTIFICATION header.
-
-**Decode:** Read 1-byte length. If 0, no string. If > 0, read that many bytes, validate UTF-8 (log in hex if invalid). Log the message for operator visibility. Do not crash on malformed input.
-
-**Backward compat with RFC 8203:** Messages ≤128 bytes are transparent to RFC 8203 implementations. Messages 129–255 bytes cause RFC 8203 peers to log an error — acceptable behavior, not a session problem.
+**Priority key:**
+- P1: Must have for v3.0 launch — repo is not publishable without these
+- P2: Should have — adds professional polish, can be phased
+- P3: Nice to have — future consideration
 
 ---
 
-## Interaction with Existing Features
+## Competitor Feature Analysis
 
-| Existing Feature | New Feature | Interaction |
-|------------------|-------------|-------------|
-| Decision process (9-step, v1.0) | RPKI/ROV | Validation state (Valid/Invalid/NotFound) feeds into step 1 weighting or pre-step filtering. Must not hard-drop without explicit policy per RFC 6811 §5 |
-| Per-session capability tracking (v1.1) | Add-Path, BGP Roles | Extend `PeerCapabilities` struct: add `add_path: HashMap<(Afi, Safi), AddPathMode>` and `bgp_role: Option<BgpRole>` |
-| Unknown optional-transitive forwarding (v1.1) | OTC attribute | Peers without RFC 9234 forward OTC (type 35) transparently via existing unknown-attr logic. We need explicit encode/check only when implementing the role |
-| NOTIFICATION Cease encoder (v1.0+) | Shutdown Communication | Additive: when sending Cease subcode 2 or 4 with a configured reason string, append 1-byte length + UTF-8 bytes to existing NOTIFICATION data field |
-| TCP listener / socket2 (v2.0 TCP-MD5) | GTSM | Reuse socket2 infrastructure; add `IP_MINTTL=255` and `IP_TTL=255` socket options. Both features coexist on same TCP socket |
-| MP-BGP per-AFI/SAFI RIBs (v2.1) | Add-Path, RPKI/ROV | Add-Path path IDs are namespaced per (AFI, SAFI, peer). VRP table covers both IPv4 and IPv6 prefixes (separate PDU types in RTR) |
-| Policy engine (prefix lists, route maps, communities) | RPKI/ROV | Validation state should be matchable in route maps (match rpki valid/invalid/notfound → set local-pref / reject) |
-| BFD fast failure (v2.2) | GTSM | Independent mechanisms at different layers. GTSM operates at IP TTL before TCP; BFD operates at UDP keepalive level. No interaction |
+Reference projects used to calibrate expectations:
 
----
+| Feature | RustyBGP (osrg) | bgpd-rs (thepacketgeek) | Our Approach |
+|---------|-----------------|-------------------------|--------------|
+| README quality | Good — feature table, gRPC API docs, performance comparisons | Good — feature checklist, config examples, API demo | Target: add architecture diagram and getting-started path with Containerlab |
+| CI badges | Present (GitHub Actions) | Present (GitHub Actions) | Match: CI badge + license badge |
+| CHANGELOG | Not present | Not present | We WILL have one — 6 milestones of history to document |
+| Releases | No published releases | No published releases | Target P2: at least one tagged release with binary |
+| License | Apache-2.0 | MIT | MIT OR Apache-2.0 dual (Rust convention) |
+| Example configs | TOML/YAML examples in README | TOML examples in README | Separate `examples/` directory with commented configs |
+| crates.io | Not published | Published (bgpd-rs) | Not a goal — binary daemon, not a library |
+| Containerlab | Not mentioned | Not mentioned | DIFFERENTIATOR — we have working multi-vendor labs |
+| RFC compliance table | Implicit in code | Feature checklist | DIFFERENTIATOR — explicit RFC numbers, versions shipped, interop tested |
 
-## RFC Reference Table
-
-| Feature | Primary RFC | Key Points |
-|---------|-------------|------------|
-| RPKI Origin Validation | RFC 6811 | Three states: Valid/Invalid/NotFound; ROA matching 4-condition rule; must not hard-drop without policy |
-| RTR Protocol | RFC 8210 (v1, obsoletes RFC 6810) | Reset/Serial Query; IPv4/IPv6 Prefix PDUs; End-of-Data with serial; incremental updates via serial diff |
-| Add-Path | RFC 7911 | Capability 69; per-AFI/SAFI send/receive; 4-byte path ID prepended to NLRI; best path always included |
-| BGP Roles / OTC | RFC 9234 | Capability code 9; OTC type 35; Provider/RS/RS-Client/Customer/Peer roles; Role Mismatch error 2/subcode 11 |
-| GTSM | RFC 5082 (obsoletes RFC 3682) | TTL=255 send; IP_MINTTL=255 receive; silently drop sub-255; eBGP single-hop only |
-| Shutdown Communication | RFC 9003 (obsoletes RFC 8203) | Max 255 octets (vs 128 in RFC 8203); 8-bit length; UTF-8; Cease subcodes 2 and 4 only |
+**Key differentiator: the Containerlab multi-vendor lab with FRR + BIRD interop is unique.**
+Neither RustyBGP nor bgpd-rs document this level of real-world testing. The README should
+lead with this as evidence of protocol correctness, not just claim it.
 
 ---
 
 ## Sources
 
-- [RFC 6811 — BGP Prefix Origin Validation](https://www.rfc-editor.org/rfc/rfc6811.html)
-- [RFC 8210 — RPKI to Router Protocol, Version 1](https://datatracker.ietf.org/doc/html/rfc8210)
-- [RFC 7911 — Advertisement of Multiple Paths in BGP](https://www.rfc-editor.org/rfc/rfc7911.html)
-- [RFC 9234 — Route Leak Prevention and Detection Using Roles in UPDATE and OPEN Messages](https://datatracker.ietf.org/doc/html/rfc9234)
-- [RFC 5082 — The Generalized TTL Security Mechanism (GTSM)](https://www.rfc-editor.org/rfc/rfc5082)
-- [RFC 9003 — Extended BGP Administrative Shutdown Communication](https://datatracker.ietf.org/doc/html/rfc9003)
-- [RFC 8203 — BGP Administrative Shutdown Communication](https://www.rfc-editor.org/rfc/rfc8203) (reference for backward compat context)
-- [Cloudflare blog: RPKI and the RTR protocol](https://blog.cloudflare.com/rpki-and-the-rtr-protocol/)
-- [APNIC Blog: RFC 9234 observed in the wild (May 2023)](https://blog.apnic.net/2023/05/16/rfc-9234-observed-in-the-wild/)
-- [MANRS: Preventing and Detecting BGP Route Leaks With RFC 9234](https://manrs.org/2023/01/preventing-and-detecting-bgp-route-leaks-with-the-help-of-rfc-9234/)
-- [APNIC Blog: BGP route leak prevention and detection with RFC 9234](https://blog.apnic.net/2023/05/10/bgp-route-leak-prevention-and-detection-with-the-help-of-rfc-9234/)
-- [ipSpace: Optimal BGP Path Selection with BGP Additional Paths](https://blog.ipspace.net/2021/12/bgp-multipath-addpath/)
-- [NLnet Labs Routinator RTR Service documentation](https://routinator.docs.nlnetlabs.nl/en/stable/rtr-service.html)
-- [Noction: Advertising Multiple Paths in BGP (BGP-Addpath)](https://www.noction.com/blog/bgp-addpath-multipath)
-- [ipSpace: Advantages of Using GTSM with eBGP](https://blog.ipspace.net/2023/03/advantages-bgp-gtsm/)
-- [Linux LWN: IP_MINTTL socket option added in 2.6.34](https://lwn.net/Articles/379070/)
+- [RustyBGP GitHub](https://github.com/osrg/rustybgp) — reference for Rust BGP project presentation
+- [bgpd-rs GitHub](https://github.com/thepacketgeek/bgpd-rs) — reference for bgp daemon README structure
+- [Rust GitHub Template](https://rust-github.github.io/) — canonical Rust project boilerplate checklist
+- [Luke MathWalker's GitHub Actions Rust Gist](https://gist.github.com/LukeMathWalker/5ae1107432ce283310c3e601fac915f3) — CI workflow patterns (dtolnay over actions-rs)
+- [Publishing to crates.io — The Cargo Book](https://doc.rust-lang.org/cargo/reference/publishing.html) — Cargo.toml required fields
+- [Packaging and distributing a Rust tool — CLI in Rust](https://rust-cli.github.io/book/tutorial/packaging.html) — binary distribution patterns
+- [taiki-e/upload-rust-binary-action](https://github.com/taiki-e/upload-rust-binary-action) — GitHub Releases binary upload pattern
 
 ---
-*Feature research for: OpenRouter v2.3 BGP Security & Path Diversity*
-*Researched: 2026-03-23*
+*Feature research for: OpenRouter v3.0 GitHub Publishing Readiness*
+*Researched: 2026-03-28*

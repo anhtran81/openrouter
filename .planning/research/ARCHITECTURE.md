@@ -1,298 +1,381 @@
 # Architecture Research
 
-**Domain:** BGP Security & Path Diversity integration for existing Rust BGP router (v2.3)
-**Researched:** 2026-03-23
-**Confidence:** HIGH — based on direct source code analysis of the existing codebase (21,200 LOC, 561 tests) plus RFC analysis for RPKI/RTR (RFC 8210/6811), Add-Path (RFC 7911), BGP Roles/OTC (RFC 9234), GTSM (RFC 5082), and Shutdown Communication (RFC 8203)
+**Domain:** GitHub publishing readiness for a Rust BGP router (v3.0 polish milestone)
+**Researched:** 2026-03-28
+**Confidence:** HIGH — based on direct inspection of the existing codebase (27,500 LOC, 734 tests, 6 milestones shipped) and verified GitHub Actions patterns
 
 ---
 
-## Existing System Overview (v2.2 Baseline)
+## Standard Architecture
+
+### System Overview
+
+v3.0 is not a new system architecture. It is a set of publishing artifacts that attach to the
+existing codebase without altering any BGP protocol logic. The diagram below shows where each
+publishing deliverable integrates.
 
 ```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                          Management Layer                                │
-│  ┌────────────────────┐   ┌──────────────────────────────────────────┐  │
-│  │  gRPC Server       │   │  CLI (reedline REPL)                     │  │
-│  │  (tonic, [::]:50051│──►│  Tab completion, show cmds, config mode  │  │
-│  └────────────────────┘   └──────────────────────────────────────────┘  │
-│     ManagementCommand channel → Router event loop                        │
-├─────────────────────────────────────────────────────────────────────────┤
-│                        Router Event Loop (router.rs)                     │
-│  Router::run() — tokio::select! across peer events, BFD events,         │
-│  management commands. Owns RouterConfig, relays to RibManager/PeerMgr.  │
-├────────────────────────────────────┬────────────────────────────────────┤
-│           Actor Layer              │                                     │
-│  ┌─────────────────────────────┐   │  ┌─────────────────────────────┐   │
-│  │  PeerManager (peer_manager) │   │  │  RibManager (rib/manager)   │   │
-│  │  - TCP listeners (v4+v6)    │   │  │  - AdjRibIn/LocRib/AdjRibOut│   │
-│  │  - Spawns per-peer Session  │   │  │  - AdjRibIn/LocRib/AdjRibOut│   │
-│  │    actors (session.rs)      │──►│  │    V6 parallel structs      │   │
-│  │  - Collision resolution     │   │  │  - Decision process         │   │
-│  │  - TCP-MD5 socket setup     │   │  │  - Policy engine            │   │
-│  └─────────────────────────────┘   │  │  - MRAI timer enforcement   │   │
-│  ┌─────────────────────────────┐   │  │  - GR state machine         │   │
-│  │  BfdManager (bfd/manager)   │   │  └─────────────────────────────┘   │
-│  │  - Single UDP socket :3784  │   │  ┌─────────────────────────────┐   │
-│  │  - Per-peer BfdSession      │   │  │  FIB actors (fib/)          │   │
-│  │  - BfdEvent → Router        │   │  │  - FibSyncTask (IPv4)       │   │
-│  └─────────────────────────────┘   │  │  - FibSyncTaskV6 (IPv6)     │   │
-│                                    │  │  - Netlink sync             │   │
-│                                    │  └─────────────────────────────┘   │
-├────────────────────────────────────┴────────────────────────────────────┤
-│                       BGP Wire Layer (bgp/)                              │
-│  codec.rs (framing) │ messages.rs (OPEN/UPDATE/NOTIFICATION) │           │
-│  capabilities.rs (OPEN negotiation) │ update.rs (NLRI parsing) │         │
-│  attributes.rs (PathAttribute enum) │ fsm.rs (pure state machine)       │
-├─────────────────────────────────────────────────────────────────────────┤
-│                       Config Layer (config/)                             │
-│  RouterConfig / PeerConfig (serde TOML) │ persistence.rs (atomic writes)│
-└─────────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────┐
+│                     EXISTING CODEBASE (protocol unchanged)           │
+│                                                                      │
+│  src/lib.rs — library crate root (16 pub modules)                   │
+│  src/main.rs — daemon binary entry point                            │
+│  src/bin/cli/main.rs — CLI binary entry point                       │
+│  proto/openrouter.proto — gRPC service definition                   │
+│  build.rs — tonic_prost_build codegen (auto-runs on cargo build)    │
+│  Cargo.toml — package manifest                                       │
+│  labs/ — Containerlab topologies and test scripts                   │
+│  tests/ — integration test suite (session_isolation.rs)             │
+└─────────────────────────────────────────────────────────────────────┘
+            │
+            │  v3.0 attaches publishing artifacts — no protocol changes
+            │
+  ┌─────────┴──────────┬────────────────┬────────────────────────────┐
+  ▼                    ▼                ▼                            ▼
+┌────────────┐  ┌────────────┐  ┌──────────────┐  ┌──────────────────┐
+│ CI Pipeline│  │  Release   │  │ Docs &       │  │  Code Hygiene    │
+│            │  │ Packaging  │  │ Examples     │  │  (in-place)      │
+│.github/    │  │            │  │              │  │                  │
+│ workflows/ │  │Cargo.toml  │  │README.md     │  │src/ dead code    │
+│  ci.yml    │  │ metadata   │  │CHANGELOG.md  │  │pub visibility    │
+│  release.yml│ │release.yml │  │LICENSE       │  │error handling    │
+│            │  │ binary     │  │examples/     │  │.gitignore        │
+│            │  │ upload     │  │labs/demo/    │  │                  │
+└────────────┘  └────────────┘  └──────────────┘  └──────────────────┘
 ```
 
-### Existing Component Responsibilities
+### Component Responsibilities
 
-| Component | File | Responsibility |
-|-----------|------|----------------|
-| Router | router.rs | Top-level coordinator: spawns all actors, owns RouterConfig, routes events |
-| PeerManager | peer_manager.rs | TCP listener/connector, spawns session tasks, collision resolution |
-| Session task | session.rs | Per-peer async task: drives FSM, reads/writes TCP stream |
-| Fsm | bgp/fsm.rs | Pure state machine: Event → Vec<Action>, no I/O |
-| RibManager | rib/manager.rs | Owns all RIB tables, decision process, policy, FIB dispatch |
-| BfdManager | bfd/manager.rs | Owns all BFD sessions over single UDP socket |
-| FibSyncTask | fib/task.rs | Applies Loc-RIB snapshots to kernel via Netlink |
-| PolicyDb | policy/ | Prefix list and route map evaluation |
-| Config | config/ | RouterConfig/PeerConfig serde, persistence |
+| Component | Responsibility | Status |
+|-----------|----------------|--------|
+| `src/` (all modules) | BGP protocol — DO NOT MODIFY protocol logic in v3.0 | Existing, ~27,500 LOC |
+| `Cargo.toml` | Package manifest — add description, license, categories, keywords, repository, readme | Existing, needs metadata |
+| `build.rs` | Proto codegen — unchanged | Existing, complete |
+| `labs/` | Containerlab topologies — add `labs/demo/` subdirectory, keep all existing labs | Existing, extend |
+| `.gitignore` | Repo hygiene — add `.planning/` and `labs/openrouter-binary` exclusions | Existing, incomplete |
+| `.github/workflows/` | CI and release automation — entire new directory | New |
+| `README.md` | Project entry point — feature matrix, quickstart, topology diagram | New |
+| `CHANGELOG.md` | Consolidated 6-milestone history in Keep a Changelog format | New |
+| `LICENSE` | Dual MIT/Apache-2.0 | New |
+| `examples/` | Standalone config files for common BGP topologies | New |
 
 ---
 
-## v2.3 Feature Integration Analysis
+## Recommended Project Structure
 
-### Feature 1: GTSM / TTL Security (RFC 5082)
+Target state after v3.0 — only new and modified files shown:
 
-**Scope:** Narrowest change in v2.3. Sets IP_TTL=255 on outgoing TCP connections and verifies TTL≥254 (single-hop) on incoming TCP segments via IP_MINTTL socket option.
+```
+openrouter/
+├── .github/
+│   └── workflows/
+│       ├── ci.yml                    # NEW: build, test, clippy, fmt — triggers on push/PR
+│       └── release.yml               # NEW: binary packaging — triggers on version tags
+│
+├── examples/
+│   ├── basic-ebgp.toml               # NEW: minimal two-peer eBGP config
+│   ├── route-reflector.toml          # NEW: iBGP with route reflector topology
+│   ├── dual-stack.toml               # NEW: IPv4 + IPv6 dual-stack config
+│   └── security-hardened.toml        # NEW: GTSM + TCP-MD5 + RPKI config
+│
+├── labs/
+│   ├── demo/                         # NEW: one-command demo topology
+│   │   ├── topology.clab.yml         # NEW: minimal 1-FRR-peer demo
+│   │   ├── openrouter.toml           # NEW: demo config
+│   │   ├── frr/                      # NEW: FRR peer config for demo
+│   │   │   ├── frr.conf
+│   │   │   └── daemons
+│   │   └── run-demo.sh               # NEW: single command to build, deploy, verify
+│   ├── frr/                          # Existing — unchanged
+│   ├── frr-2/                        # Existing — unchanged
+│   ├── topology.clab.yml             # Existing — unchanged
+│   ├── topology-ipv6.clab.yml        # Existing — unchanged
+│   ├── topology-auth.clab.yml        # Existing — unchanged
+│   ├── topology-gr.clab.yml          # Existing — unchanged
+│   └── ... (all existing labs)       # Existing — unchanged
+│
+├── src/
+│   └── ... (all modules)             # Existing — in-place hygiene only, no structural changes
+│
+├── tests/
+│   └── session_isolation.rs          # Existing — unchanged
+│
+├── proto/
+│   └── openrouter.proto              # Existing — unchanged
+│
+├── .gitignore                        # MODIFIED: add .planning/, labs/openrouter-binary,
+│                                     #   labs/openrouter-cli-binary
+├── build.rs                          # Existing — unchanged
+├── Cargo.toml                        # MODIFIED: add publishing metadata fields
+├── Cargo.lock                        # Existing — unchanged
+├── CHANGELOG.md                      # NEW: consolidated from 6 milestones
+├── LICENSE                           # NEW: MIT OR Apache-2.0 (SPDX dual)
+└── README.md                         # NEW: project entry point
+```
 
-**Integration point:** `src/tcp_md5.rs` and `peer_manager.rs`
+### Structure Rationale
 
-The existing `connect_with_md5()` and `build_listener_with_md5()` in `tcp_md5.rs` already use raw `socket2::Socket` for TCP setup. GTSM requires two kernel socket options:
-- `IP_TTL = 255` on the outgoing socket (before `connect()`)
-- `IP_MINTTL = 254` on the accepted socket (forces kernel to drop packets with TTL < 254)
+- **`.github/workflows/`:** The only location GitHub Actions scans for workflow files. Two files instead of one keeps CI (every push) and release (tags only) concerns independent — separate triggers, separate job graphs, separate failure consequences.
+- **`examples/`:** Standalone TOML configs, not Containerlab topologies. They document how to configure OpenRouter for common scenarios without requiring Containerlab to be installed. Cargo convention for example artifacts; immediately discoverable at repo root level.
+- **`labs/demo/`:** A simpler, isolated topology for first-time users. Kept separate from the existing comprehensive ISP lab so the demo can be minimal (1 FRR peer, eBGP only) without removing existing lab richness.
+- **`src/` structure unchanged:** All v3.0 source changes are in-place hygiene (dead code removal, pub visibility audit, error handling consistency). No new modules, no new directories, no structural changes.
 
-**New vs modified:**
-- MODIFIED: `src/tcp_md5.rs` — add `set_gtsm()` helper function using `setsockopt(IP_TTL)` and `setsockopt(IP_MINTTL)`. The Linux kernel `IP_MINTTL` constant is 21 (from `linux/in.h`), not in the libc crate as of 2024 — needs manual constant definition.
-- MODIFIED: `src/peer_manager.rs` — call `set_gtsm()` in outgoing connect path and on accepted sockets, gated on `PeerConfig::gtsm: bool`.
-- MODIFIED: `src/config/types.rs` — add `gtsm: bool` field to `PeerConfig` (default false, serde default).
+---
 
-**Data flow:** No message-level changes. GTSM is purely at the TCP socket layer. The session task, FSM, and RibManager are completely unaffected.
+## Architectural Patterns
 
-**Config schema addition:**
+### Pattern 1: Cargo Metadata as Publishing Contract
+
+**What:** The `[package]` section of `Cargo.toml` is the publishing interface. It controls what `cargo install --git`, `cargo doc`, and tooling display.
+
+**When to use:** Required for any Rust project being published publicly.
+
+**Trade-offs:** All metadata is in one file. Purely additive — no existing functionality changes.
+
+**Required additions:**
+
 ```toml
-[[peers]]
-address = "10.0.0.2"
-remote_as = 65001
-gtsm = true
+[package]
+name = "openrouter"
+version = "1.0.0"          # bump from 0.1.0 to 1.0.0 at v3.0 release
+edition = "2021"
+description = "A BGP-4 router in Rust — dual-stack, RFC-compliant, peers with FRR and BIRD"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/USER/openrouter"
+keywords = ["bgp", "networking", "router", "routing", "rfc4271"]
+categories = ["network-programming", "command-line-utilities"]
+readme = "README.md"
+
+[profile.release]
+strip = true               # reduces binary from ~40MB to ~8-12MB
 ```
+
+**Cargo.toml already has:** Both `[[bin]]` entries (`openrouter` and `openrouter-cli`), which makes both binaries installable via `cargo install --git`.
+
+### Pattern 2: Split CI / Release Workflows
+
+**What:** Two separate GitHub Actions workflow files with different trigger conditions.
+
+**When to use:** Any project that runs tests frequently and also produces release binaries. Merging them into one file forces per-step `if: startsWith(github.ref, 'refs/tags/')` guards that make the file confusing and waste runner time on non-release pushes.
+
+**Trade-offs:** Two files to maintain. Worth it — the concerns are categorically different.
+
+**CI workflow (`.github/workflows/ci.yml`):**
+
+```yaml
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Build & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Format check
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy -- -D warnings
+      - name: Test
+        run: cargo test --all
+```
+
+**Release workflow (`.github/workflows/release.yml`):**
+
+```yaml
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - x86_64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Install musl tools
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get install -y musl-tools
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Rename binary
+        run: |
+          cp target/${{ matrix.target }}/release/openrouter \
+             openrouter-${{ matrix.target }}
+      - uses: softprops/action-gh-release@v1
+        with:
+          files: openrouter-${{ matrix.target }}
+```
+
+**Important note on `build.rs`:** The proto codegen runs automatically during `cargo build` and `cargo test`. The `Swatinem/rust-cache@v2` action caches `~/.cargo/registry` and the full `target/` directory including `OUT_DIR` codegen outputs — subsequent CI runs do not regenerate protos from scratch. No special CI configuration is needed for the build script.
+
+### Pattern 3: One-Command Demo Topology
+
+**What:** A minimal Containerlab topology in `labs/demo/` that a first-time user can run with a single script to see OpenRouter establish a BGP session, exchange routes, and respond to CLI queries.
+
+**When to use:** Any networking project with complex prerequisites. The full ISP lab (5 FRR peers, 4 topology variants, multiple test scripts) is too much for a first impression.
+
+**Trade-offs:** A second, simpler topology to maintain. Kept intentionally minimal (1 FRR peer, eBGP only, no auth, no IPv6) so it stays easy to update when the binary changes.
+
+**Demo script design (`labs/demo/run-demo.sh`):**
+```bash
+#!/bin/bash
+set -e
+cd "$(dirname "$0")/../.."          # repo root
+cargo build --release
+cp target/release/openrouter labs/demo/openrouter-binary
+cd labs/demo
+sudo containerlab deploy -t topology.clab.yml
+sleep 30
+# Verify: check BGP summary on FRR peer
+sudo docker exec clab-openrouter-demo-frr-1 vtysh -c "show bgp summary"
+echo "Demo running. OpenRouter CLI:"
+echo "  sudo docker exec -it clab-openrouter-demo-openrouter openrouter-cli"
+```
+
+This is the same pattern as the existing `labs/run-tests.sh` — no new tool dependencies.
+
+### Pattern 4: CHANGELOG as Curated History
+
+**What:** A single `CHANGELOG.md` at repo root following Keep a Changelog format, summarizing 6 milestones (v1.0 through v2.3) as user-facing release notes.
+
+**When to use:** Any project publishing publicly for the first time after private development.
+
+**Trade-offs:** Must be authored manually from `.planning/milestones/` audit files. Not auto-generated. That is intentional — `.planning/` phase logs are implementation artifacts; CHANGELOG is the public-facing version history.
+
+**Do not expose:** `.planning/` directory contents. They contain GSD planning process artifacts (phase plans, session logs, STATE.md) with no value to external users.
 
 ---
 
-### Feature 2: Shutdown Communication (RFC 8203)
+## Data Flow
 
-**Scope:** Adds an optional human-readable UTF-8 string to NOTIFICATION Cease messages. The string rides as data in the existing `NotificationMessage.data` field.
+### CI Pipeline Data Flow
 
-**Integration point:** `src/bgp/messages.rs` and `src/session.rs` and `PeerCommand` channel
-
-Current `NotificationMessage` struct:
-```rust
-pub struct NotificationMessage {
-    pub error_code: u8,
-    pub error_subcode: u8,
-    pub data: Vec<u8>,  // already exists
-}
+```
+Developer push to main (or PR opened)
+        ↓
+GitHub triggers ci.yml
+        ↓
+┌───────────────────────────────────────────────────┐
+│  ubuntu-latest runner                             │
+│                                                   │
+│  actions/checkout@v4                              │
+│        ↓                                          │
+│  dtolnay/rust-toolchain@stable                    │
+│        ↓                                          │
+│  Swatinem/rust-cache@v2  (restores target/ cache) │
+│        ↓                                          │
+│  cargo fmt --check  →  PASS/FAIL                  │
+│  cargo clippy -D warnings  →  PASS/FAIL           │
+│  cargo test --all  →  PASS/FAIL (734 tests)       │
+└───────────────────────────────────────────────────┘
+        ↓
+GitHub PR status check: blocks merge on any failure
 ```
 
-RFC 8203 §3: the shutdown reason is encoded as a 1-byte length followed by up to 128 bytes of UTF-8 in the `data` field of a Cease (code 6) NOTIFICATION.
+### Release Pipeline Data Flow
 
-**New vs modified:**
-- MODIFIED: `src/bgp/messages.rs` — add `NotificationMessage::cease_with_reason(subcode: u8, reason: &str)` constructor that encodes the reason per RFC 8203 §3 (1-byte length + UTF-8, max 128 bytes, truncated silently).
-- MODIFIED: `src/session.rs` — `PeerCommand::Shutdown` already exists. Add `PeerCommand::ShutdownWithReason { reason: String }` variant (or extend the existing Shutdown variant to carry `Option<String>`).
-- MODIFIED: `src/config/types.rs` — add `shutdown_reason: Option<String>` to `PeerConfig`. When `admin_down = true` and this is set, the Cease carries the reason.
-- MODIFIED: `src/bgp/fsm.rs` — no structural change needed; the NOTIFICATION is constructed in the session task's action executor before being sent.
-
-**Inbound:** When receiving a NOTIFICATION, parse `data` for the shutdown reason and log it. This is purely observational — no routing behavior change.
-
-**Data flow:**
 ```
-PeerConfig::shutdown_reason
-    → PeerCommand::ShutdownWithReason
-    → session.rs execute_actions()
-    → NotificationMessage::cease_with_reason()
-    → TCP wire
+Developer: git tag v1.0.0 && git push --tags
+        ↓
+GitHub triggers release.yml (tags: v*)
+        ↓
+┌─────────────────────────────────────────┐
+│  Matrix runs in parallel:               │
+│                                         │
+│  [x86_64-unknown-linux-gnu]             │
+│  cargo build --release --target gnu     │
+│  → target/gnu/release/openrouter        │
+│                                         │
+│  [x86_64-unknown-linux-musl]            │
+│  apt install musl-tools                 │
+│  cargo build --release --target musl   │
+│  → target/musl/release/openrouter       │
+└─────────────────────────────────────────┘
+        ↓
+softprops/action-gh-release uploads both binaries
+        ↓
+GitHub Release page (auto-created by tag push):
+  openrouter-x86_64-unknown-linux-gnu
+  openrouter-x86_64-unknown-linux-musl
+        ↓
+Users: curl download  OR  cargo install --git URL
 ```
+
+### Build System Data Flow (existing, unchanged)
+
+```
+proto/openrouter.proto
+        ↓  (build.rs runs tonic_prost_build at cargo build time)
+$OUT_DIR/openrouter.pb.rs    (generated, not checked in)
+        ↓  (include_proto! macro in src/management/server.rs)
+src/management/  — gRPC server implementation
+```
+
+This chain is already correct and requires no CI configuration beyond `cargo build` / `cargo test`. The `Swatinem/rust-cache@v2` action caches the full `target/` directory so `OUT_DIR` contents survive between CI runs.
+
+### Key Integration Data Flows
+
+1. **`cargo install --git`:** Reads `Cargo.toml` `[[bin]]` entries. Both `openrouter` (daemon) and `openrouter-cli` (CLI) are already declared. Build script runs automatically. Works today once `Cargo.toml` has `repository` metadata.
+
+2. **Demo topology:** `labs/demo/run-demo.sh` builds from source, copies binary, deploys Containerlab, waits 30 seconds, verifies BGP session. User sees a working BGP exchange in under 2 minutes.
+
+3. **`cargo doc`:** Runs against the library crate (`src/lib.rs` and all `pub` modules). Dead code and unexported items removed during hygiene reduce doc noise. Doc comments on key public types become the API documentation.
+
+4. **`.gitignore` → binary exclusion:** The `labs/openrouter-binary` and `labs/openrouter-cli-binary` files are currently committed (visible as tracked files). They must be removed from git tracking with `git rm --cached` and added to `.gitignore` before the repo is published.
 
 ---
 
-### Feature 3: BGP Roles / OTC Attribute (RFC 9234)
+## Build Order for v3.0 Phases
 
-**Scope:** Three interacting pieces — capability negotiation in OPEN, OTC path attribute in UPDATE, and validation logic in AdjRibIn.
-
-**Integration points:** `bgp/capabilities.rs`, `bgp/attributes.rs`, `rib/manager.rs`, `config/types.rs`
-
-**RFC 9234 summary:**
-- Role Capability (code 9): advertised in OPEN, 1-byte value (Provider=0, RS=1, RS-Client=2, Customer=3, Lateral Peer=4)
-- OTC Attribute (type 35, optional-transitive): set when a route crosses from a non-Customer to Customer session. Its presence prevents re-advertising toward non-Customers.
-- A peer sending OTC on a Provider/RS path MUST send NOTIFICATION (code 2 = UPDATE error, subcode 11 = ROLE mismatch).
-
-**New vs modified:**
-
-- MODIFIED: `src/bgp/capabilities.rs` — add `Capability::BgpRole(u8)` variant (code 9). Parse and encode. One byte value.
-- MODIFIED: `src/bgp/attributes.rs` — add `attr_type::OTC = 35` constant and `PathAttribute::Otc(u32)` variant (value is the AS number where the OTC was set). Parsing is straightforward: 4 bytes.
-- MODIFIED: `src/config/types.rs` — add `role: Option<BgpRole>` to `PeerConfig` where `BgpRole` is a new enum `{ Provider, Rs, RsClient, Customer, LateralPeer }`. When set, the Role Capability is advertised in OPEN and OTC validation is active.
-- MODIFIED: `src/rib/types.rs` — add `peer_role: Option<u8>` to `PeerInfo` (populated on PeerUp from the negotiated peer role).
-- MODIFIED: `src/rib/manager.rs` — in the `UpdateReceived` handler, check OTC attribute:
-  - If route received from Customer/RS-Client and OTC is present: REJECT (NOTIFICATION, but session already processed; treat-as-withdraw).
-  - If route received from Provider/RS/Lateral and our role requires setting OTC: set `PathAttribute::Otc(local_as)` before storing in AdjRibIn.
-  - On outbound (AdjRibOut building): strip OTC when sending to Customers; reject sending to non-Customers if OTC is present.
-
-**Key decision:** OTC validation belongs in RibManager, not the session/FSM, because it requires knowledge of the local AS and the negotiated peer role — information only RibManager has in one place. The session task already discards the raw UPDATE bytes and passes `ParsedUpdate` to RibManager; OTC fits naturally in the `UpdateReceived` handler.
-
-**Config schema addition:**
-```toml
-[[peers]]
-address = "10.0.0.2"
-remote_as = 65001
-role = "customer"  # or "provider", "rs", "rs_client", "lateral_peer"
-```
-
----
-
-### Feature 4: BGP Add-Path (RFC 7911)
-
-**Scope:** Largest structural change in v2.3. Requires changes to capability negotiation, NLRI encoding/decoding, and RIB storage (multiple paths per prefix).
-
-**Integration points:** Almost all of: `bgp/capabilities.rs`, `bgp/update.rs`, `rib/types.rs`, `rib/adj_rib_in.rs`, `rib/adj_rib_out.rs`, `rib/loc_rib.rs`, `rib/manager.rs`, `decision/select.rs`
-
-**RFC 7911 summary:**
-- Add-Path Capability (code 69): 4-byte tuples of (AFI, SAFI, send/receive flags). Negotiated per AFI/SAFI.
-- When negotiated for RECEIVE: NLRI in UPDATE messages carry a 4-byte Path ID prepended to each prefix.
-- When negotiated for SEND: RibManager sends multiple paths per prefix, each with a locally-assigned Path ID.
-- Path ID is local to the session pair — it's not globally meaningful.
-
-**New vs modified:**
-
-- MODIFIED: `src/bgp/capabilities.rs` — add `Capability::AddPath(Vec<AddPathTuple>)` variant where `AddPathTuple` contains `afi: u16, safi: u8, send_receive: u8` (1=receive, 2=send, 3=both). Code 69.
-- MODIFIED: `src/rib/types.rs` — add `path_id: Option<u32>` field to both `Route` and `RouteV6`. `None` = standard single-path, `Some(id)` = Add-Path mode.
-- MODIFIED: `src/bgp/update.rs` — add `parse_nlri_with_path_id()` that reads 4-byte path ID before each prefix. The `ParsedUpdate` struct gets an `add_path: bool` flag. The parser chooses the correct NLRI reader based on whether Add-Path was negotiated for that peer session.
-- MODIFIED: `src/rib/adj_rib_in.rs` — change storage from `HashMap<Ipv4Network, Route>` to `HashMap<Ipv4Network, Vec<Route>>` (multiple paths per prefix, keyed by path_id). The existing `AdjRibIn::insert()` and `get()` APIs need updating.
-- MODIFIED: `src/decision/select.rs` — `select_best()` already operates over `&[Route]`; no change needed for single-best selection. Add-Path "send multiple" is an AdjRibOut concern.
-- MODIFIED: `src/rib/adj_rib_out.rs` — when Add-Path send is negotiated, build outbound UPDATE with multiple paths by iterating all paths for each prefix, assigning sequential Path IDs. When not negotiated, behavior is identical to today.
-- MODIFIED: `src/rib/manager.rs` — populate `PeerInfo` with `peer_supports_add_path: bool` and `add_path_send: bool` flags. Route encoding path in RibManager must check this per-peer before calling encode.
-- MODIFIED: `src/session.rs` / `peer_manager.rs` — the FSM `Fsm::new()` receives `advertise_add_path: bool` analogous to `advertise_ipv6`, to gate capability advertisement.
-
-**Structural note:** The parallel-struct pattern (V4/V6 structs instead of generics) established in v2.1 should be continued: Add-Path changes AdjRibIn, AdjRibOut, and LocRib for both the V4 and V6 variants. Do not introduce generics — the existing `RouteV6` + `AdjRibInV6` pattern is the project convention.
-
-**Config schema addition:**
-```toml
-[[peers]]
-address = "10.0.0.2"
-remote_as = 65001
-add_path_receive = true   # negotiate Add-Path receive for IPv4 unicast
-add_path_send = true      # negotiate Add-Path send for IPv4 unicast
-```
-
----
-
-### Feature 5: RPKI / ROV via RTR Client (RFC 8210 + RFC 6811)
-
-**Scope:** Largest new subsystem. Requires a new async actor (RpkiManager) that maintains RTR client state, populates a VRP (Validated ROA Payload) cache, and exposes a validation function consumed by RibManager's decision process.
-
-**RFC summary:**
-- RTR (RFC 8210): TCP protocol for fetching VRPs from a RPKI validator (e.g., Routinator, OctoRPKI). Client connects, sends Serial/Reset queries, receives Route Origin Authorization records as (prefix, max-len, origin-AS) tuples. Session uses incremental updates via serial numbers.
-- ROV (RFC 6811): Given a BGP route's (prefix, origin-AS), look it up in the VRP cache: Valid (matching ROA), Invalid (covered by ROA but wrong AS or too long), NotFound (no matching ROA).
-
-**New component: `src/rpki/`**
+The publishing deliverables have dependencies that dictate implementation order:
 
 ```
-src/rpki/
-├── mod.rs          # pub re-exports
-├── manager.rs      # RpkiManager actor: RTR client loop, VRP cache, validation fn
-├── rtr.rs          # RTR wire protocol (PDU parse/encode per RFC 8210)
-└── vrp_cache.rs    # VRP storage: HashMap<(Ipv4Network, u8, u32), ()> with prefix trie for lookup
+Phase 1: Code Hygiene & Repo Structure
+    ↓  (clippy must be clean before CI adds -D warnings)
+    ↓  (committed binaries must be removed before .gitignore blocks them)
+    ↓  (dead pub items removed before cargo doc generates docs)
+Phase 2: CI Pipeline
+    ↓  (CI must pass before any subsequent change is "safe to merge")
+    ↓  (clippy -D warnings requires Phase 1 to complete first)
+Phase 3: README + CHANGELOG + LICENSE + Examples
+    ↓  (README references examples and demo topology)
+    ↓  (CI validates everything added in this phase)
+Phase 4: Release Packaging
+    ↓  (requires clean CI — Phase 2)
+    ↓  (Cargo.toml version bump is the release trigger)
+Phase 5: Demo Topology
+         (no hard dependency on phases 1-4; can overlap with Phase 3-4)
+         (benefits from CI existing so the demo is automatically verified)
 ```
 
-**RpkiManager actor:**
-- Owns a tokio TCP connection to the configured RTR server (host:port from config).
-- Implements RTR session state machine: Serial Notify → Serial Query → Cache Response → End of Data.
-- Maintains `vrp_cache: HashMap<Ipv4Network, Vec<VrpEntry>>` where `VrpEntry = { max_len: u8, origin_as: u32 }`.
-- Exposes `fn validate(prefix: Ipv4Network, origin_as: u32) -> RouteValidity` (enum: Valid, Invalid, NotFound).
-- On RTR session drop: retains last-known cache (RFC 8210 §7: do not flush on disconnect, continue using stale VRPs).
-- Actor channel: `RpkiCommand { Validate { ... reply_tx }, GetStatus { reply_tx } }`.
-
-**RibManager integration:**
-- MODIFIED: `src/rib/manager.rs` — `RibManager` struct gets `rpki_tx: Option<mpsc::Sender<RpkiCommand>>`.
-- MODIFIED: decision process — after `select_best()`, if `rpki_tx` is Some, send `Validate` command for the best route's (prefix, origin-AS). The result is stored in `Route::rpki_validity: RouteValidity` and used:
-  - **Invalid routes**: drop from Loc-RIB (configurable: `rpki_invalid_action: Drop | Accept`).
-  - **Valid routes**: prefer over NotFound in the decision process (add as tiebreaker step after BGP identifier).
-- MODIFIED: `src/rib/types.rs` — add `rpki_validity: RouteValidity` field to `Route` and `RouteV6`. Default: `NotFound`.
-- MODIFIED: `src/decision/select.rs` — add `step_rpki_validity()` as step 8.5 (between peer IP and end) if ROV is enabled.
-
-**Router.rs integration:**
-- MODIFIED: `src/router.rs` — spawn RpkiManager if `config.rpki` is Some, pass `rpki_tx` to RibManager via a new `with_rpki()` builder.
-
-**Config schema addition:**
-```toml
-[rpki]
-server = "127.0.0.1:8282"   # RTR server address (e.g., Routinator)
-refresh_interval = 300       # seconds between Serial Queries
-retry_interval = 600         # seconds before reconnect on failure
-rpki_invalid_action = "drop" # or "accept" (default "drop")
-```
-
-**VRP cache lookup:** Use a prefix-based lookup. For a BGP route to prefix P with origin-AS O: iterate all VRPs where VRP.prefix contains P and P.len <= VRP.max_len. If any match O → Valid. If at least one matches prefix but none match O → Invalid. If no VRP covers P → NotFound. A simple `Vec<VrpEntry>` scan over ~500K ROAs would be ~10ms worst case — acceptable for background validation, not inline in the hot path.
-
-**Async design:** Validation is asynchronous (channel query to RpkiManager). The RibManager sends a fire-and-forget `Validate` message and uses a cached `rpki_validity` on the Route. On VRP cache refresh, RibManager receives a `RpkiCacheUpdated` notification and re-runs selection on the full Adj-RIB-In. This avoids blocking the decision process on RTR latency.
-
----
-
-## Complete v2.3 System Architecture
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                          Management Layer                                │
-│  gRPC Server  │  CLI (reedline)  │  Config: RouterConfig + rpki field   │
-├───────────────────────────────────┬─────────────────────────────────────┤
-│           Router Event Loop       │                                     │
-│  Spawns: FIB, RIB, Peer, BFD,    │                                     │
-│          RPKI actors              │                                     │
-├───────────────────────────────────┼──────────────────┬──────────────────┤
-│  PeerManager                      │  RibManager       │  RpkiManager     │
-│  - GTSM: setsockopt(IP_TTL=255,   │  - OTC validation │  (NEW)           │
-│    IP_MINTTL=254) on TCP sockets  │  - ROV via RPKI   │  RTR client:     │
-│  - Add-Path capability advertise  │    rpki_tx channel│  RFC 8210 PDUs   │
-│  - Role capability advertise      │  - Add-Path aware │  VRP cache       │
-│                                   │    AdjRibIn/Out   │  Validate fn     │
-│  Per-peer Session task            │  - MRAI + GR      │                  │
-│  - Shutdown reason in NOTIFICATION│    unchanged      │                  │
-│    (RFC 8203 Cease data encoding) │                   │                  │
-├───────────────────────────────────┴──────────────────┴──────────────────┤
-│  BGP Wire Layer (bgp/)                                                   │
-│  capabilities.rs: + AddPath(code 69) + BgpRole(code 9)                  │
-│  attributes.rs:   + PathAttribute::Otc(u32) (type 35)                   │
-│  messages.rs:     + NotificationMessage::cease_with_reason()            │
-│  update.rs:       + parse_nlri_with_path_id() for Add-Path NLRI         │
-├─────────────────────────────────────────────────────────────────────────┤
-│  RIB Layer (rib/)                                                        │
-│  types.rs:        + rpki_validity: RouteValidity on Route/RouteV6       │
-│                   + path_id: Option<u32> on Route/RouteV6               │
-│                   + peer_role: Option<u8> on PeerInfo                   │
-│  adj_rib_in.rs:   + multi-path storage Vec<Route> per prefix            │
-│  adj_rib_out.rs:  + Add-Path send: multiple paths with path IDs         │
-│  decision/select: + step_rpki_validity() tiebreaker                     │
-├─────────────────────────────────────────────────────────────────────────┤
-│  Config Layer (config/types.rs)                                          │
-│  PeerConfig: + gtsm, role, add_path_receive, add_path_send,             │
-│                shutdown_reason fields                                    │
-│  RouterConfig: + rpki: Option<RpkiConfig>                               │
-└─────────────────────────────────────────────────────────────────────────┘
-```
+**Why this order:**
+- Code hygiene first because `cargo clippy -D warnings` in CI (Phase 2) will fail if existing warnings are not cleared first. The two phases cannot be swapped.
+- CI second because every subsequent phase benefits from automatic regression detection. Adding README, examples, or demo code after CI exists means CI catches broken configs.
+- Docs/examples third because README is the synthesis document — it references features, examples, and the demo topology. Writing it when all referenced artifacts exist is more accurate.
+- Release packaging fourth because it requires a final Cargo.toml version bump and a working CI. The release workflow is only useful when the project is otherwise complete.
+- Demo topology is largely independent but should be validated after CI exists.
 
 ---
 
@@ -300,206 +383,115 @@ rpki_invalid_action = "drop" # or "accept" (default "drop")
 
 | Component | Status | What Changes |
 |-----------|--------|--------------|
-| `src/rpki/` | **NEW** | Entire directory: RpkiManager actor, RTR protocol, VRP cache |
-| `src/tcp_md5.rs` | MODIFIED | Add `set_gtsm()` helper; `IP_MINTTL` constant (Linux = 21) |
-| `src/bgp/capabilities.rs` | MODIFIED | Add `AddPath` (code 69) and `BgpRole` (code 9) variants |
-| `src/bgp/attributes.rs` | MODIFIED | Add `PathAttribute::Otc(u32)` (type 35) |
-| `src/bgp/messages.rs` | MODIFIED | Add `NotificationMessage::cease_with_reason()` |
-| `src/bgp/update.rs` | MODIFIED | Add path-ID-aware NLRI parser for Add-Path |
-| `src/session.rs` | MODIFIED | `PeerCommand::Shutdown` carries `Option<String>` reason |
-| `src/peer_manager.rs` | MODIFIED | GTSM socket setup; pass role/add-path flags to FSM |
-| `src/rib/types.rs` | MODIFIED | `Route`/`RouteV6`: +`rpki_validity`, +`path_id`; `PeerInfo`: +`peer_role` |
-| `src/rib/adj_rib_in.rs` | MODIFIED | Multi-path storage for Add-Path |
-| `src/rib/adj_rib_in_v6.rs` | MODIFIED | Multi-path storage for Add-Path (parallel V6) |
-| `src/rib/adj_rib_out.rs` | MODIFIED | Add-Path send with path ID assignment |
-| `src/rib/adj_rib_out_v6.rs` | MODIFIED | Add-Path send (parallel V6) |
-| `src/rib/manager.rs` | MODIFIED | OTC validation, RPKI query integration, Add-Path aware encode |
-| `src/decision/select.rs` | MODIFIED | Add ROV tiebreaker step |
-| `src/config/types.rs` | MODIFIED | Add `gtsm`, `role`, `add_path_*`, `shutdown_reason` to PeerConfig; add `RpkiConfig` struct to RouterConfig |
-| `src/router.rs` | MODIFIED | Spawn RpkiManager; wire `rpki_tx` into RibManager |
-| `src/bgp/fsm.rs` | MODIFIED | Store `advertise_add_path`, `advertise_role` flags; include in OPEN construction |
+| `.github/workflows/ci.yml` | **NEW** | Push/PR triggered CI: fmt, clippy, test |
+| `.github/workflows/release.yml` | **NEW** | Tag-triggered release: gnu + musl binary upload |
+| `README.md` | **NEW** | Feature matrix, quickstart, architecture diagram, lab topology |
+| `CHANGELOG.md` | **NEW** | Consolidated v1.0-v2.3 history, Keep a Changelog format |
+| `LICENSE` | **NEW** | MIT OR Apache-2.0 dual license |
+| `examples/` | **NEW** | 4 TOML config files covering common topologies |
+| `labs/demo/` | **NEW** | 1-peer demo topology with run script |
+| `Cargo.toml` | **MODIFIED** | Add: description, license, repository, keywords, categories, readme; bump version to 1.0.0; add `[profile.release] strip = true` |
+| `.gitignore` | **MODIFIED** | Add: `.planning/`, `labs/openrouter-binary`, `labs/openrouter-cli-binary` |
+| `src/` (all modules) | **MODIFIED in-place** | Dead code removal, pub visibility audit, error handling consistency — no structural changes |
+| `build.rs` | Unchanged | |
+| `proto/openrouter.proto` | Unchanged | |
+| `labs/` (existing) | Unchanged | All existing topologies and test scripts preserved |
+| `tests/session_isolation.rs` | Unchanged | |
 
-**Unchanged:** `bfd/`, `fib/`, `management/`, `cli/`, `gr_state.rs`, `policy/`, `config/persistence.rs`
-
----
-
-## Data Flow Changes
-
-### ROV Validation Flow
-
-```
-RTR Server (Routinator/etc)
-    │ TCP RFC 8210 PDUs
-    ▼
-RpkiManager::run() loop
-    │ VRP cache update
-    ▼
-vrp_cache: HashMap<prefix, Vec<VrpEntry>>
-    │
-    │  On UpdateReceived in RibManager:
-    ▼
-RibManager receives ParsedUpdate
-    → stores in AdjRibIn
-    → runs select_best()
-    → sends RpkiCommand::Validate to RpkiManager
-    ← RouteValidity (Valid/Invalid/NotFound)
-    → sets Route::rpki_validity
-    → if Invalid and rpki_invalid_action=Drop: discard from LocRib
-    → FIB sync
-```
-
-### Add-Path Flow (receive side)
-
-```
-Peer UPDATE with Path IDs in NLRI
-    │ session.rs parses with add_path flag
-    ▼
-ParsedUpdate::nlri = [(path_id, prefix), ...]
-    │
-    ▼
-RibManager::UpdateReceived
-    → AdjRibIn::insert(prefix, path_id, route)
-    → stored as Vec<Route> per prefix
-    → select_best() over all paths for the prefix
-    → best path → LocRib
-```
-
-### OTC Validation Flow
-
-```
-Peer UPDATE with PathAttribute::Otc(as_number)
-    │
-    ▼
-RibManager::UpdateReceived
-    → check peer_role from PeerInfo
-    → if role requires OTC enforcement:
-        → if route received from non-Customer and has OTC: treat-as-withdraw
-        → if route received from Customer session: set OTC(local_as) on outbound
-    → store in AdjRibIn (without OTC manipulation in inbound copy)
-    → apply OTC on outbound in AdjRibOut building
-```
-
-### Shutdown Communication Flow
-
-```
-PeerConfig::admin_down = true
-PeerConfig::shutdown_reason = Some("maintenance window")
-    │
-    ▼
-PeerManager → PeerCommand::ShutdownWithReason { reason }
-    │
-    ▼
-session.rs execute_actions()
-    → NotificationMessage::cease_with_reason(subcode=2, reason)
-    → BgpMessage::Notification encoded with RFC 8203 data field
-    → sent over TCP before close
-```
+**Not exposed in published repo:**
+- `.planning/` — GSD planning artifacts (add to .gitignore)
+- `labs/openrouter-binary`, `labs/openrouter-cli-binary` — pre-built binaries (remove from tracking, add to .gitignore)
+- `target/` — build artifacts (already in .gitignore)
 
 ---
 
-## Build Order Recommendation
+## Scaling Considerations
 
-Features ordered by dependency and blast radius:
+Publishing features are static artifacts. Relevant scaling concern is CI runtime, not user load.
 
-**Phase 1: GTSM + Shutdown Communication** (independent, narrow changes)
-
-GTSM and Shutdown Communication touch the fewest components and have zero dependencies on each other or later features. GTSM is a socket option change in `tcp_md5.rs` and `peer_manager.rs`. Shutdown Communication is a NOTIFICATION data encoding change. Build these first to validate the socket infrastructure (GTSM) and the PeerCommand/NOTIFICATION pipeline (Shutdown) before touching the RIB.
-
-**Phase 2: BGP Roles / OTC** (depends on: capabilities.rs, attributes.rs already stable)
-
-BGP Roles require capability parsing + a new path attribute + RibManager validation logic. The codec and attributes layers are well-established; this is the first RibManager behavior change. Build after GTSM/Shutdown to keep Phase 1 clean. OTC validation is the most RFC-nuanced piece in this milestone — validate against FRR first.
-
-**Phase 3: RPKI / ROV** (depends on: nothing from above, but benefits from clean RibManager)
-
-RpkiManager is a self-contained new actor. Build the RTR client + VRP cache first, then integrate with RibManager. The integration is one new field on Route and one new decision step. RPKI can be built before Add-Path since it only changes the decision tiebreaker, not the storage structure.
-
-**Phase 4: Add-Path** (most complex, last)
-
-Add-Path requires structural changes to AdjRibIn/AdjRibOut storage (Vec<Route> per prefix) and NLRI encoding. These changes touch the most code and have the highest regression risk to the 561-test suite. Build last so the other features are locked in before the RIB storage changes. The parallel V4/V6 struct pattern means each AdjRibIn change doubles — budget accordingly.
+| Concern | Current State | After v3.0 | Approach |
+|---------|--------------|------------|----------|
+| `cargo test` runtime | ~30s locally (734 tests) | Same | `Swatinem/rust-cache@v2` caches compiled deps; first CI run ~3-4 min, subsequent ~30-60s |
+| `cargo clippy` noise | Unknown (never enforced) | Must be zero | Fix all warnings in Phase 1 before adding `-D warnings` to CI |
+| Release binary size | ~40-80MB (debug) | ~8-12MB (release + strip) | `[profile.release] strip = true` in Cargo.toml |
+| Release build matrix | N/A | 2 targets (gnu + musl) | Musl adds ~5 min for musl-tools install; runs in parallel with gnu |
+| Demo topology startup | ~30s (matches existing labs) | Same | Fixed `sleep 30` in demo script; matches existing `run-tests.sh` pattern |
 
 ---
 
-## Architectural Patterns to Follow
+## Anti-Patterns
 
-### Pattern: Actor isolation (established in v2.2 with BFD)
+### Anti-Pattern 1: Publishing `.planning/` to GitHub
 
-RpkiManager follows the same actor pattern as BfdManager: independent tokio task, command channel in, event channel out. RibManager does not call RpkiManager synchronously — it sends a command and updates the route's `rpki_validity` field when the reply arrives. This keeps the hot path non-blocking.
+**What people do:** Commit all project files including GSD planning artifacts — phase plans, milestone audits, STATE.md, config.json.
 
-**Apply to:** RpkiManager design.
+**Why it's wrong:** Planning artifacts are implementation process logs written for the author, not the reader. They contain work-in-progress notes, internal vocabulary, and session-specific context. Exposing them signals that the project is a work log, not a finished tool. They also inflate repo size with large markdown files that external users will never read.
 
-### Pattern: Additive parallel V6 structs (established in v2.1)
+**Do this instead:** Add `.planning/` to `.gitignore`. The `CHANGELOG.md` synthesizes all 6 milestones into user-facing release notes. The `README.md` provides the conceptual architecture documentation that matters to external readers.
 
-Do not add generics over AFI. When Add-Path changes `AdjRibIn`, change `AdjRibInV6` identically. This preserves the 364+ IPv4 test suite without any risk of AFI dispatch bugs bleeding across.
+### Anti-Pattern 2: Committed Binaries in labs/
 
-**Apply to:** Add-Path changes to adj_rib_in, adj_rib_out, loc_rib.
+**What people do:** The `labs/openrouter-binary` and `labs/openrouter-cli-binary` files are pre-built binaries committed directly to the repo. This was a pragmatic shortcut during development (Containerlab bind-mounts the binary into the container).
 
-### Pattern: PeerInfo as capability summary (established in v1.1)
+**Why it's wrong:** Committed binaries bloat the repo (40-80MB each), break cross-platform users (Linux-only binary, no macOS/ARM), go stale silently when protocol code changes, and create confusing git diffs. A GitHub clone becomes hundreds of MB.
 
-New negotiated capabilities are stored in `PeerInfo` as `bool` fields, populated on `PeerUp`. RibManager uses `PeerInfo` to gate encoding decisions. Add `peer_supports_add_path_send`, `peer_role` to `PeerInfo` — do not query the config from within RibManager.
+**Do this instead:** Document in `labs/README.md` that users must build first: `cargo build --release && cp target/release/openrouter labs/openrouter-binary`. The demo script (`labs/demo/run-demo.sh`) automates this step. Add both binary paths to `.gitignore` and remove them from tracking with `git rm --cached labs/openrouter-binary labs/openrouter-cli-binary`.
 
-**Apply to:** Add-Path and BGP Roles integration.
+### Anti-Pattern 3: Single CI Workflow with Tag Conditionals
 
-### Pattern: Config fields with serde defaults (established throughout)
+**What people do:** One `ci.yml` file with `if: startsWith(github.ref, 'refs/tags/')` guards on release steps.
 
-All new `PeerConfig` fields (`gtsm`, `role`, `add_path_receive`, `add_path_send`, `shutdown_reason`) use `#[serde(default)]`. Existing config files without these fields must deserialize cleanly.
+**Why it's wrong:** Tag-conditional steps run (and are evaluated as skipped) on every non-tag push. The workflow file becomes hard to read. CI and release have fundamentally different triggers, different job structures, and different failure consequences.
 
----
+**Do this instead:** `ci.yml` triggers on `push: branches: [main]` and `pull_request`. `release.yml` triggers on `push: tags: ['v*']`. Each is self-contained and independently debuggable.
 
-## Anti-Patterns to Avoid
+### Anti-Pattern 4: Adding `cargo clippy -D warnings` Before Fixing Warnings
 
-### Anti-Pattern: Inline RTR validation in the decision hot path
+**What people do:** Add `-D warnings` to the CI workflow while existing warnings still exist in the codebase, causing CI to fail immediately on the first run.
 
-**What:** Calling `rpki_tx.send().await` and waiting for a reply inside `select_best()`.
-**Why bad:** Adds RTR round-trip latency (~1-5ms) to every route selection event. With a full table of 500K prefixes, this would stall the RibManager for minutes.
-**Do this instead:** Validate asynchronously. Store `rpki_validity` on the Route when validation completes. Re-run decision after a batch VRP update.
+**Why it's wrong:** The fix-warnings step and the add-to-CI step have a strict dependency. Swapping them causes days of "CI is broken" before anyone can merge code.
 
-### Anti-Pattern: Generics over AFI in RIB types
-
-**What:** Refactoring `AdjRibIn<T>` to be generic over `Route`/`RouteV6` to avoid duplicating Add-Path changes.
-**Why bad:** Breaks the existing 561-test suite which directly constructs typed `AdjRibIn`. The project decision (v2.1 key decision) explicitly chose parallel structs over generics.
-**Do this instead:** Duplicate the Add-Path changes in both `adj_rib_in.rs` and `adj_rib_in_v6.rs`. The diff is mechanical.
-
-### Anti-Pattern: Flushing the VRP cache on RTR disconnect
-
-**What:** Setting all routes to NotFound when the RTR session drops.
-**Why bad:** RFC 8210 §7 explicitly says VRPs from a disconnected cache SHOULD be retained and used until the session is restored. Flushing would cause Invalid→NotFound transitions and could re-admit hijacked prefixes.
-**Do this instead:** Keep the VRP cache stale on disconnect. Log a warning. Re-sync on reconnect using the Serial Number to fetch incremental updates.
-
-### Anti-Pattern: OTC attribute forwarding in the unknown-transitive passthrough
-
-**What:** OTC (type 35) is optional-transitive, so the existing unknown-attribute passthrough (v1.1) would forward it unchanged.
-**Why bad:** RFC 9234 §4 requires OTC to be stripped or validated, not blindly forwarded.
-**Do this instead:** Add explicit handling for type 35 in the attribute parser before the unknown-attribute fallthrough case. Handle OTC explicitly regardless of the unknown-passthrough logic.
+**Do this instead:** Phase 1 (code hygiene) fixes all existing warnings. Phase 2 (CI pipeline) then adds `-D warnings` knowing the baseline is clean.
 
 ---
 
-## Integration Points Summary
+## Integration Points
 
-| Feature | Touches Session/FSM | Touches RibManager | Touches Wire Codec | New Component |
-|---------|---------------------|-------------------|-------------------|---------------|
-| GTSM | peer_manager.rs socket setup only | No | No | No |
-| Shutdown Comm. | PeerCommand extension | No | NotificationMessage encoding | No |
-| BGP Roles/OTC | Capability advertisement | OTC validation | Capability + Attribute parsing | No |
-| RPKI/ROV | No | Decision tiebreaker, route validity | No | RpkiManager actor |
-| Add-Path | Capability advertisement, path-ID NLRI | AdjRibIn/Out storage rewrite | NLRI parse/encode | No |
+### External Services
+
+| Service | Integration Pattern | Notes |
+|---------|---------------------|-------|
+| GitHub Actions | YAML workflow files in `.github/workflows/` | Scanned automatically; no configuration UI needed |
+| `dtolnay/rust-toolchain` | `uses:` in workflow step | Preferred over `actions-rs/toolchain`; actively maintained; stable channel |
+| `Swatinem/rust-cache@v2` | `uses:` in workflow step | Caches `~/.cargo/registry` and `target/`; handles `OUT_DIR` codegen cache correctly |
+| `softprops/action-gh-release@v1` | `uses:` in release workflow | Creates/updates GitHub Release, uploads files; triggered by the tag push itself |
+| Containerlab | Shell script + `clab` binary installed on host | Existing pattern; demo follows same conventions as `labs/run-tests.sh` |
+
+### Internal Boundaries
+
+| Boundary | Communication | Notes |
+|----------|---------------|-------|
+| `Cargo.toml` version → release tag | Tag must match version: `v1.0.0` tag for version `1.0.0` | Convention only; no enforcement mechanism |
+| `build.rs` → CI | `tonic_prost_build` runs automatically on `cargo build`/`cargo test` | No special CI step needed; `rust-cache` preserves generated files |
+| `labs/demo/run-demo.sh` → binary | Script runs `cargo build --release` then copies binary | Script uses relative path from repo root; must document the run location |
+| `labs/openrouter-binary` → `.gitignore` | Binary must be removed from git tracking before `.gitignore` takes effect | Requires `git rm --cached`; `.gitignore` alone does not un-track committed files |
+| `src/` dead code → `cargo doc` | Public items with doc comments appear in generated docs; dead `pub` items add noise | `cargo doc --no-deps --open` is the verification command during hygiene phase |
+| `clippy -D warnings` → Phase 1 | CI step depends on Phase 1 completing first | Strict ordering requirement; the two cannot be done simultaneously |
 
 ---
 
 ## Sources
 
-- RFC 5082: https://www.rfc-editor.org/rfc/rfc5082 (GTSM — IP_MINTTL socket option)
-- RFC 8203: https://www.rfc-editor.org/rfc/rfc8203 (Shutdown Communication — Cease data encoding)
-- RFC 9234: https://www.rfc-editor.org/rfc/rfc9234 (BGP Roles, OTC attribute type 35, code 9 capability)
-- RFC 8210: https://www.rfc-editor.org/rfc/rfc8210 (RTR protocol — PDU format, serial numbers, VRP distribution)
-- RFC 6811: https://www.rfc-editor.org/rfc/rfc6811 (Route Origin Validation — Valid/Invalid/NotFound algorithm)
-- RFC 7911: https://www.rfc-editor.org/rfc/rfc7911 (Add-Path — code 69 capability, path ID NLRI encoding)
-- Source: src/bgp/capabilities.rs (existing capability parse/encode structure)
-- Source: src/rib/manager.rs (RibManager struct fields, RibCommand enum)
-- Source: src/rib/types.rs (Route/RouteV6/PeerInfo struct definitions)
-- Source: src/tcp_md5.rs (socket2-based raw socket setup pattern for GTSM reuse)
-- Source: src/bfd/manager.rs (BfdManager actor pattern for RpkiManager design)
-- Source: src/config/types.rs (PeerConfig/RouterConfig serde patterns)
+- Direct codebase inspection: `Cargo.toml`, `build.rs`, `src/lib.rs`, `src/main.rs`, `src/bin/cli/main.rs`, `labs/topology.clab.yml`, `labs/README.md`, `.gitignore` — all read at investigation time (2026-03-28)
+- `dtolnay/rust-toolchain` GitHub action — HIGH confidence; widely used in rust-lang/cargo CI
+- `Swatinem/rust-cache@v2` GitHub action — HIGH confidence; caches cargo registry and target directory including OUT_DIR
+- `softprops/action-gh-release@v1` — MEDIUM confidence; most common pattern for GitHub release asset upload; alternatives (goreleaser) would be overkill for a single binary
+- GitHub Actions workflow trigger documentation — verified YAML schema for `push: tags: ['v*']` and `pull_request` triggers
+- Containerlab documentation — `kind: linux` bind-mount pattern confirmed against existing `topology.clab.yml`
+- Keep a Changelog format — https://keepachangelog.com/en/1.0.0/
+- SPDX dual-license expression: `MIT OR Apache-2.0` — standard Rust ecosystem convention (cargo, tokio, serde all use this)
 
 ---
-*Architecture research for: v2.3 BGP Security & Path Diversity (RPKI/ROV, Add-Path, BGP Roles/OTC, GTSM, Shutdown Communication)*
-*Researched: 2026-03-23*
+
+*Architecture research for: GitHub publishing readiness — OpenRouter v3.0*
+*Researched: 2026-03-28*
