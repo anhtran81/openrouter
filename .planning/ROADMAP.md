@@ -43,7 +43,7 @@ Phases 1-29 complete. See MILESTONES.md for details.
 **Plans:** 3 plans
 Plans:
 - [x] 30-01-PLAN.md — Git hygiene, licenses, and secret sanitization
-- [ ] 30-02-PLAN.md — Code formatting and clippy lint fixes
+- [x] 30-02-PLAN.md — Code formatting and clippy lint fixes
 - [ ] 30-03-PLAN.md — Public API visibility reduction
 
 ### Phase 31: CI Pipeline

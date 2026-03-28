@@ -15,9 +15,9 @@ Polish and package the project for public GitHub publishing. Make an excellent f
 
 ### Code Quality
 
-- [ ] **QUALITY-01**: Zero clippy warnings with `cargo clippy --all-targets -- -D warnings`
-- [ ] **QUALITY-02**: All code formatted with `cargo fmt` — no diff on `cargo fmt --check`
-- [ ] **QUALITY-03**: Dead code removed — no unused functions, imports, or types
+- [x] **QUALITY-01**: Zero clippy warnings with `cargo clippy --all-targets -- -D warnings`
+- [x] **QUALITY-02**: All code formatted with `cargo fmt` — no diff on `cargo fmt --check`
+- [x] **QUALITY-03**: Dead code removed — no unused functions, imports, or types
 - [ ] **QUALITY-04**: Public API surface minimized — only items needed for binary entry points are `pub`
 
 ### CI/CD
@@ -60,9 +60,9 @@ None deferred — all proposed features included in v3.0.
 | HYGIENE-02 | Phase 30 | TBD |
 | HYGIENE-03 | Phase 30 | TBD |
 | HYGIENE-04 | Phase 30 | TBD |
-| QUALITY-01 | Phase 30 | TBD |
-| QUALITY-02 | Phase 30 | TBD |
-| QUALITY-03 | Phase 30 | TBD |
+| QUALITY-01 | Phase 30 | 30-02 (223e02c9) |
+| QUALITY-02 | Phase 30 | 30-02 (223e02c9) |
+| QUALITY-03 | Phase 30 | 30-02 (223e02c9) |
 | QUALITY-04 | Phase 30 | TBD |
 | CI-01 | Phase 31 | TBD |
 | CI-02 | Phase 31 | TBD |
