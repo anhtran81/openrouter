@@ -5,7 +5,7 @@ use std::collections::HashMap;
 /// Stores the best-path route per prefix (Loc-RIB per RFC 4271 §3.2).
 ///
 /// Exactly one Route per prefix — the result of the decision process.
-pub struct LocRib {
+pub(crate) struct LocRib {
     table: HashMap<Ipv4Network, Route>,
 }
 
@@ -17,35 +17,35 @@ impl Default for LocRib {
 
 #[allow(dead_code)]
 impl LocRib {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             table: HashMap::new(),
         }
     }
 
     /// Insert or replace the best route for this prefix.
-    pub fn insert_best(&mut self, prefix: Ipv4Network, route: Route) {
+    pub(crate) fn insert_best(&mut self, prefix: Ipv4Network, route: Route) {
         self.table.insert(prefix, route);
     }
 
     /// Remove the best route for this prefix.
-    pub fn remove(&mut self, prefix: &Ipv4Network) {
+    pub(crate) fn remove(&mut self, prefix: &Ipv4Network) {
         self.table.remove(prefix);
     }
 
     /// Returns the best route for this prefix, or None if no route exists.
-    pub fn best_for_prefix(&self, prefix: &Ipv4Network) -> Option<&Route> {
+    pub(crate) fn best_for_prefix(&self, prefix: &Ipv4Network) -> Option<&Route> {
         self.table.get(prefix)
     }
 
     /// Iterate over all (prefix, route) pairs in the Loc-RIB.
-    pub fn all_routes(&self) -> impl Iterator<Item = (&Ipv4Network, &Route)> + '_ {
+    pub(crate) fn all_routes(&self) -> impl Iterator<Item = (&Ipv4Network, &Route)> + '_ {
         self.table.iter()
     }
 
     /// Remove all routes from the Loc-RIB.
     /// Used by soft-reconfig to wipe the table before replaying routes through new policy.
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.table.clear();
     }
 }

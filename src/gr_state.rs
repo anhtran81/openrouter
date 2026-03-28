@@ -6,7 +6,7 @@ const GR_STATE_PATH: &str = "/tmp/openrouter-gr-state";
 /// Returns `true` if the GR state file exists (written by the previous instance
 /// on clean shutdown). The file is removed after detection to prevent stale state
 /// from persisting across unclean restarts.
-pub fn detect_restart() -> bool {
+pub(crate) fn detect_restart() -> bool {
     let path = std::path::Path::new(GR_STATE_PATH);
     if path.exists() {
         tracing::info!("GR restart state file found — this is a graceful restart");
@@ -21,7 +21,7 @@ pub fn detect_restart() -> bool {
 ///
 /// Called on clean shutdown (SIGTERM / ctrl-c) to signal to the next startup
 /// that graceful restart is in progress.
-pub fn write_restart_state() {
+pub(crate) fn write_restart_state() {
     let _ = std::fs::write(GR_STATE_PATH, b"restarting\n");
     tracing::info!("GR restart state file written");
 }

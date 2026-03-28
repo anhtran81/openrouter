@@ -9,7 +9,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 /// Default is NotFound (no covering VRP found).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum ValidationState {
+pub(crate) enum ValidationState {
     Valid,
     Invalid,
     #[default]
@@ -19,7 +19,7 @@ pub enum ValidationState {
 impl ValidationState {
     /// Numeric preference for decision-process tiebreaker.
     /// Valid(2) > NotFound(1) > Invalid(0) — prefer more secure routes.
-    pub fn preference(&self) -> u8 {
+    pub(crate) fn preference(&self) -> u8 {
         match self {
             Self::Valid => 2,
             Self::NotFound => 1,
@@ -41,7 +41,7 @@ impl fmt::Display for ValidationState {
 /// A single Validated ROA Payload entry.
 /// Stored in VrpTable keyed by (network_addr, prefix_len).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VrpEntry {
+pub(crate) struct VrpEntry {
     /// VRP prefix length (same as the HashMap key's u8).
     pub prefix_len: u8,
     /// Maximum route prefix length this VRP authorizes.
@@ -54,7 +54,7 @@ pub struct VrpEntry {
 /// Keys: (truncated network address, prefix_len).
 /// Value: all VRPs sharing that exact origin prefix.
 #[derive(Debug, Clone)]
-pub struct VrpTable {
+pub(crate) struct VrpTable {
     /// IPv4 VRPs: keyed by (masked network addr, prefix_len).
     pub v4: HashMap<(Ipv4Addr, u8), Vec<VrpEntry>>,
     /// IPv6 VRPs: keyed by (masked network addr, prefix_len).
@@ -74,7 +74,7 @@ impl Default for VrpTable {
 }
 
 impl VrpTable {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         VrpTable {
             v4: HashMap::new(),
             v6: HashMap::new(),
@@ -85,7 +85,13 @@ impl VrpTable {
     }
 
     /// Insert an IPv4 VRP. The prefix addr is automatically masked to the prefix_len.
-    pub fn insert_v4(&mut self, prefix: Ipv4Addr, prefix_len: u8, max_length: u8, origin_asn: u32) {
+    pub(crate) fn insert_v4(
+        &mut self,
+        prefix: Ipv4Addr,
+        prefix_len: u8,
+        max_length: u8,
+        origin_asn: u32,
+    ) {
         let masked = mask_prefix_v4(prefix, prefix_len);
         let entry = VrpEntry {
             prefix_len,
@@ -96,7 +102,13 @@ impl VrpTable {
     }
 
     /// Insert an IPv6 VRP. The prefix addr is automatically masked to the prefix_len.
-    pub fn insert_v6(&mut self, prefix: Ipv6Addr, prefix_len: u8, max_length: u8, origin_asn: u32) {
+    pub(crate) fn insert_v6(
+        &mut self,
+        prefix: Ipv6Addr,
+        prefix_len: u8,
+        max_length: u8,
+        origin_asn: u32,
+    ) {
         let masked = mask_prefix_v6(prefix, prefix_len);
         let entry = VrpEntry {
             prefix_len,
@@ -107,7 +119,13 @@ impl VrpTable {
     }
 
     /// Remove an IPv4 VRP. No-op if not found.
-    pub fn remove_v4(&mut self, prefix: Ipv4Addr, prefix_len: u8, max_length: u8, origin_asn: u32) {
+    pub(crate) fn remove_v4(
+        &mut self,
+        prefix: Ipv4Addr,
+        prefix_len: u8,
+        max_length: u8,
+        origin_asn: u32,
+    ) {
         let masked = mask_prefix_v4(prefix, prefix_len);
         if let Some(entries) = self.v4.get_mut(&(masked, prefix_len)) {
             entries.retain(|e| !(e.max_length == max_length && e.origin_asn == origin_asn));
@@ -118,7 +136,13 @@ impl VrpTable {
     }
 
     /// Remove an IPv6 VRP. No-op if not found.
-    pub fn remove_v6(&mut self, prefix: Ipv6Addr, prefix_len: u8, max_length: u8, origin_asn: u32) {
+    pub(crate) fn remove_v6(
+        &mut self,
+        prefix: Ipv6Addr,
+        prefix_len: u8,
+        max_length: u8,
+        origin_asn: u32,
+    ) {
         let masked = mask_prefix_v6(prefix, prefix_len);
         if let Some(entries) = self.v6.get_mut(&(masked, prefix_len)) {
             entries.retain(|e| !(e.max_length == max_length && e.origin_asn == origin_asn));
@@ -130,7 +154,7 @@ impl VrpTable {
 
     /// Remove all VRPs and reset serial/session_id.
     #[allow(dead_code)]
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.v4.clear();
         self.v6.clear();
         self.serial = 0;
@@ -139,7 +163,7 @@ impl VrpTable {
     }
 
     /// Total number of VRP entries (sum of all Vec<VrpEntry> lengths).
-    pub fn vrp_count(&self) -> usize {
+    pub(crate) fn vrp_count(&self) -> usize {
         let v4: usize = self.v4.values().map(|v| v.len()).sum();
         let v6: usize = self.v6.values().map(|v| v.len()).sum();
         v4 + v6
@@ -149,7 +173,7 @@ impl VrpTable {
 /// Per-peer RPKI policy controlling how Invalid routes are handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum RpkiPolicy {
+pub(crate) enum RpkiPolicy {
     /// prefer-valid: use validation state as decision-process tiebreaker only.
     PreferValid,
     /// reject-invalid: drop routes with Invalid state before Adj-RIB-In insertion.
@@ -182,7 +206,11 @@ fn mask_prefix_v6(ip: Ipv6Addr, len: u8) -> Ipv6Addr {
 /// exists. If any VRP matches (route_len <= max_length AND asn matches), return Valid.
 /// If any covering VRP exists but none match, return Invalid.
 /// Otherwise return NotFound.
-pub fn validate_ipv4(table: &VrpTable, prefix: Ipv4Network, origin_asn: u32) -> ValidationState {
+pub(crate) fn validate_ipv4(
+    table: &VrpTable,
+    prefix: Ipv4Network,
+    origin_asn: u32,
+) -> ValidationState {
     let route_ip = prefix.network();
     let route_len = prefix.prefix();
     let mut any_covering = false;
@@ -210,7 +238,11 @@ pub fn validate_ipv4(table: &VrpTable, prefix: Ipv4Network, origin_asn: u32) -> 
 /// RFC 6811 §2: validate an IPv6 route against the VRP table.
 ///
 /// Mirrors validate_ipv4 logic with u128 mask arithmetic.
-pub fn validate_ipv6(table: &VrpTable, prefix: Ipv6Network, origin_asn: u32) -> ValidationState {
+pub(crate) fn validate_ipv6(
+    table: &VrpTable,
+    prefix: Ipv6Network,
+    origin_asn: u32,
+) -> ValidationState {
     let route_ip = prefix.network();
     let route_len = prefix.prefix();
     let mut any_covering = false;
@@ -239,7 +271,7 @@ pub fn validate_ipv6(table: &VrpTable, prefix: Ipv6Network, origin_asn: u32) -> 
 /// Returns the last ASN in the last AS_SEQUENCE segment.
 /// This is the origin AS, distinct from the neighboring AS (first AS in first sequence).
 /// Returns None for empty AS_PATH or AS_SET-only paths.
-pub fn origin_as(attributes: &[PathAttribute]) -> Option<u32> {
+pub(crate) fn origin_as(attributes: &[PathAttribute]) -> Option<u32> {
     let mut last_sequence_asns: Option<&Vec<u32>> = None;
     for attr in attributes {
         if let PathAttribute::AsPath(path) = attr {

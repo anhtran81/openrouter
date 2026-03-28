@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 
 /// RFC 4271 §9.1.2 — full 9-step BGP path selection.
 /// Returns Ordering::Greater if `a` is preferred over `b`.
-pub fn compare_routes(a: &Route, b: &Route, always_compare_med: bool) -> Ordering {
+pub(crate) fn compare_routes(a: &Route, b: &Route, always_compare_med: bool) -> Ordering {
     step_local_pref(a, b)
         .or_else(|| step_as_path_length(a, b))
         .or_else(|| step_origin(a, b))
@@ -19,7 +19,7 @@ pub fn compare_routes(a: &Route, b: &Route, always_compare_med: bool) -> Orderin
         .unwrap_or(Ordering::Equal)
 }
 
-pub fn select_best(routes: &[Route], always_compare_med: bool) -> Option<&Route> {
+pub(crate) fn select_best(routes: &[Route], always_compare_med: bool) -> Option<&Route> {
     routes
         .iter()
         .max_by(|a, b| compare_routes(a, b, always_compare_med))
@@ -27,7 +27,7 @@ pub fn select_best(routes: &[Route], always_compare_med: bool) -> Option<&Route>
 
 /// RFC 4271 section 9.1.2 -- 9-step BGP path selection for IPv6 routes.
 /// Identical logic to compare_routes but operates on RouteV6.
-pub fn compare_routes_v6(a: &RouteV6, b: &RouteV6, always_compare_med: bool) -> Ordering {
+pub(crate) fn compare_routes_v6(a: &RouteV6, b: &RouteV6, always_compare_med: bool) -> Ordering {
     step_local_pref_v6(a, b)
         .or_else(|| step_as_path_length_v6(a, b))
         .or_else(|| step_origin_v6(a, b))
@@ -42,7 +42,7 @@ pub fn compare_routes_v6(a: &RouteV6, b: &RouteV6, always_compare_med: bool) -> 
         .unwrap_or(Ordering::Equal)
 }
 
-pub fn select_best_v6(routes: &[RouteV6], always_compare_med: bool) -> Option<&RouteV6> {
+pub(crate) fn select_best_v6(routes: &[RouteV6], always_compare_med: bool) -> Option<&RouteV6> {
     routes
         .iter()
         .max_by(|a, b| compare_routes_v6(a, b, always_compare_med))

@@ -20,7 +20,7 @@ use tokio::time::Instant;
 
 /// Per-peer Graceful Restart state (RFC 4724 §4.2 — helper role).
 #[derive(Debug, Clone, PartialEq)]
-pub enum GrState {
+pub(crate) enum GrState {
     /// Peer did not advertise GR capability in its OPEN.
     NotCapable,
     /// Peer is GR-capable and the session is currently active.
@@ -32,7 +32,7 @@ pub enum GrState {
     Converged,
 }
 
-pub enum RibCommand {
+pub(crate) enum RibCommand {
     UpdateReceived {
         peer: SocketAddr,
         update: ParsedUpdate,
@@ -81,7 +81,7 @@ pub enum RibCommand {
     RpkiVrpUpdate,
 }
 
-pub struct RibManager {
+pub(crate) struct RibManager {
     adj_rib_in: AdjRibIn,
     loc_rib: LocRib,
     adj_rib_out: AdjRibOut,
@@ -126,7 +126,7 @@ pub struct RibManager {
 }
 
 impl RibManager {
-    pub fn new(rx: mpsc::Receiver<RibCommand>, config: RouterConfig) -> Self {
+    pub(crate) fn new(rx: mpsc::Receiver<RibCommand>, config: RouterConfig) -> Self {
         let policy_db = PolicyDb::from_config(&config);
         // RFC 4724 §4.1: if this is a graceful restart, activate the Selection_Deferral_Timer.
         let (deferral_active, deferral_deadline) = if config.is_restarting {
@@ -165,7 +165,7 @@ impl RibManager {
     }
 
     /// Wire a FIB sync channel — call this before starting `run()`.
-    pub fn with_fib(mut self, fib_tx: mpsc::Sender<FibCommand>) -> Self {
+    pub(crate) fn with_fib(mut self, fib_tx: mpsc::Sender<FibCommand>) -> Self {
         self.fib_tx = Some(fib_tx);
         self
     }
@@ -225,14 +225,14 @@ impl RibManager {
     }
 
     /// Wire a V6 FIB sync channel — call this before starting `run()`.
-    pub fn with_fib_v6(mut self, fib_tx_v6: mpsc::Sender<FibCommandV6>) -> Self {
+    pub(crate) fn with_fib_v6(mut self, fib_tx_v6: mpsc::Sender<FibCommandV6>) -> Self {
         self.fib_tx_v6 = Some(fib_tx_v6);
         self
     }
 
     /// Wire the shared RPKI VRP table — call this before starting `run()`.
     /// Shared with RpkiManager via Arc<RwLock> for concurrent access.
-    pub fn with_vrp_table(
+    pub(crate) fn with_vrp_table(
         mut self,
         vt: std::sync::Arc<tokio::sync::RwLock<crate::rpki::types::VrpTable>>,
     ) -> Self {
@@ -414,7 +414,7 @@ impl RibManager {
         }
     }
 
-    pub async fn run(mut self) {
+    pub(crate) async fn run(mut self) {
         loop {
             // Compute the earliest deadline across MRAI, stalepath, and deferral timers.
             // Sleep for up to 1 hour when no timers are pending.
@@ -720,7 +720,7 @@ impl RibManager {
 
     /// Populate Adj-RIB-Out-V6 from Loc-RIB-V6 for all IPv6-capable peers.
     /// Called after every Loc-RIB-V6 change (handle_update with MpReachNlri/MpUnreachNlri).
-    pub fn populate_adj_rib_out_v6(&mut self) {
+    pub(crate) fn populate_adj_rib_out_v6(&mut self) {
         let peer_addrs: Vec<SocketAddr> = self.peer_senders.keys().cloned().collect();
         for peer_addr in peer_addrs {
             let supports_ipv6 = self
@@ -825,7 +825,7 @@ impl RibManager {
     }
 
     /// Synchronous UPDATE handler — testable without Tokio runtime.
-    pub fn handle_update(
+    pub(crate) fn handle_update(
         &mut self,
         peer: SocketAddr,
         mut update: ParsedUpdate,
@@ -1225,7 +1225,7 @@ impl RibManager {
 
     /// Non-GR peer down teardown — removes all state and sends withdrawals.
     /// Also used for stalepath timer expiry.
-    pub fn handle_peer_down_non_gr(&mut self, peer: SocketAddr) {
+    pub(crate) fn handle_peer_down_non_gr(&mut self, peer: SocketAddr) {
         // Collect affected prefixes before mutating
         let affected: Vec<Ipv4Network> = self
             .adj_rib_in
@@ -1276,7 +1276,7 @@ impl RibManager {
     /// - GR-capable peer + NotificationReceivedGraceful → retain stale routes (same as TCP drop)
     /// - GR-capable peer + NotificationReceived (Hard Reset) → flush routes immediately
     /// - Non-GR peer → always flush (existing behavior)
-    pub fn handle_peer_down_with_reason(
+    pub(crate) fn handle_peer_down_with_reason(
         &mut self,
         peer: SocketAddr,
         reason: crate::bgp::fsm::SessionDownReason,
@@ -1301,7 +1301,7 @@ impl RibManager {
         self.handle_peer_down(peer);
     }
 
-    pub fn handle_peer_down(&mut self, peer: SocketAddr) {
+    pub(crate) fn handle_peer_down(&mut self, peer: SocketAddr) {
         let gr_state = self
             .gr_states
             .get(&peer)
@@ -1359,7 +1359,7 @@ impl RibManager {
     /// RFC 4724 §2: End-of-RIB received from peer.
     /// afi=1/safi=1: IPv4 unicast EoR. afi=2/safi=1: IPv6 unicast EoR.
     /// Dispatches stale clearing to the correct address-family table.
-    pub fn handle_eor_received(&mut self, peer: SocketAddr, afi: u16, safi: u8) {
+    pub(crate) fn handle_eor_received(&mut self, peer: SocketAddr, afi: u16, safi: u8) {
         let gr_state = self.gr_states.get(&peer).cloned();
         match gr_state {
             Some(GrState::StaleRetention { .. }) => {
@@ -1476,7 +1476,7 @@ impl RibManager {
     ///   2. Send each route in Adj-RIB-Out as UPDATE messages
     ///   3. Send EoRR (End of Route Refresh)
     ///   4. Send End-of-RIB (empty UPDATE per RFC 4724)
-    pub fn handle_route_refresh_received(&self, peer: SocketAddr) {
+    pub(crate) fn handle_route_refresh_received(&self, peer: SocketAddr) {
         use crate::bgp::messages::RouteRefreshMessage;
         use crate::bgp::update::encode_update;
         use crate::session::PeerCommand;
@@ -1541,7 +1541,7 @@ impl RibManager {
     /// gRPC SoftReconfigIn: send ROUTE-REFRESH to a capable peer without session teardown.
     ///
     /// Gated on `peer_supports_route_refresh` from the negotiated capabilities.
-    pub fn handle_soft_reconfig_in(&self, peer_addr: SocketAddr) -> Result<(), String> {
+    pub(crate) fn handle_soft_reconfig_in(&self, peer_addr: SocketAddr) -> Result<(), String> {
         use crate::bgp::messages::RouteRefreshMessage;
         use crate::session::PeerCommand;
 
@@ -1572,7 +1572,7 @@ impl RibManager {
 
     /// Query per-peer GR state for the management Get RPC.
     /// Returns per-peer (gr_state_string, stale_route_count, stalepath_timer_remaining_secs).
-    pub fn handle_get_gr_state(&self) -> HashMap<SocketAddr, (String, u32, u32)> {
+    pub(crate) fn handle_get_gr_state(&self) -> HashMap<SocketAddr, (String, u32, u32)> {
         let mut result = HashMap::new();
         for peer_config in &self.config.peers {
             let peer_ip = peer_config.address;
@@ -1607,7 +1607,7 @@ impl RibManager {
     /// Called when RpkiManager notifies RibManager via RibCommand::RpkiVrpUpdate.
     /// Re-validates all IPv4 and IPv6 routes, then re-runs the decision process
     /// for any prefix whose validation state changed.
-    pub async fn handle_rpki_vrp_update(&mut self) {
+    pub(crate) async fn handle_rpki_vrp_update(&mut self) {
         let vrp_arc = match &self.vrp_table {
             Some(arc) => arc.clone(),
             None => return, // RPKI not configured — nothing to do
@@ -1874,7 +1874,7 @@ impl RibManager {
     /// RFC 4724 §4.1: deferral-aware wrapper around send_outbound_updates.
     /// If deferral is active, non-GR peers are silently withheld.
     /// GR-capable peers always receive routes immediately.
-    pub fn send_outbound_updates_deferral_aware(
+    pub(crate) fn send_outbound_updates_deferral_aware(
         &mut self,
         prev_prefixes: &HashMap<SocketAddr, std::collections::HashSet<Ipv4Network>>,
     ) {
@@ -1967,7 +1967,7 @@ impl RibManager {
 
     /// RFC 4724 §4.1: check if the Selection_Deferral_Timer has expired.
     /// Called from run() timer branch alongside flush_expired_stalepath_timers.
-    pub fn check_deferral_timer(&mut self) {
+    pub(crate) fn check_deferral_timer(&mut self) {
         if let Some(deadline) = self.deferral_deadline {
             if std::time::Instant::now() >= deadline {
                 tracing::info!("GR: Selection_Deferral_Timer expired — ending deferral");
@@ -2048,7 +2048,7 @@ impl RibManager {
 
 /// Group routes by attribute fingerprint; encode one UPDATE per group.
 /// Prevents one-UPDATE-per-NLRI flood (RFC efficiency).
-pub fn pack_updates(routes: &[(Ipv4Network, &Route)]) -> Vec<Vec<u8>> {
+pub(crate) fn pack_updates(routes: &[(Ipv4Network, &Route)]) -> Vec<Vec<u8>> {
     // Group by serialized attribute bytes (use encode as fingerprint key)
     let mut groups: HashMap<Vec<u8>, (Vec<PathAttribute>, Vec<Ipv4Network>)> = HashMap::new();
     for (prefix, route) in routes {
@@ -2338,7 +2338,7 @@ fn validate_route_rpki_v6(
 ///   - local=Provider means peer is Customer → reject OTC (route leak)
 ///   - local=Rs means peer is RS-Client → reject OTC (route leak)
 ///   - All other local roles: accept.
-pub fn should_reject_otc_ingress(
+pub(crate) fn should_reject_otc_ingress(
     attrs: &[PathAttribute],
     local_role: Option<crate::config::types::BgpRole>,
 ) -> bool {
@@ -2359,7 +2359,7 @@ pub fn should_reject_otc_ingress(
 /// - local_role is Rs (sending to RS-Client)
 ///   Does NOT add OTC when local_role is Customer, RS-Client, or None.
 ///   Does NOT duplicate OTC if already present.
-pub fn apply_otc_egress(
+pub(crate) fn apply_otc_egress(
     route: &mut Route,
     local_as: u32,
     local_role: Option<crate::config::types::BgpRole>,
@@ -2385,7 +2385,7 @@ pub fn apply_otc_egress(
 }
 
 /// RFC 9234 §5: Same as apply_otc_egress but for V6 routes.
-pub fn apply_otc_egress_v6(
+pub(crate) fn apply_otc_egress_v6(
     route: &mut crate::rib::types::RouteV6,
     local_as: u32,
     local_role: Option<crate::config::types::BgpRole>,

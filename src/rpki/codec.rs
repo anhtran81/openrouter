@@ -4,7 +4,7 @@ use tokio_util::codec::{Decoder, Encoder};
 
 /// RFC 8210 §5 — RTR Protocol Data Units.
 #[derive(Debug, Clone, PartialEq)]
-pub enum RtrPdu {
+pub(crate) enum RtrPdu {
     /// Type 2: Client requests a full reset of the VRP table.
     ResetQuery,
     /// Type 1: Client requests incremental update since last serial.
@@ -46,17 +46,17 @@ pub enum RtrPdu {
 }
 
 /// Flag byte values for Prefix PDUs (RFC 8210 §5.6).
-pub const FLAG_ANNOUNCE: u8 = 0x01;
+pub(crate) const FLAG_ANNOUNCE: u8 = 0x01;
 #[allow(dead_code)]
-pub const FLAG_WITHDRAW: u8 = 0x00;
+pub(crate) const FLAG_WITHDRAW: u8 = 0x00;
 
 /// RTR codec wrapping a TCP stream via tokio_util Framed.
-pub struct RtrCodec {
+pub(crate) struct RtrCodec {
     pub version: u8,
 }
 
 impl RtrCodec {
-    pub fn new(version: u8) -> Self {
+    pub(crate) fn new(version: u8) -> Self {
         RtrCodec { version }
     }
 }

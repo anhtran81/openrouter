@@ -1,2 +1,2 @@
-pub mod commands;
+pub(crate) mod commands;
 pub mod server;

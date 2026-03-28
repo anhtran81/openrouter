@@ -20,7 +20,7 @@ use crate::rib::types::{PeerInfo, RouteSource};
 
 #[derive(Debug)]
 #[allow(dead_code)]
-pub enum PeerCommand {
+pub(crate) enum PeerCommand {
     Shutdown,
     /// RFC 9003: Send Cease NOTIFICATION with shutdown reason, then tear down.
     ShutdownWithReason(String),
@@ -31,7 +31,7 @@ pub enum PeerCommand {
 }
 
 #[derive(Debug)]
-pub enum PeerEvent {
+pub(crate) enum PeerEvent {
     SessionEstablished {
         peer_addr: SocketAddr,
         negotiated_hold_time: Duration,
@@ -390,7 +390,7 @@ impl SessionState {
 ///
 /// `rib_tx` is the RibManager channel; pass `None` in tests that don't need RIB.
 #[allow(clippy::too_many_arguments)]
-pub async fn peer_session_task(
+pub(crate) async fn peer_session_task(
     config: PeerConfig,
     router_config: RouterConfig,
     stream: TcpStream,

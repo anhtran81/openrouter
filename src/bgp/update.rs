@@ -8,17 +8,17 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 /// The result of parsing a BGP UPDATE message body.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ParsedUpdate {
+pub(crate) struct ParsedUpdate {
     /// Withdrawn prefixes (may be empty).
-    pub withdrawn: Vec<Ipv4Network>,
+    pub(crate) withdrawn: Vec<Ipv4Network>,
     /// Path attributes (may be empty if only withdrawals).
-    pub attributes: Vec<PathAttribute>,
+    pub(crate) attributes: Vec<PathAttribute>,
     /// Advertised NLRI prefixes (may be empty if only withdrawals).
-    pub nlri: Vec<Ipv4Network>,
+    pub(crate) nlri: Vec<Ipv4Network>,
     /// RFC 7911: NLRI with path IDs from Add-Path peers (empty for non-Add-Path).
-    pub nlri_add_path: Vec<(u32, Ipv4Network)>,
+    pub(crate) nlri_add_path: Vec<(u32, Ipv4Network)>,
     /// RFC 7911: Withdrawn NLRI with path IDs from Add-Path peers.
-    pub withdrawn_add_path: Vec<(u32, Ipv4Network)>,
+    pub(crate) withdrawn_add_path: Vec<(u32, Ipv4Network)>,
 }
 
 // ─── Segment type codes (RFC 4271 §4.3) ────────────────────────────────────
@@ -96,7 +96,7 @@ fn parse_nlri_list_v6(data: &[u8]) -> Result<Vec<Ipv6Network>, UpdateParseError>
 ///
 /// Wire format per entry: path_id(4 BE) + prefix_len(1) + addr_bytes(ceil(prefix_len/8)).
 /// Returns `Err(TreatAsWithdraw)` on truncation or prefix_len > 32.
-pub fn parse_nlri_list_with_path_id(
+pub(crate) fn parse_nlri_list_with_path_id(
     data: &[u8],
 ) -> Result<Vec<(u32, Ipv4Network)>, UpdateParseError> {
     let mut prefixes = Vec::new();
@@ -138,7 +138,7 @@ pub fn parse_nlri_list_with_path_id(
 /// Wire format per entry: path_id(4 BE) + prefix_len(1) + addr_bytes(ceil(prefix_len/8)).
 /// Returns `Err(TreatAsWithdraw)` on truncation or prefix_len > 128.
 #[allow(dead_code)]
-pub fn parse_nlri_list_v6_with_path_id(
+pub(crate) fn parse_nlri_list_v6_with_path_id(
     data: &[u8],
 ) -> Result<Vec<(u32, Ipv6Network)>, UpdateParseError> {
     let mut prefixes = Vec::new();
@@ -471,7 +471,10 @@ fn parse_mp_unreach_nlri(value: &[u8]) -> Result<PathAttribute, UpdateParseError
 /// in the decision process, but not parsing — kept for future use).
 ///
 /// Returns `Ok(ParsedUpdate)` on success, or an RFC 7606 error variant on malformation.
-pub fn parse_update(payload: &[u8], _peer_is_ibgp: bool) -> Result<ParsedUpdate, UpdateParseError> {
+pub(crate) fn parse_update(
+    payload: &[u8],
+    _peer_is_ibgp: bool,
+) -> Result<ParsedUpdate, UpdateParseError> {
     // ── 1. Withdrawn Routes ───────────────────────────────────────────────
     if payload.len() < 2 {
         return Err(UpdateParseError::TreatAsWithdraw);
@@ -634,7 +637,7 @@ pub fn parse_update(payload: &[u8], _peer_is_ibgp: bool) -> Result<ParsedUpdate,
 /// Identical to parse_update but decodes NLRI and withdrawn sections using
 /// parse_nlri_list_with_path_id, populating nlri_add_path and withdrawn_add_path.
 /// The plain nlri and withdrawn fields will be empty.
-pub fn parse_update_add_path(
+pub(crate) fn parse_update_add_path(
     payload: &[u8],
     _peer_is_ibgp: bool,
 ) -> Result<ParsedUpdate, UpdateParseError> {
@@ -793,7 +796,7 @@ pub fn parse_update_add_path(
 /// RFC 6793 §4.2.3: merge AS4_PATH into AS_PATH and reconstruct AGGREGATOR from AS4_AGGREGATOR.
 /// Called after parse_update(), before Adj-RIB-In insertion.
 /// Removes As4Path and As4Aggregator from the attribute list after reconstruction.
-pub fn reconstruct_as4_path(attributes: &mut Vec<PathAttribute>) {
+pub(crate) fn reconstruct_as4_path(attributes: &mut Vec<PathAttribute>) {
     // --- AS4_PATH reconstruction ---
     let as4_path = attributes.iter().find_map(|a| {
         if let PathAttribute::As4Path(p) = a {
@@ -897,7 +900,7 @@ fn encode_nlri_list(prefixes: &[Ipv4Network]) -> Vec<u8> {
 
 /// Encode a single PathAttribute to TLV bytes.
 /// Public alias for use by the Add-Path send path in manager.rs.
-pub fn encode_attribute_pub(attr: &PathAttribute) -> Vec<u8> {
+pub(crate) fn encode_attribute_pub(attr: &PathAttribute) -> Vec<u8> {
     encode_attribute(attr)
 }
 
@@ -1137,7 +1140,7 @@ fn encode_attr_tlv(flags: u8, type_code: u8, value: &[u8]) -> Vec<u8> {
 /// RFC 7911: Encode a single IPv4 NLRI with a 4-byte path ID prefix.
 ///
 /// Wire format: path_id(4 BE) + prefix_len(1) + addr_bytes(ceil(prefix_len/8)).
-pub fn encode_nlri_with_path_id(path_id: u32, net: &Ipv4Network) -> Vec<u8> {
+pub(crate) fn encode_nlri_with_path_id(path_id: u32, net: &Ipv4Network) -> Vec<u8> {
     let prefix_len = net.prefix();
     let octets = (prefix_len as usize).div_ceil(8);
     let mut out = Vec::with_capacity(4 + 1 + octets);
@@ -1152,7 +1155,7 @@ pub fn encode_nlri_with_path_id(path_id: u32, net: &Ipv4Network) -> Vec<u8> {
 ///
 /// Wire format: path_id(4 BE) + prefix_len(1) + addr_bytes(ceil(prefix_len/8)).
 #[allow(dead_code)]
-pub fn encode_nlri_v6_with_path_id(path_id: u32, net: &Ipv6Network) -> Vec<u8> {
+pub(crate) fn encode_nlri_v6_with_path_id(path_id: u32, net: &Ipv6Network) -> Vec<u8> {
     let prefix_len = net.prefix();
     let octets = (prefix_len as usize).div_ceil(8);
     let mut out = Vec::with_capacity(4 + 1 + octets);
@@ -1171,7 +1174,7 @@ pub fn encode_nlri_v6_with_path_id(path_id: u32, net: &Ipv6Network) -> Vec<u8> {
 ///
 /// This follows the same structure as encode_update() but encodes NLRI
 /// with 4-byte path IDs prepended to each prefix.
-pub fn encode_update_add_path(
+pub(crate) fn encode_update_add_path(
     routes: &[(u32, Ipv4Network, Vec<PathAttribute>)],
     withdrawn: &[(u32, Ipv4Network)],
 ) -> Vec<u8> {
@@ -1206,7 +1209,7 @@ pub fn encode_update_add_path(
     out
 }
 
-pub fn encode_update(update: &ParsedUpdate) -> Vec<u8> {
+pub(crate) fn encode_update(update: &ParsedUpdate) -> Vec<u8> {
     let withdrawn_bytes = encode_nlri_list(&update.withdrawn);
     let attr_bytes: Vec<u8> = update
         .attributes

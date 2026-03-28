@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 /// Allocates locally-unique path IDs per (peer, AFI, SAFI) for outbound Add-Path.
 /// IDs start at 1 (path_id=0 is reserved for non-Add-Path). Monotonically increasing.
 /// Per RFC 7911: path IDs are per-session, not global.
-pub struct PathIdAllocator {
+pub(crate) struct PathIdAllocator {
     counters: HashMap<(SocketAddr, u16, u8), u32>,
 }
 
@@ -15,21 +15,21 @@ impl Default for PathIdAllocator {
 }
 
 impl PathIdAllocator {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             counters: HashMap::new(),
         }
     }
 
     /// Returns the next path ID for this (peer, AFI, SAFI) tuple.
-    pub fn next_id(&mut self, peer: SocketAddr, afi: u16, safi: u8) -> u32 {
+    pub(crate) fn next_id(&mut self, peer: SocketAddr, afi: u16, safi: u8) -> u32 {
         let counter = self.counters.entry((peer, afi, safi)).or_insert(0);
         *counter += 1;
         *counter
     }
 
     /// Reset all counters for a peer (called on session teardown).
-    pub fn reset_peer(&mut self, peer: SocketAddr) {
+    pub(crate) fn reset_peer(&mut self, peer: SocketAddr) {
         self.counters.retain(|(p, _, _), _| *p != peer);
     }
 }

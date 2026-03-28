@@ -1,6 +1,6 @@
-pub mod attributes;
-pub mod capabilities;
-pub mod codec;
+pub(crate) mod attributes;
+pub(crate) mod capabilities;
+pub(crate) mod codec;
 pub mod fsm;
-pub mod messages;
-pub mod update;
+pub(crate) mod messages;
+pub(crate) mod update;

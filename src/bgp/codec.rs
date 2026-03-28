@@ -6,7 +6,7 @@ use thiserror::Error;
 use tokio_util::codec::{Decoder, Encoder};
 
 #[derive(Debug, Error)]
-pub enum BgpCodecError {
+pub(crate) enum BgpCodecError {
     #[error("invalid BGP marker")]
     InvalidMarker,
     #[error("invalid BGP message length: {0}")]
@@ -17,7 +17,7 @@ pub enum BgpCodecError {
     Io(#[from] std::io::Error),
 }
 
-pub struct BgpCodec;
+pub(crate) struct BgpCodec;
 
 impl Decoder for BgpCodec {
     type Item = BgpMessage;

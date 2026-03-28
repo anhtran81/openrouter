@@ -7,14 +7,14 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 /// Production FibSink that installs/removes routes via Linux Netlink (rtnetlink 0.20).
 /// Must be constructed inside a Tokio async context (e.g., inside Router::run()).
-pub struct NetlinkFib {
+pub(crate) struct NetlinkFib {
     handle: Handle,
 }
 
 impl NetlinkFib {
     /// Create a new NetlinkFib. Spawns the Netlink connection task on the current Tokio runtime.
     /// Must be called inside an async context.
-    pub fn new() -> anyhow::Result<Self> {
+    pub(crate) fn new() -> anyhow::Result<Self> {
         let (connection, handle, _) = new_connection()?;
         tokio::spawn(connection);
         Ok(Self { handle })
@@ -58,14 +58,14 @@ impl FibSink for NetlinkFib {
 
 /// Production FibSinkV6 that installs/removes IPv6 routes via Linux Netlink.
 /// Link-local next-hops (fe80::/10) require an output interface index (oif).
-pub struct NetlinkFibV6 {
+pub(crate) struct NetlinkFibV6 {
     handle: Handle,
 }
 
 impl NetlinkFibV6 {
     /// Create a new NetlinkFibV6. Spawns the Netlink connection task on the current Tokio runtime.
     /// Must be called inside an async context.
-    pub fn new() -> anyhow::Result<Self> {
+    pub(crate) fn new() -> anyhow::Result<Self> {
         let (connection, handle, _) = new_connection()?;
         tokio::spawn(connection);
         Ok(Self { handle })

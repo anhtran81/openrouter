@@ -1,6 +1,6 @@
-pub mod task;
+pub(crate) mod task;
 
-pub mod netlink;
+pub(crate) mod netlink;
 
 use async_trait::async_trait;
 
@@ -8,7 +8,7 @@ use async_trait::async_trait;
 /// reconcile logic can be tested without Netlink syscalls.
 #[cfg_attr(test, mockall::automock)]
 #[async_trait]
-pub trait FibSink: Send + 'static {
+pub(crate) trait FibSink: Send + 'static {
     async fn add_route(
         &mut self,
         prefix: ipnetwork::Ipv4Network,
@@ -27,7 +27,7 @@ pub trait FibSink: Send + 'static {
 /// interface index required for link-local next-hops (fe80::/10).
 #[cfg_attr(test, mockall::automock)]
 #[async_trait]
-pub trait FibSinkV6: Send + 'static {
+pub(crate) trait FibSinkV6: Send + 'static {
     async fn add_route_v6(
         &mut self,
         prefix: ipnetwork::Ipv6Network,
@@ -42,4 +42,4 @@ pub trait FibSinkV6: Send + 'static {
     ) -> anyhow::Result<()>;
 }
 
-pub use task::{FibCommand, FibCommandV6, FibSyncTask, FibSyncTaskV6};
+pub(crate) use task::{FibCommand, FibCommandV6, FibSyncTask, FibSyncTaskV6};

@@ -86,7 +86,7 @@ pub enum Action {
 
 /// RFC 9234: Returns true if (local_role, peer_role) is a valid BGP Role pair.
 /// Valid pairs: Provider-Customer, Peer-Peer, RS-RSClient (and their reverses).
-pub fn is_compatible_role_pair(
+pub(crate) fn is_compatible_role_pair(
     local: crate::config::types::BgpRole,
     peer: crate::config::types::BgpRole,
 ) -> bool {

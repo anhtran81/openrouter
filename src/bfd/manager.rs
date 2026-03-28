@@ -18,7 +18,7 @@ use super::session::{BfdSession, BfdState};
 /// `base_us`. Extracted as a free function so it can be unit-tested without a live socket.
 ///
 /// LCG parameters: multiplier and increment from Knuth TAOCP Vol 2 §3.3.4 (Table 1).
-pub fn bfd_jitter_next(seed: &mut u64, base_us: u64) -> Duration {
+pub(crate) fn bfd_jitter_next(seed: &mut u64, base_us: u64) -> Duration {
     *seed = seed
         .wrapping_mul(6_364_136_223_846_793_005)
         .wrapping_add(1_442_695_040_888_963_407);
@@ -31,7 +31,7 @@ pub fn bfd_jitter_next(seed: &mut u64, base_us: u64) -> Duration {
 }
 
 /// Commands sent to the BfdManager actor.
-pub enum BfdCommand {
+pub(crate) enum BfdCommand {
     /// Add a new BFD session for the given peer address.
     AddPeer { addr: IpAddr },
     /// Remove an existing BFD session.
@@ -47,7 +47,7 @@ pub enum BfdCommand {
 }
 
 /// Events emitted by BfdManager to the Router/PeerManager.
-pub enum BfdEvent {
+pub(crate) enum BfdEvent {
     /// BFD session went down (link failure or detection timer expired).
     Down(IpAddr),
     /// BFD session came up.
@@ -56,7 +56,7 @@ pub enum BfdEvent {
 
 /// Summary info about a BFD session (for show commands / gRPC).
 #[derive(Debug, Clone)]
-pub struct BfdPeerInfo {
+pub(crate) struct BfdPeerInfo {
     pub peer_address: IpAddr,
     pub local_discriminator: u32,
     pub remote_discriminator: u32,
@@ -87,7 +87,7 @@ pub struct BfdPeerInfo {
 ///     same rate with no phase offset.
 ///   - Implemented via an inline LCG seeded from the process start instant. No external
 ///     crate required.
-pub struct BfdManager {
+pub(crate) struct BfdManager {
     sessions: HashMap<IpAddr, BfdSession>,
     socket: Arc<UdpSocket>,
     tx_socket: Arc<UdpSocket>,
@@ -100,7 +100,7 @@ pub struct BfdManager {
 
 impl BfdManager {
     /// Create a new BfdManager, binding to 0.0.0.0:3784.
-    pub async fn new(
+    pub(crate) async fn new(
         bfd_event_tx: mpsc::Sender<BfdEvent>,
         cmd_rx: mpsc::Receiver<BfdCommand>,
     ) -> std::io::Result<Self> {
@@ -165,7 +165,7 @@ impl BfdManager {
     }
 
     /// Main event loop. Runs until cmd_rx is dropped.
-    pub async fn run(mut self) {
+    pub(crate) async fn run(mut self) {
         let mut buf = [0u8; 1500];
         let mut last_tx = Instant::now();
         // RFC 5880 §6.8.7: jitter the first TX interval immediately

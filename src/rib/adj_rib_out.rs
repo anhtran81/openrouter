@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 /// Each peer has a Vec<Route> representing the routes to be advertised to it.
 /// For Add-Path send-capable peers, a parallel add_path_tables stores
 /// Vec<(path_id, Route)> with locally-assigned path IDs (RFC 7911).
-pub struct AdjRibOut {
+pub(crate) struct AdjRibOut {
     tables: HashMap<SocketAddr, Vec<Route>>,
     /// RFC 7911: per-peer add-path routes with locally-assigned path IDs.
     /// Only populated for peers with peer_add_path_send_ipv4=true.
@@ -21,7 +21,7 @@ impl Default for AdjRibOut {
 }
 
 impl AdjRibOut {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             tables: HashMap::new(),
             add_path_tables: HashMap::new(),
@@ -29,28 +29,28 @@ impl AdjRibOut {
     }
 
     /// Set (replace) the full set of routes for this peer.
-    pub fn set_routes(&mut self, peer: SocketAddr, routes: Vec<Route>) {
+    pub(crate) fn set_routes(&mut self, peer: SocketAddr, routes: Vec<Route>) {
         self.tables.insert(peer, routes);
     }
 
     /// Get the routes for this peer, or None if the peer has no entry.
-    pub fn get_routes(&self, peer: SocketAddr) -> Option<&Vec<Route>> {
+    pub(crate) fn get_routes(&self, peer: SocketAddr) -> Option<&Vec<Route>> {
         self.tables.get(&peer)
     }
 
     /// RFC 7911: Set (replace) the add-path routes for this peer.
     /// Each entry is (locally_assigned_path_id, route).
-    pub fn set_routes_add_path(&mut self, peer: SocketAddr, routes: Vec<(u32, Route)>) {
+    pub(crate) fn set_routes_add_path(&mut self, peer: SocketAddr, routes: Vec<(u32, Route)>) {
         self.add_path_tables.insert(peer, routes);
     }
 
     /// RFC 7911: Get the add-path routes for this peer, or None if not set.
-    pub fn get_routes_add_path(&self, peer: SocketAddr) -> Option<&Vec<(u32, Route)>> {
+    pub(crate) fn get_routes_add_path(&self, peer: SocketAddr) -> Option<&Vec<(u32, Route)>> {
         self.add_path_tables.get(&peer)
     }
 
     /// Remove all routes for this peer (both normal and add-path tables).
-    pub fn remove_peer(&mut self, peer: SocketAddr) {
+    pub(crate) fn remove_peer(&mut self, peer: SocketAddr) {
         self.tables.remove(&peer);
         self.add_path_tables.remove(&peer);
     }

@@ -11,7 +11,7 @@
 ///   bytes 16-19: Required Min RX Interval (µs)
 ///   bytes 20-23: Required Min Echo RX Interval (µs, always 0 in async mode)
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BfdPacket {
+pub(crate) struct BfdPacket {
     pub version: u8,
     pub diag: u8,
     /// State numeric value: 0=AdminDown, 1=Down, 2=Init, 3=Up
@@ -31,7 +31,7 @@ pub struct BfdPacket {
 
 impl BfdPacket {
     /// Encode to 24-byte big-endian wire format (RFC 5880 §4.1).
-    pub fn encode(&self) -> [u8; 24] {
+    pub(crate) fn encode(&self) -> [u8; 24] {
         let mut buf = [0u8; 24];
         // byte 0: version (3 bits, =1) | diag (5 bits)
         buf[0] = (1u8 << 5) | (self.diag & 0x1f);
@@ -60,7 +60,7 @@ impl BfdPacket {
     ///   - buf.len() < 24
     ///   - version field != 1
     ///   - length field < 24
-    pub fn decode(buf: &[u8]) -> Option<Self> {
+    pub(crate) fn decode(buf: &[u8]) -> Option<Self> {
         if buf.len() < 24 {
             return None;
         }

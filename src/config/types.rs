@@ -21,7 +21,7 @@ pub enum BgpRole {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RouterConfig {
+pub(crate) struct RouterConfig {
     pub router_id: Ipv4Addr,
     pub local_as: u32,
     #[serde(default = "default_hold_time")]
@@ -89,7 +89,7 @@ impl Default for RouterConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PeerConfig {
+pub(crate) struct PeerConfig {
     pub address: IpAddr,
     pub remote_as: u32,
     #[serde(default = "default_hold_time")]
@@ -167,7 +167,7 @@ fn default_connect_retry_interval() -> u64 {
 /// TOML deserialization wrapper for an 8-byte Extended Community value.
 /// Accepts a 16-character hex string (e.g. `"00020000fde80064"`) and decodes to `[u8; 8]`.
 #[derive(Debug, Clone)]
-pub struct ExtCommunityHex(pub [u8; 8]);
+pub(crate) struct ExtCommunityHex(pub [u8; 8]);
 
 impl Serialize for ExtCommunityHex {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -218,7 +218,7 @@ impl<'de> Deserialize<'de> for ExtCommunityHex {
 
 /// TOML deserialization struct for a Large Community value (RFC 8092).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LargeCommunityConfig {
+pub(crate) struct LargeCommunityConfig {
     pub global_admin: u32,
     pub local_data_1: u32,
     pub local_data_2: u32,
@@ -228,13 +228,13 @@ pub struct LargeCommunityConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum PolicyAction {
+pub(crate) enum PolicyAction {
     Permit,
     Deny,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PrefixListEntry {
+pub(crate) struct PrefixListEntry {
     pub seq: u32,
     pub action: PolicyAction,
     pub prefix: Ipv4Network,
@@ -243,13 +243,13 @@ pub struct PrefixListEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct PrefixList {
+pub(crate) struct PrefixList {
     pub name: String,
     pub entries: Vec<PrefixListEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PrefixListEntryV6 {
+pub(crate) struct PrefixListEntryV6 {
     pub seq: u32,
     pub action: PolicyAction,
     pub prefix: Ipv6Network,
@@ -258,14 +258,14 @@ pub struct PrefixListEntryV6 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct PrefixListV6 {
+pub(crate) struct PrefixListV6 {
     pub name: String,
     pub entries: Vec<PrefixListEntryV6>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum MatchClause {
+pub(crate) enum MatchClause {
     PrefixList {
         name: String,
     },
@@ -290,7 +290,7 @@ pub enum MatchClause {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum SetAction {
+pub(crate) enum SetAction {
     LocalPref {
         value: u32,
     },
@@ -335,7 +335,7 @@ pub enum SetAction {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RouteMapEntry {
+pub(crate) struct RouteMapEntry {
     pub seq: u32,
     pub action: PolicyAction,
     #[serde(default)]
@@ -345,7 +345,7 @@ pub struct RouteMapEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct RouteMap {
+pub(crate) struct RouteMap {
     pub name: String,
     pub entries: Vec<RouteMapEntry>,
 }

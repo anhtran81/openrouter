@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 
 #[derive(Debug, Clone, PartialEq)]
 #[allow(dead_code)]
-pub enum CollisionOutcome {
+pub(crate) enum CollisionOutcome {
     KeepThis,
     DumpThis,
 }
@@ -28,7 +28,7 @@ pub enum CollisionOutcome {
 /// If local ID wins: keep the outgoing connection (DumpThis if we're passive).
 /// If peer ID wins: keep the incoming connection (DumpThis if we're outgoing).
 #[allow(dead_code)]
-pub fn resolve_collision(
+pub(crate) fn resolve_collision(
     local_bgp_id: Ipv4Addr,
     peer_bgp_id: Ipv4Addr,
     is_outgoing: bool,
@@ -86,7 +86,7 @@ struct SessionHandle {
     is_outgoing: bool,
 }
 
-pub struct PeerManager {
+pub(crate) struct PeerManager {
     router_config: RouterConfig,
     peer_tx: mpsc::Sender<PeerEvent>, // Router coordinator's event channel
     pm_event_tx: Option<mpsc::Sender<PeerEvent>>, // PeerManager's own event channel (set in run())
@@ -95,7 +95,7 @@ pub struct PeerManager {
 }
 
 impl PeerManager {
-    pub fn new(router_config: RouterConfig, peer_tx: mpsc::Sender<PeerEvent>) -> Self {
+    pub(crate) fn new(router_config: RouterConfig, peer_tx: mpsc::Sender<PeerEvent>) -> Self {
         Self {
             router_config,
             peer_tx,
@@ -106,13 +106,13 @@ impl PeerManager {
     }
 
     /// Wire a RIB manager channel — call before `run()` to enable UPDATE forwarding.
-    pub fn with_rib(mut self, rib_tx: mpsc::Sender<RibCommand>) -> Self {
+    pub(crate) fn with_rib(mut self, rib_tx: mpsc::Sender<RibCommand>) -> Self {
         self.rib_tx = Some(rib_tx);
         self
     }
 
     /// Spawn one outgoing peer task per configured peer and start listening on port 179.
-    pub async fn run(mut self) {
+    pub(crate) async fn run(mut self) {
         // Create PeerManager's own event channel. Session tasks send events here;
         // PeerManager processes them (PeerUp wiring) and forwards to Router's peer_tx.
         let (pm_event_tx, mut pm_event_rx) = mpsc::channel::<PeerEvent>(64);

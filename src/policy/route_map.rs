@@ -433,7 +433,7 @@ fn apply_set_actions_v6(attrs: &mut Vec<PathAttribute>, actions: &[SetAction]) {
 /// Permit → apply set actions on clone, return Some(modified_route).
 /// Deny → return None.
 /// No match → return None (implicit deny).
-pub fn evaluate_route_map_v6(
+pub(crate) fn evaluate_route_map_v6(
     entries: &[RouteMapEntry],
     prefix_lists_v6: &HashMap<String, Vec<PrefixListEntryV6>>,
     route: &RouteV6,
@@ -460,7 +460,7 @@ pub fn evaluate_route_map_v6(
 /// Permit → apply set actions on clone, return Some(modified_route).
 /// Deny → return None.
 /// No match → return None (implicit deny).
-pub fn evaluate_route_map(
+pub(crate) fn evaluate_route_map(
     entries: &[RouteMapEntry],
     prefix_lists: &HashMap<String, Vec<PrefixListEntry>>,
     route: &Route,

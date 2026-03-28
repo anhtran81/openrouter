@@ -9,7 +9,7 @@ use tokio::sync::{mpsc, oneshot, RwLock};
 use tokio_util::codec::Framed;
 
 /// Commands that can be sent to the RpkiManager actor.
-pub enum RpkiCommand {
+pub(crate) enum RpkiCommand {
     /// Query the current RPKI connection state for observability.
     GetState {
         reply_tx: oneshot::Sender<RpkiState>,
@@ -18,7 +18,7 @@ pub enum RpkiCommand {
 
 /// Snapshot of the RpkiManager state for management queries.
 #[derive(Debug, Clone)]
-pub struct RpkiState {
+pub(crate) struct RpkiState {
     pub connection_state: String,
     pub vrp_count: u32,
     pub session_id: u16,
@@ -34,7 +34,7 @@ pub struct RpkiState {
 /// - On disconnect: mark VrpTable stale (RFC 8210 §6), retry after interval
 /// - On reconnect with same session_id: Serial Query for incremental update
 /// - On reconnect with different session_id: Reset Query (fresh start)
-pub struct RpkiManager {
+pub(crate) struct RpkiManager {
     cache_addr: String,
     vrp_table: Arc<RwLock<VrpTable>>,
     rib_tx: mpsc::Sender<RibCommand>,
@@ -48,7 +48,7 @@ pub struct RpkiManager {
 }
 
 impl RpkiManager {
-    pub fn new(
+    pub(crate) fn new(
         cache_addr: String,
         vrp_table: Arc<RwLock<VrpTable>>,
         rib_tx: mpsc::Sender<RibCommand>,
@@ -67,12 +67,12 @@ impl RpkiManager {
 
     /// Override the retry interval — intended for tests only.
     #[allow(dead_code)]
-    pub fn with_retry_interval(mut self, d: tokio::time::Duration) -> Self {
+    pub(crate) fn with_retry_interval(mut self, d: tokio::time::Duration) -> Self {
         self.retry_interval = d;
         self
     }
 
-    pub async fn run(mut self) {
+    pub(crate) async fn run(mut self) {
         let retry_interval = self.retry_interval;
 
         loop {

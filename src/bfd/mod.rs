@@ -1,5 +1,5 @@
-pub mod manager;
-pub mod packet;
-pub mod session;
+pub(crate) mod manager;
+pub(crate) mod packet;
+pub(crate) mod session;
 
-pub use manager::{BfdCommand, BfdEvent, BfdManager};
+pub(crate) use manager::{BfdCommand, BfdEvent, BfdManager};

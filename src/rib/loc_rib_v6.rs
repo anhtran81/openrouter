@@ -5,7 +5,7 @@ use std::collections::HashMap;
 /// Stores the best-path IPv6 route per prefix (Loc-RIB per RFC 4271 §3.2, IPv6 AFI).
 ///
 /// Exactly one RouteV6 per prefix — the result of the decision process.
-pub struct LocRibV6 {
+pub(crate) struct LocRibV6 {
     table: HashMap<Ipv6Network, RouteV6>,
 }
 
@@ -17,34 +17,34 @@ impl Default for LocRibV6 {
 
 #[allow(dead_code)]
 impl LocRibV6 {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             table: HashMap::new(),
         }
     }
 
     /// Insert or replace the best route for this prefix.
-    pub fn insert_best(&mut self, prefix: Ipv6Network, route: RouteV6) {
+    pub(crate) fn insert_best(&mut self, prefix: Ipv6Network, route: RouteV6) {
         self.table.insert(prefix, route);
     }
 
     /// Remove the best route for this prefix.
-    pub fn remove(&mut self, prefix: &Ipv6Network) {
+    pub(crate) fn remove(&mut self, prefix: &Ipv6Network) {
         self.table.remove(prefix);
     }
 
     /// Returns the best route for this prefix, or None if no route exists.
-    pub fn best_for_prefix(&self, prefix: &Ipv6Network) -> Option<&RouteV6> {
+    pub(crate) fn best_for_prefix(&self, prefix: &Ipv6Network) -> Option<&RouteV6> {
         self.table.get(prefix)
     }
 
     /// Iterate over all (prefix, route) pairs in the Loc-RIB.
-    pub fn all_routes(&self) -> impl Iterator<Item = (&Ipv6Network, &RouteV6)> + '_ {
+    pub(crate) fn all_routes(&self) -> impl Iterator<Item = (&Ipv6Network, &RouteV6)> + '_ {
         self.table.iter()
     }
 
     /// Remove all routes from the Loc-RIB.
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.table.clear();
     }
 }

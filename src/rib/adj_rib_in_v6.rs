@@ -8,7 +8,7 @@ use std::net::{Ipv6Addr, SocketAddr};
 /// Outer key: peer SocketAddr (each peer has its own table).
 /// Inner key: (network_address, prefix_length, path_id) — path_id=0 for non-Add-Path peers.
 /// RFC 7911: multiple paths from the same Add-Path peer are stored as distinct entries.
-pub struct AdjRibInV6 {
+pub(crate) struct AdjRibInV6 {
     tables: HashMap<SocketAddr, HashMap<(Ipv6Addr, u8, u32), RouteV6>>,
 }
 
@@ -20,7 +20,7 @@ impl Default for AdjRibInV6 {
 
 #[allow(dead_code)]
 impl AdjRibInV6 {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             tables: HashMap::new(),
         }
@@ -28,13 +28,13 @@ impl AdjRibInV6 {
 
     /// Insert or replace the route for (peer, prefix) using path_id=0.
     /// Used by non-Add-Path peers — behaves identically to the old single-path insert.
-    pub fn insert(&mut self, peer: SocketAddr, prefix: Ipv6Network, route: RouteV6) {
+    pub(crate) fn insert(&mut self, peer: SocketAddr, prefix: Ipv6Network, route: RouteV6) {
         self.insert_with_path_id(peer, prefix, 0, route);
     }
 
     /// Insert a route keyed by (peer, prefix, path_id).
     /// For Add-Path peers, different path_ids store independent routes for the same prefix.
-    pub fn insert_with_path_id(
+    pub(crate) fn insert_with_path_id(
         &mut self,
         peer: SocketAddr,
         prefix: Ipv6Network,
@@ -47,13 +47,13 @@ impl AdjRibInV6 {
 
     /// Remove the route for (peer, prefix) using path_id=0.
     /// Backward-compat wrapper — removes ALL path variants (for non-Add-Path withdrawals).
-    pub fn withdraw(&mut self, peer: SocketAddr, prefix: &Ipv6Network) {
+    pub(crate) fn withdraw(&mut self, peer: SocketAddr, prefix: &Ipv6Network) {
         self.withdraw_all_paths(peer, prefix);
     }
 
     /// Remove only the specific (prefix, path_id) entry for this peer.
     /// RFC 7911: withdrawal with a path_id removes only that path, not all paths.
-    pub fn withdraw_path(&mut self, peer: SocketAddr, prefix: &Ipv6Network, path_id: u32) {
+    pub(crate) fn withdraw_path(&mut self, peer: SocketAddr, prefix: &Ipv6Network, path_id: u32) {
         if let Some(peer_table) = self.tables.get_mut(&peer) {
             peer_table.remove(&(prefix.network(), prefix.prefix(), path_id));
         }
@@ -61,7 +61,7 @@ impl AdjRibInV6 {
 
     /// Remove ALL path variants for (prefix) from this peer.
     /// Used for non-Add-Path peers (where path_id is always 0) and for cleanup.
-    pub fn withdraw_all_paths(&mut self, peer: SocketAddr, prefix: &Ipv6Network) {
+    pub(crate) fn withdraw_all_paths(&mut self, peer: SocketAddr, prefix: &Ipv6Network) {
         if let Some(peer_table) = self.tables.get_mut(&peer) {
             let net = prefix.network();
             let len = prefix.prefix();
@@ -72,7 +72,10 @@ impl AdjRibInV6 {
 
     /// Returns all (peer_addr, path_id, &RouteV6) tuples that have a route for this prefix.
     /// For non-Add-Path peers, path_id will be 0.
-    pub fn routes_for_prefix(&self, prefix: &Ipv6Network) -> Vec<(SocketAddr, u32, &RouteV6)> {
+    pub(crate) fn routes_for_prefix(
+        &self,
+        prefix: &Ipv6Network,
+    ) -> Vec<(SocketAddr, u32, &RouteV6)> {
         let net = prefix.network();
         let len = prefix.prefix();
         let mut result = Vec::new();
@@ -87,7 +90,7 @@ impl AdjRibInV6 {
     }
 
     /// Returns all (prefix, path_id, &RouteV6) tuples stored for this peer.
-    pub fn peer_routes(&self, peer: SocketAddr) -> Vec<(Ipv6Network, u32, &RouteV6)> {
+    pub(crate) fn peer_routes(&self, peer: SocketAddr) -> Vec<(Ipv6Network, u32, &RouteV6)> {
         match self.tables.get(&peer) {
             None => vec![],
             Some(table) => table
@@ -102,12 +105,12 @@ impl AdjRibInV6 {
     }
 
     /// Remove all routes for a peer (called on session teardown).
-    pub fn remove_peer(&mut self, peer: SocketAddr) {
+    pub(crate) fn remove_peer(&mut self, peer: SocketAddr) {
         self.tables.remove(&peer);
     }
 
     /// Mark all routes from this peer as stale (GR helper: peer session dropped).
-    pub fn mark_peer_stale(&mut self, peer: SocketAddr) {
+    pub(crate) fn mark_peer_stale(&mut self, peer: SocketAddr) {
         if let Some(table) = self.tables.get_mut(&peer) {
             for route in table.values_mut() {
                 route.is_stale = true;
@@ -116,7 +119,7 @@ impl AdjRibInV6 {
     }
 
     /// Clear stale marking on all routes from this peer (EoR received).
-    pub fn clear_peer_stale(&mut self, peer: SocketAddr) {
+    pub(crate) fn clear_peer_stale(&mut self, peer: SocketAddr) {
         if let Some(table) = self.tables.get_mut(&peer) {
             for route in table.values_mut() {
                 route.is_stale = false;
@@ -125,7 +128,7 @@ impl AdjRibInV6 {
     }
 
     /// Count stale routes for a peer (observability / testing).
-    pub fn stale_count_for_peer(&self, peer: SocketAddr) -> usize {
+    pub(crate) fn stale_count_for_peer(&self, peer: SocketAddr) -> usize {
         self.tables
             .get(&peer)
             .map(|t| t.values().filter(|r| r.is_stale).count())
@@ -134,7 +137,7 @@ impl AdjRibInV6 {
 
     /// Returns owned clones of all routes across all peers, for soft-reconfig replay.
     /// Returns Vec<(peer_addr, prefix, route_clone)>.
-    pub fn all_routes_cloned(&self) -> Vec<(SocketAddr, Ipv6Network, RouteV6)> {
+    pub(crate) fn all_routes_cloned(&self) -> Vec<(SocketAddr, Ipv6Network, RouteV6)> {
         let mut result = Vec::new();
         for (peer, table) in &self.tables {
             for ((addr, len, _path_id), route) in table {
@@ -149,7 +152,7 @@ impl AdjRibInV6 {
     /// Iterate all routes mutably, yielding (prefix, &mut RouteV6) for each entry.
     /// Used by RPKI re-validation to update rpki_validity in place.
     /// Returns the set of prefixes whose rpki_validity changed.
-    pub fn update_rpki_validity<F>(
+    pub(crate) fn update_rpki_validity<F>(
         &mut self,
         mut update_fn: F,
     ) -> std::collections::HashSet<Ipv6Network>

@@ -4,7 +4,7 @@ use tokio::sync::oneshot;
 
 /// Per-peer operational state for gRPC Get response.
 #[derive(Debug, Clone, Default)]
-pub struct NeighborState {
+pub(crate) struct NeighborState {
     pub peer_address: String,
     pub session_state: String,
     pub prefixes_received: u64,
@@ -23,7 +23,7 @@ pub struct NeighborState {
 
 /// Operational state snapshot for gRPC Get response.
 #[derive(Debug, Clone, Default)]
-pub struct OperationalState {
+pub(crate) struct OperationalState {
     pub neighbors: Vec<NeighborState>,
     /// Loc-RIB entries as (prefix_string, next_hop_string, as_path_string, local_pref, rpki_validity)
     pub loc_rib: Vec<(String, String, String, u32, String)>,
@@ -31,7 +31,7 @@ pub struct OperationalState {
     pub selection_deferral_time: u64,
 }
 
-pub enum ManagementCommand {
+pub(crate) enum ManagementCommand {
     GetConfig {
         reply_tx: oneshot::Sender<RouterConfig>,
     },

@@ -3,7 +3,7 @@ use ipnetwork::Ipv4Network;
 use ipnetwork::Ipv6Network;
 
 /// Returns true if `candidate` matches the ge/le constraints and base network of `entry`.
-pub fn entry_matches(entry: &PrefixListEntry, candidate: &Ipv4Network) -> bool {
+pub(crate) fn entry_matches(entry: &PrefixListEntry, candidate: &Ipv4Network) -> bool {
     // candidate.network() must be within entry.prefix
     if !entry.prefix.contains(candidate.network()) {
         return false;
@@ -18,7 +18,7 @@ pub fn entry_matches(entry: &PrefixListEntry, candidate: &Ipv4Network) -> bool {
 }
 
 /// Returns true if `candidate` IPv6 network matches the ge/le constraints and base network of `entry`.
-pub fn entry_matches_v6(entry: &PrefixListEntryV6, candidate: &Ipv6Network) -> bool {
+pub(crate) fn entry_matches_v6(entry: &PrefixListEntryV6, candidate: &Ipv6Network) -> bool {
     if !entry.prefix.contains(candidate.network()) {
         return false;
     }
@@ -34,7 +34,7 @@ pub fn entry_matches_v6(entry: &PrefixListEntryV6, candidate: &Ipv6Network) -> b
 /// Evaluate an ordered list of IPv6 entries against a candidate IPv6 prefix.
 /// Entries are sorted by seq ascending before evaluation.
 /// Returns Some(PolicyAction) for the first matching entry, or None for implicit deny.
-pub fn evaluate_prefix_list_v6(
+pub(crate) fn evaluate_prefix_list_v6(
     entries: &[PrefixListEntryV6],
     prefix: &Ipv6Network,
 ) -> Option<PolicyAction> {
@@ -51,7 +51,7 @@ pub fn evaluate_prefix_list_v6(
 /// Evaluate an ordered list of entries against a candidate prefix.
 /// Entries are sorted by seq ascending before evaluation.
 /// Returns Some(PolicyAction) for the first matching entry, or None for implicit deny.
-pub fn evaluate_prefix_list(
+pub(crate) fn evaluate_prefix_list(
     entries: &[PrefixListEntry],
     prefix: &Ipv4Network,
 ) -> Option<PolicyAction> {

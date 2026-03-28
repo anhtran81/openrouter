@@ -3,10 +3,10 @@ use crate::bgp::capabilities::{
 };
 use std::net::Ipv4Addr;
 
-pub const BGP_MARKER: [u8; 16] = [0xFF; 16];
-pub const BGP_HEADER_LEN: usize = 19;
-pub const BGP_MAX_MSG_LEN: usize = 4096;
-pub const AS_TRANS: u16 = 23456;
+pub(crate) const BGP_MARKER: [u8; 16] = [0xFF; 16];
+pub(crate) const BGP_HEADER_LEN: usize = 19;
+pub(crate) const BGP_MAX_MSG_LEN: usize = 4096;
+pub(crate) const AS_TRANS: u16 = 23456;
 
 /// BGP message type codes (RFC 4271 §4.1)
 const MSG_TYPE_OPEN: u8 = 1;
@@ -29,7 +29,7 @@ pub struct RouteRefreshMessage {
 
 impl RouteRefreshMessage {
     /// Normal Route Refresh for IPv4 unicast (AFI=1, subtype=0, SAFI=1).
-    pub fn ipv4_unicast() -> Self {
+    pub(crate) fn ipv4_unicast() -> Self {
         Self {
             afi: 1,
             subtype: 0,
@@ -38,7 +38,7 @@ impl RouteRefreshMessage {
     }
 
     /// Beginning of Route Refresh (BoRR) marker — RFC 7313.
-    pub fn borr() -> Self {
+    pub(crate) fn borr() -> Self {
         Self {
             afi: 1,
             subtype: 1,
@@ -47,7 +47,7 @@ impl RouteRefreshMessage {
     }
 
     /// End of Route Refresh (EoRR) marker — RFC 7313.
-    pub fn eorr() -> Self {
+    pub(crate) fn eorr() -> Self {
         Self {
             afi: 1,
             subtype: 2,
@@ -56,7 +56,7 @@ impl RouteRefreshMessage {
     }
 
     /// Encode to 4-byte wire format: AFI (big-endian, 2 bytes), subtype (1 byte), SAFI (1 byte).
-    pub fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         vec![
             (self.afi >> 8) as u8,
             (self.afi & 0xFF) as u8,
@@ -66,7 +66,7 @@ impl RouteRefreshMessage {
     }
 
     /// Decode from wire bytes. Requires at least 4 bytes.
-    pub fn decode(data: &[u8]) -> Result<Self, BgpMessageError> {
+    pub(crate) fn decode(data: &[u8]) -> Result<Self, BgpMessageError> {
         if data.len() < 4 {
             return Err(BgpMessageError::Truncated);
         }
@@ -89,7 +89,7 @@ pub enum BgpMessage {
 
 impl BgpMessage {
     /// Encode a BGP message to bytes (header + payload).
-    pub fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         let (msg_type, payload) = match self {
             BgpMessage::Open(msg) => (MSG_TYPE_OPEN, msg.encode()),
             BgpMessage::Update(data) => (MSG_TYPE_UPDATE, data.clone()),
@@ -108,7 +108,7 @@ impl BgpMessage {
 
     /// Decode a BGP message from a type byte and payload slice.
     /// Called by BgpCodec after the header has been parsed.
-    pub fn decode(msg_type: u8, payload: &[u8]) -> Result<Self, BgpMessageError> {
+    pub(crate) fn decode(msg_type: u8, payload: &[u8]) -> Result<Self, BgpMessageError> {
         match msg_type {
             MSG_TYPE_OPEN => Ok(BgpMessage::Open(OpenMessage::decode(payload)?)),
             MSG_TYPE_UPDATE => Ok(BgpMessage::Update(payload.to_vec())),
@@ -134,7 +134,7 @@ pub struct OpenMessage {
 }
 
 impl OpenMessage {
-    pub fn new(
+    pub(crate) fn new(
         local_as: u32,
         hold_time: u16,
         bgp_id: Ipv4Addr,
@@ -161,7 +161,7 @@ impl OpenMessage {
     ///   4 bytes bgp_id
     ///   1 byte opt_params_len
     ///   N bytes optional parameters
-    pub fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         let opt_params = encode_capabilities(&self.capabilities);
         let mut buf = Vec::with_capacity(10 + opt_params.len());
         buf.push(self.version);
@@ -174,7 +174,7 @@ impl OpenMessage {
     }
 
     /// Decode from payload bytes (after header).
-    pub fn decode(data: &[u8]) -> Result<Self, BgpMessageError> {
+    pub(crate) fn decode(data: &[u8]) -> Result<Self, BgpMessageError> {
         // Minimum OPEN payload: 1 (version) + 2 (my_as) + 2 (hold_time) + 4 (bgp_id) + 1 (opt_len) = 10
         if data.len() < 10 {
             return Err(BgpMessageError::Truncated);
@@ -215,7 +215,7 @@ pub struct NotificationMessage {
 
 impl NotificationMessage {
     /// Error code 4 = Hold Timer Expired (RFC 4271 §4.5)
-    pub fn hold_timer_expired() -> Self {
+    pub(crate) fn hold_timer_expired() -> Self {
         Self {
             error_code: 4,
             error_subcode: 0,
@@ -224,7 +224,7 @@ impl NotificationMessage {
     }
 
     /// Error code 8 = Send Hold Timer Expired (RFC 9687 §5.1)
-    pub fn send_hold_timer_expired() -> Self {
+    pub(crate) fn send_hold_timer_expired() -> Self {
         Self {
             error_code: 8,
             error_subcode: 0,
@@ -233,7 +233,7 @@ impl NotificationMessage {
     }
 
     /// Error code 6, subcode 4 = Administrative Reset (RFC 4271 Cease)
-    pub fn cease() -> Self {
+    pub(crate) fn cease() -> Self {
         Self {
             error_code: 6,
             error_subcode: 4,
@@ -242,7 +242,7 @@ impl NotificationMessage {
     }
 
     /// Error code 5, subcode N = FSM error with RFC 6608 subcode
-    pub fn fsm_error(subcode: u8) -> Self {
+    pub(crate) fn fsm_error(subcode: u8) -> Self {
         Self {
             error_code: 5,
             error_subcode: subcode,
@@ -252,7 +252,7 @@ impl NotificationMessage {
 
     /// RFC 8538: Hard Reset — error code 6, subcode 6 (Cease / Hard Reset).
     #[allow(dead_code)]
-    pub fn hard_reset() -> Self {
+    pub(crate) fn hard_reset() -> Self {
         Self {
             error_code: 6,
             error_subcode: 6,
@@ -261,12 +261,12 @@ impl NotificationMessage {
     }
 
     /// Returns true if this NOTIFICATION is a Hard Reset (RFC 8538: code=6, subcode=6).
-    pub fn is_hard_reset(&self) -> bool {
+    pub(crate) fn is_hard_reset(&self) -> bool {
         self.error_code == 6 && self.error_subcode == 6
     }
 
     /// RFC 9384: BFD Down — error code 6 (Cease), subcode 10.
-    pub fn bfd_down() -> Self {
+    pub(crate) fn bfd_down() -> Self {
         Self {
             error_code: 6,
             error_subcode: 10,
@@ -277,7 +277,7 @@ impl NotificationMessage {
     /// RFC 9234 §5: Role Mismatch — error code 2 (OPEN Message Error), subcode 11.
     /// Sent when the received BGP Role capability value is incompatible with the local role.
     /// Only used when strict_mode = true on either end.
-    pub fn role_mismatch() -> Self {
+    pub(crate) fn role_mismatch() -> Self {
         Self {
             error_code: 2,
             error_subcode: 11,
@@ -288,7 +288,7 @@ impl NotificationMessage {
     /// RFC 9003: Administrative Shutdown with optional UTF-8 reason.
     /// Wire: error_code=6, error_subcode=2, data = [reason_len (1 byte)] ++ reason_bytes.
     /// Reason is truncated to 255 bytes at a valid UTF-8 character boundary.
-    pub fn administrative_shutdown_with_reason(reason: &str) -> Self {
+    pub(crate) fn administrative_shutdown_with_reason(reason: &str) -> Self {
         let bytes = reason.as_bytes();
         let len = if bytes.len() <= 255 {
             bytes.len()
@@ -311,7 +311,7 @@ impl NotificationMessage {
 
     /// RFC 9003: Administrative Reset with optional UTF-8 reason (subcode 4).
     #[allow(dead_code)]
-    pub fn administrative_reset_with_reason(reason: &str) -> Self {
+    pub(crate) fn administrative_reset_with_reason(reason: &str) -> Self {
         let mut msg = Self::administrative_shutdown_with_reason(reason);
         msg.error_subcode = 4;
         msg
@@ -319,7 +319,7 @@ impl NotificationMessage {
 
     /// RFC 9003: Decode shutdown reason from Cease NOTIFICATION data.
     /// Returns Some(reason) if error_code=6, subcode in {2,4}, data has valid length+UTF-8.
-    pub fn shutdown_reason(&self) -> Option<String> {
+    pub(crate) fn shutdown_reason(&self) -> Option<String> {
         if self.error_code != 6 {
             return None;
         }
@@ -340,7 +340,7 @@ impl NotificationMessage {
 
     /// Encode to bytes (payload after header).
     /// Wire format: 1 byte error_code, 1 byte error_subcode, N bytes data
-    pub fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         let mut buf = Vec::with_capacity(2 + self.data.len());
         buf.push(self.error_code);
         buf.push(self.error_subcode);
@@ -349,7 +349,7 @@ impl NotificationMessage {
     }
 
     /// Decode from payload bytes (after header).
-    pub fn decode(data: &[u8]) -> Result<Self, BgpMessageError> {
+    pub(crate) fn decode(data: &[u8]) -> Result<Self, BgpMessageError> {
         if data.len() < 2 {
             return Err(BgpMessageError::Truncated);
         }

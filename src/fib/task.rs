@@ -5,7 +5,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use tokio::sync::mpsc;
 
 /// Commands accepted by FibSyncTask.
-pub enum FibCommand {
+pub(crate) enum FibCommand {
     /// Full snapshot of the desired FIB state: prefix → gateway.
     Sync(HashMap<Ipv4Network, Ipv4Addr>),
 }
@@ -15,14 +15,14 @@ pub enum FibCommand {
 /// It maintains `last_pushed` to compute a minimal diff and calls `FibSink`
 /// methods for each add/delete. Errors are logged via `tracing::warn` and do
 /// not abort the reconcile loop.
-pub struct FibSyncTask<F: FibSink> {
+pub(crate) struct FibSyncTask<F: FibSink> {
     rx: mpsc::Receiver<FibCommand>,
     fib: F,
     last_pushed: HashMap<Ipv4Network, Ipv4Addr>,
 }
 
 impl<F: FibSink> FibSyncTask<F> {
-    pub fn new(rx: mpsc::Receiver<FibCommand>, fib: F) -> Self {
+    pub(crate) fn new(rx: mpsc::Receiver<FibCommand>, fib: F) -> Self {
         Self {
             rx,
             fib,
@@ -31,7 +31,7 @@ impl<F: FibSink> FibSyncTask<F> {
     }
 
     /// Run the actor loop. Returns when the sender side is dropped.
-    pub async fn run(mut self) {
+    pub(crate) async fn run(mut self) {
         while let Some(cmd) = self.rx.recv().await {
             match cmd {
                 FibCommand::Sync(snapshot) => {
@@ -73,7 +73,7 @@ impl<F: FibSink> FibSyncTask<F> {
 // ── IPv6 FIB actor ────────────────────────────────────────────────────────────
 
 /// Commands accepted by FibSyncTaskV6.
-pub enum FibCommandV6 {
+pub(crate) enum FibCommandV6 {
     /// Full snapshot of the desired IPv6 FIB state: prefix → (gateway, oif).
     Sync(HashMap<Ipv6Network, (Ipv6Addr, Option<u32>)>),
 }
@@ -83,14 +83,14 @@ pub enum FibCommandV6 {
 /// It maintains `last_pushed` to compute a minimal diff and calls `FibSinkV6`
 /// methods for each add/delete. Errors are logged via `tracing::warn` and do
 /// not abort the reconcile loop.
-pub struct FibSyncTaskV6<F: FibSinkV6> {
+pub(crate) struct FibSyncTaskV6<F: FibSinkV6> {
     rx: mpsc::Receiver<FibCommandV6>,
     fib: F,
     last_pushed: HashMap<Ipv6Network, (Ipv6Addr, Option<u32>)>,
 }
 
 impl<F: FibSinkV6> FibSyncTaskV6<F> {
-    pub fn new(rx: mpsc::Receiver<FibCommandV6>, fib: F) -> Self {
+    pub(crate) fn new(rx: mpsc::Receiver<FibCommandV6>, fib: F) -> Self {
         Self {
             rx,
             fib,
@@ -99,7 +99,7 @@ impl<F: FibSinkV6> FibSyncTaskV6<F> {
     }
 
     /// Run the actor loop. Returns when the sender side is dropped.
-    pub async fn run(mut self) {
+    pub(crate) async fn run(mut self) {
         while let Some(cmd) = self.rx.recv().await {
             match cmd {
                 FibCommandV6::Sync(snapshot) => {
@@ -110,7 +110,10 @@ impl<F: FibSinkV6> FibSyncTaskV6<F> {
     }
 
     /// Diff `new` against `last_pushed` and issue minimal IPv6 FIB operations.
-    pub async fn reconcile_v6(&mut self, new: HashMap<Ipv6Network, (Ipv6Addr, Option<u32>)>) {
+    pub(crate) async fn reconcile_v6(
+        &mut self,
+        new: HashMap<Ipv6Network, (Ipv6Addr, Option<u32>)>,
+    ) {
         // ADD: entries that are new or whose gateway/oif has changed
         for (&prefix, &(gateway, oif)) in &new {
             if self.last_pushed.get(&prefix) != Some(&(gateway, oif)) {

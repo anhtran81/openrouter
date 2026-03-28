@@ -4,7 +4,7 @@ use tokio::time::Instant;
 
 /// BFD session state (RFC 5880 §4.1, State field).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BfdState {
+pub(crate) enum BfdState {
     AdminDown,
     Down,
     Init,
@@ -14,7 +14,7 @@ pub enum BfdState {
 impl BfdState {
     /// Convert to 2-bit wire value used in BFD packets.
     #[allow(clippy::wrong_self_convention)]
-    pub fn to_wire(&self) -> u8 {
+    pub(crate) fn to_wire(&self) -> u8 {
         match self {
             BfdState::AdminDown => 0,
             BfdState::Down => 1,
@@ -24,7 +24,7 @@ impl BfdState {
     }
 
     /// Parse from 2-bit wire value. Returns None for values > 3 (impossible with 2-bit mask, but safe).
-    pub fn from_wire(v: u8) -> Option<Self> {
+    pub(crate) fn from_wire(v: u8) -> Option<Self> {
         match v & 0x3 {
             0 => Some(BfdState::AdminDown),
             1 => Some(BfdState::Down),
@@ -38,7 +38,7 @@ impl BfdState {
 /// BFD asynchronous mode session (RFC 5880 §6).
 ///
 /// Tracks state machine, discriminators, negotiated timers, and packet counters.
-pub struct BfdSession {
+pub(crate) struct BfdSession {
     /// Remote peer address.
     pub peer_addr: IpAddr,
     /// Locally assigned discriminator (nonzero, unique per session).
@@ -73,7 +73,7 @@ impl BfdSession {
     /// - desired_min_tx = 300_000 µs (300 ms)
     /// - required_min_rx = 300_000 µs (300 ms)
     /// - detect_mult = 3
-    pub fn new(peer_addr: IpAddr, local_disc: u32) -> Self {
+    pub(crate) fn new(peer_addr: IpAddr, local_disc: u32) -> Self {
         Self {
             peer_addr,
             local_discriminator: local_disc,
@@ -93,7 +93,7 @@ impl BfdSession {
 
     /// Compute the agreed TX interval per RFC 5880 §6.8.2:
     ///   agreed_tx = max(local_desired_min_tx, remote_required_min_rx)
-    pub fn agreed_tx_interval_us(&self) -> u32 {
+    pub(crate) fn agreed_tx_interval_us(&self) -> u32 {
         self.desired_min_tx_us.max(self.remote_required_min_rx_us)
     }
 
@@ -102,7 +102,7 @@ impl BfdSession {
     ///     detect_time = remote_detect_mult * max(required_min_rx, remote_desired_min_tx)
     ///   Else:
     ///     detect_time = detect_mult * agreed_tx_interval
-    pub fn detection_time_us(&self) -> u32 {
+    pub(crate) fn detection_time_us(&self) -> u32 {
         if self.remote_detect_mult > 0 {
             self.remote_detect_mult as u32
                 * self.required_min_rx_us.max(self.remote_desired_min_tx_us)
@@ -115,7 +115,7 @@ impl BfdSession {
     ///
     /// Returns Some(new_state) if state changed, None if unchanged.
     /// The caller must handle BfdState::Down to signal a BFD down event.
-    pub fn process_packet(&mut self, pkt: &BfdPacket) -> Option<BfdState> {
+    pub(crate) fn process_packet(&mut self, pkt: &BfdPacket) -> Option<BfdState> {
         // Update remote discriminator from incoming My Discriminator
         self.remote_discriminator = pkt.my_discriminator;
 
@@ -151,7 +151,7 @@ impl BfdSession {
     }
 
     /// Build an outgoing BFD control packet reflecting current session state.
-    pub fn make_control_packet(&self) -> BfdPacket {
+    pub(crate) fn make_control_packet(&self) -> BfdPacket {
         BfdPacket {
             version: 1,
             diag: 0,
@@ -168,12 +168,12 @@ impl BfdSession {
     }
 
     /// Transition to AdminDown state (operator-initiated shutdown).
-    pub fn set_admin_down(&mut self) {
+    pub(crate) fn set_admin_down(&mut self) {
         self.state = BfdState::AdminDown;
     }
 
     /// Transition from AdminDown back to Down (restart handshake).
-    pub fn set_admin_up(&mut self) {
+    pub(crate) fn set_admin_up(&mut self) {
         self.state = BfdState::Down;
     }
 }

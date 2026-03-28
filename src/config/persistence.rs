@@ -8,7 +8,7 @@ use std::path::Path;
 /// If the file does not exist, returns RouterConfig::default() with a warning log
 /// (per user decision: "start with empty/default config if startup.toml doesn't exist").
 /// Returns error for other IO failures or invalid TOML.
-pub fn load_config(path: &Path) -> Result<RouterConfig> {
+pub(crate) fn load_config(path: &Path) -> Result<RouterConfig> {
     match fs::read_to_string(path) {
         Ok(content) => {
             let config: RouterConfig = toml::from_str(&content)
@@ -26,7 +26,7 @@ pub fn load_config(path: &Path) -> Result<RouterConfig> {
 
 /// Serialize running config to TOML and write atomically to `path`.
 /// Writes to `{path}.tmp` first, then renames (atomic on ext4/xfs).
-pub fn save_config(config: &RouterConfig, path: &Path) -> Result<()> {
+pub(crate) fn save_config(config: &RouterConfig, path: &Path) -> Result<()> {
     let toml_str = toml::to_string_pretty(config).context("failed to serialize config to TOML")?;
     let tmp_path = path.with_extension("toml.tmp");
     let mut f = fs::File::create(&tmp_path)
@@ -42,7 +42,7 @@ pub fn save_config(config: &RouterConfig, path: &Path) -> Result<()> {
 
 /// Produce a unified diff between two configs (serialized as TOML).
 /// Returns empty string if configs serialize identically.
-pub fn config_diff(old: &RouterConfig, new: &RouterConfig) -> Result<String> {
+pub(crate) fn config_diff(old: &RouterConfig, new: &RouterConfig) -> Result<String> {
     let old_toml = toml::to_string_pretty(old).context("serialize old config")?;
     let new_toml = toml::to_string_pretty(new).context("serialize new config")?;
     if old_toml == new_toml {

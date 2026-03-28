@@ -7,14 +7,14 @@ use crate::rib::types::{Route, RouteV6};
 use std::collections::HashMap;
 
 /// Indexed policy structures for O(1) lookup during route processing.
-pub struct PolicyDb {
+pub(crate) struct PolicyDb {
     pub prefix_lists: HashMap<String, Vec<PrefixListEntry>>,
     pub prefix_lists_v6: HashMap<String, Vec<PrefixListEntryV6>>,
     pub route_maps: HashMap<String, Vec<RouteMapEntry>>,
 }
 
 impl PolicyDb {
-    pub fn from_config(config: &RouterConfig) -> Self {
+    pub(crate) fn from_config(config: &RouterConfig) -> Self {
         let prefix_lists = config
             .prefix_lists
             .iter()
@@ -38,7 +38,7 @@ impl PolicyDb {
     }
 
     #[allow(dead_code)]
-    pub fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             prefix_lists: HashMap::new(),
             prefix_lists_v6: HashMap::new(),
@@ -49,7 +49,7 @@ impl PolicyDb {
 
 /// Per-peer policy configuration needed by apply_inbound / apply_outbound.
 #[derive(Debug, Clone)]
-pub struct PeerPolicyConfig {
+pub(crate) struct PeerPolicyConfig {
     pub inbound_route_map: Option<String>,
     pub outbound_route_map: Option<String>,
     pub is_ebgp: bool,
@@ -59,7 +59,7 @@ pub struct PeerPolicyConfig {
 /// RFC 8212: eBGP routes require explicit inbound policy — reject if none configured.
 /// iBGP routes with no policy configured pass through.
 /// Returns None if the route is rejected; Some(modified_route) if permitted.
-pub fn apply_inbound(
+pub(crate) fn apply_inbound(
     route: &Route,
     peer_policy: &PeerPolicyConfig,
     policy_db: &PolicyDb,
@@ -81,7 +81,7 @@ pub fn apply_inbound(
 /// Apply outbound policy before advertising a route to a peer.
 /// RFC 8212: eBGP outbound requires explicit policy — reject if none configured.
 /// iBGP outbound with no policy configured passes through.
-pub fn apply_outbound(
+pub(crate) fn apply_outbound(
     route: &Route,
     peer_policy: &PeerPolicyConfig,
     policy_db: &PolicyDb,
@@ -102,7 +102,7 @@ pub fn apply_outbound(
 /// RFC 8212: eBGP V6 routes require explicit inbound policy — reject if none configured.
 /// iBGP V6 routes with no policy configured pass through.
 /// Returns None if the route is rejected; Some(modified_route) if permitted.
-pub fn apply_inbound_v6(
+pub(crate) fn apply_inbound_v6(
     route: &RouteV6,
     peer_policy: &PeerPolicyConfig,
     policy_db: &PolicyDb,
@@ -124,7 +124,7 @@ pub fn apply_inbound_v6(
 /// Apply outbound policy before advertising an IPv6 route to a peer.
 /// RFC 8212: eBGP V6 outbound requires explicit policy — reject if none configured.
 /// iBGP V6 outbound with no policy configured passes through.
-pub fn apply_outbound_v6(
+pub(crate) fn apply_outbound_v6(
     route: &RouteV6,
     peer_policy: &PeerPolicyConfig,
     policy_db: &PolicyDb,

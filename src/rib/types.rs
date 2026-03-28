@@ -6,20 +6,20 @@ use std::time::Instant;
 
 /// Whether this route was received via eBGP or iBGP.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RouteSource {
+pub(crate) enum RouteSource {
     Ebgp { remote_as: u32 },
     Ibgp { remote_as: u32, peer_addr: Ipv4Addr },
 }
 
 impl RouteSource {
-    pub fn is_ebgp(&self) -> bool {
+    pub(crate) fn is_ebgp(&self) -> bool {
         matches!(self, RouteSource::Ebgp { .. })
     }
 }
 
 /// Information about the peer that advertised a route.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PeerInfo {
+pub(crate) struct PeerInfo {
     pub peer_addr: SocketAddr,
     pub bgp_id: Ipv4Addr,
     pub remote_as: u32,
@@ -47,7 +47,7 @@ pub struct PeerInfo {
 
 /// A BGP route stored in one of the RIB tables.
 #[derive(Debug, Clone)]
-pub struct Route {
+pub(crate) struct Route {
     pub prefix: Ipv4Network,
     pub attributes: Vec<PathAttribute>,
     pub source: RouteSource,
@@ -65,7 +65,7 @@ impl Route {
     /// Returns the LOCAL_PREF value for this route.
     /// - For eBGP routes: always returns 100 (LOCAL_PREF is not meaningful for eBGP).
     /// - For iBGP routes: returns the LOCAL_PREF attribute value, defaulting to 100 if absent.
-    pub fn local_pref(&self) -> u32 {
+    pub(crate) fn local_pref(&self) -> u32 {
         if self.source.is_ebgp() {
             return 100;
         }
@@ -79,7 +79,7 @@ impl Route {
     }
 
     /// Returns the MED (MULTI_EXIT_DISC) attribute value if present.
-    pub fn med(&self) -> Option<u32> {
+    pub(crate) fn med(&self) -> Option<u32> {
         for attr in &self.attributes {
             if let PathAttribute::Med(med) = attr {
                 return Some(*med);
@@ -89,7 +89,7 @@ impl Route {
     }
 
     /// Returns the NEXT_HOP attribute value if present.
-    pub fn next_hop(&self) -> Option<Ipv4Addr> {
+    pub(crate) fn next_hop(&self) -> Option<Ipv4Addr> {
         for attr in &self.attributes {
             if let PathAttribute::NextHop(nh) = attr {
                 return Some(*nh);
@@ -99,7 +99,7 @@ impl Route {
     }
 
     /// Returns the ORIGIN attribute value if present.
-    pub fn origin(&self) -> Option<Origin> {
+    pub(crate) fn origin(&self) -> Option<Origin> {
         for attr in &self.attributes {
             if let PathAttribute::Origin(o) = attr {
                 return Some(*o);
@@ -109,7 +109,7 @@ impl Route {
     }
 
     /// Borrows the AS_PATH attribute if present.
-    pub fn as_path(&self) -> Option<&AsPath> {
+    pub(crate) fn as_path(&self) -> Option<&AsPath> {
         for attr in &self.attributes {
             if let PathAttribute::AsPath(path) = attr {
                 return Some(path);
@@ -120,7 +120,7 @@ impl Route {
 
     /// Returns the first ASN from the first AS_SEQUENCE segment in the AS_PATH.
     /// Returns None if AS_PATH is absent or begins with AS_SET.
-    pub fn neighboring_as(&self) -> Option<u32> {
+    pub(crate) fn neighboring_as(&self) -> Option<u32> {
         let path = self.as_path()?;
         if let Some(segment) = path.0.first() {
             match segment {
@@ -138,7 +138,7 @@ impl Route {
 
     /// Returns the origin ASN: the last AS in the last AS_SEQUENCE segment.
     /// RFC 6811 §2 — distinct from neighboring_as() which returns the leftmost AS.
-    pub fn origin_as(&self) -> Option<u32> {
+    pub(crate) fn origin_as(&self) -> Option<u32> {
         crate::rpki::types::origin_as(&self.attributes)
     }
 }
@@ -147,7 +147,7 @@ impl Route {
 /// Mirrors `Route` exactly but with `Ipv6Network` prefix.
 /// (Project decision: additive parallel V6 structs, not generics.)
 #[derive(Debug, Clone)]
-pub struct RouteV6 {
+pub(crate) struct RouteV6 {
     pub prefix: Ipv6Network,
     pub attributes: Vec<PathAttribute>,
     pub source: RouteSource,
@@ -163,7 +163,7 @@ impl RouteV6 {
     /// Returns the LOCAL_PREF value for this route.
     /// - For eBGP routes: always returns 100 (LOCAL_PREF is not meaningful for eBGP).
     /// - For iBGP routes: returns the LOCAL_PREF attribute value, defaulting to 100 if absent.
-    pub fn local_pref(&self) -> u32 {
+    pub(crate) fn local_pref(&self) -> u32 {
         if self.source.is_ebgp() {
             return 100;
         }
@@ -176,7 +176,7 @@ impl RouteV6 {
     }
 
     /// Returns the MED (MULTI_EXIT_DISC) attribute value if present.
-    pub fn med(&self) -> Option<u32> {
+    pub(crate) fn med(&self) -> Option<u32> {
         for attr in &self.attributes {
             if let PathAttribute::Med(med) = attr {
                 return Some(*med);
@@ -186,7 +186,7 @@ impl RouteV6 {
     }
 
     /// Returns the global IPv6 next-hop from MpReachNlri if present.
-    pub fn next_hop_v6(&self) -> Option<Ipv6Addr> {
+    pub(crate) fn next_hop_v6(&self) -> Option<Ipv6Addr> {
         for attr in &self.attributes {
             if let PathAttribute::MpReachNlri {
                 next_hop_global, ..
@@ -199,7 +199,7 @@ impl RouteV6 {
     }
 
     /// Returns the ORIGIN attribute value if present.
-    pub fn origin(&self) -> Option<Origin> {
+    pub(crate) fn origin(&self) -> Option<Origin> {
         for attr in &self.attributes {
             if let PathAttribute::Origin(o) = attr {
                 return Some(*o);
@@ -209,7 +209,7 @@ impl RouteV6 {
     }
 
     /// Borrows the AS_PATH attribute if present.
-    pub fn as_path(&self) -> Option<&AsPath> {
+    pub(crate) fn as_path(&self) -> Option<&AsPath> {
         for attr in &self.attributes {
             if let PathAttribute::AsPath(path) = attr {
                 return Some(path);
@@ -220,7 +220,7 @@ impl RouteV6 {
 
     /// Returns the first ASN from the first AS_SEQUENCE segment in the AS_PATH.
     /// Returns None if AS_PATH is absent or begins with AS_SET.
-    pub fn neighboring_as(&self) -> Option<u32> {
+    pub(crate) fn neighboring_as(&self) -> Option<u32> {
         let path = self.as_path()?;
         if let Some(segment) = path.0.first() {
             match segment {
@@ -237,7 +237,7 @@ impl RouteV6 {
 
     /// Returns the origin ASN: the last AS in the last AS_SEQUENCE segment.
     /// RFC 6811 §2 — distinct from neighboring_as() which returns the leftmost AS.
-    pub fn origin_as(&self) -> Option<u32> {
+    pub(crate) fn origin_as(&self) -> Option<u32> {
         crate::rpki::types::origin_as(&self.attributes)
     }
 }

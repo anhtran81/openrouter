@@ -17,12 +17,12 @@ use openrouter_v1::{
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 
-pub struct ManagementServer {
+pub(crate) struct ManagementServer {
     management_tx: mpsc::Sender<ManagementCommand>,
 }
 
 impl ManagementServer {
-    pub fn new(management_tx: mpsc::Sender<ManagementCommand>) -> Self {
+    pub(crate) fn new(management_tx: mpsc::Sender<ManagementCommand>) -> Self {
         Self { management_tx }
     }
 }
@@ -295,7 +295,7 @@ impl ManagementService for ManagementServer {
 
 // ── Conversion helpers (RouterConfig ↔ proto) ────────────────────────────────
 
-pub fn router_config_to_proto(
+pub(crate) fn router_config_to_proto(
     config: crate::config::types::RouterConfig,
 ) -> openrouter_v1::RouterConfigProto {
     use openrouter_v1::PeerConfigProto;
@@ -324,7 +324,7 @@ pub fn router_config_to_proto(
     }
 }
 
-pub fn router_config_from_proto(
+pub(crate) fn router_config_from_proto(
     proto: openrouter_v1::RouterConfigProto,
 ) -> Result<crate::config::types::RouterConfig, String> {
     use crate::config::types::PeerConfig;

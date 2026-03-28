@@ -16,20 +16,20 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tonic::transport::Server;
 
-pub struct Router {
+pub(crate) struct Router {
     config: RouterConfig,
     config_path: std::path::PathBuf,
 }
 
 impl Router {
-    pub fn new(config: RouterConfig, config_path: std::path::PathBuf) -> Self {
+    pub(crate) fn new(config: RouterConfig, config_path: std::path::PathBuf) -> Self {
         Self {
             config,
             config_path,
         }
     }
 
-    pub async fn run(self) {
+    pub(crate) async fn run(self) {
         // ── FIB actor: NetlinkFib + FibSyncTask ──────────────────────────────
         // NetlinkFib must be constructed inside an async context (spawns Netlink connection task).
         // connected_prefixes in RouterConfig must list directly-connected subnets
