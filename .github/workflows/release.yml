@@ -22,18 +22,18 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Upload openrouter binary
-        uses: taiki-e/upload-rust-binary-action@v1
-        with:
-          bin: openrouter
-          target: x86_64-unknown-linux-gnu
-          tar: unix
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build release binaries
+        run: cargo build --release
 
-      - name: Upload openrouter-cli binary
-        uses: taiki-e/upload-rust-binary-action@v1
+      - name: Create tarball
+        run: |
+          mkdir -p release
+          cp target/release/openrouter release/
+          cp target/release/openrouter-cli release/
+          tar czf openrouter-${{ github.ref_name }}-x86_64-unknown-linux-gnu.tar.gz -C release .
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          bin: openrouter-cli
-          target: x86_64-unknown-linux-gnu
-          tar: unix
-          token: ${{ secrets.GITHUB_TOKEN }}
+          generate_release_notes: true
+          files: openrouter-*.tar.gz
