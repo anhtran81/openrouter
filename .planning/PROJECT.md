@@ -82,7 +82,18 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 
 ### Active
 
-<!-- Next milestone scope — TBD -->
+<!-- v3.0 GitHub Publishing Readiness -->
+
+- README with architecture overview, feature matrix, getting started guide, and lab topology diagram
+- GitHub Actions CI pipeline (build, test, clippy, fmt)
+- Binary packaging via GitHub Releases and `cargo install` support
+- One-command Containerlab demo topology
+- Code cleanup — dead code removal, `pub` audit, consistent error handling
+- Cargo.toml polish — description, license, categories, keywords, repository link
+- CHANGELOG consolidated from 6 milestones
+- License file (MIT/Apache-2.0 dual license)
+- Example configs for common BGP topologies
+- Repo hygiene — `.gitignore`, no binaries/build artifacts/planning files in published repo
 
 ### Out of Scope
 
@@ -104,6 +115,7 @@ A BGP speaker that can peer with production routers (FRR/BIRD), exchange routes 
 - Testing strategy: unit tests for protocol logic + virtual lab for end-to-end validation
 - Shipped v1.0 (core BGP), v1.1 (production readiness), v2.0 (GR + auth), v2.1 (IPv6 MP-BGP), v2.2 (CLI + BFD), v2.3 (security + path diversity) — 27,500 LOC Rust, 734 tests passing
 - 6 milestones shipped, 29 phases, 57 plans executed
+- v3.0 focus: polish and package for public GitHub publishing — README, CI, releases, code cleanup
 
 ## Constraints
 
@@ -181,4 +193,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-03-23 after v2.3 milestone started*
+*Last updated: 2026-03-28 after v3.0 milestone started*
