@@ -40,7 +40,11 @@ Phases 1-29 complete. See MILESTONES.md for details.
   3. `cargo clippy --all-targets -- -D warnings` exits with code 0 and zero diagnostic output
   4. `cargo fmt --check` exits with code 0 (no formatting diff)
   5. Both `LICENSE-MIT` and `LICENSE-APACHE` files exist in the repo root
-**Plans**: TBD
+**Plans:** 3 plans
+Plans:
+- [ ] 30-01-PLAN.md — Git hygiene, licenses, and secret sanitization
+- [ ] 30-02-PLAN.md — Code formatting and clippy lint fixes
+- [ ] 30-03-PLAN.md — Public API visibility reduction
 
 ### Phase 31: CI Pipeline
 **Goal**: Every push and PR triggers an automated Linux CI run that enforces build success, all tests passing, zero clippy warnings, and consistent formatting — a green badge is visible on the repo
@@ -81,7 +85,7 @@ Phases 1-29 complete. See MILESTONES.md for details.
 
 | Phase | Milestone | Plans Complete | Status | Completed |
 |-------|-----------|----------------|--------|-----------|
-| 30. Repo Hygiene and Code Cleanup | v3.0 | 0/TBD | Not started | - |
+| 30. Repo Hygiene and Code Cleanup | v3.0 | 0/3 | Planning complete | - |
 | 31. CI Pipeline | v3.0 | 0/TBD | Not started | - |
 | 32. Documentation and Metadata | v3.0 | 0/TBD | Not started | - |
 | 33. Release Packaging and Demo | v3.0 | 0/TBD | Not started | - |
