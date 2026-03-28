@@ -42,7 +42,7 @@ Phases 1-29 complete. See MILESTONES.md for details.
   5. Both `LICENSE-MIT` and `LICENSE-APACHE` files exist in the repo root
 **Plans:** 3 plans
 Plans:
-- [ ] 30-01-PLAN.md — Git hygiene, licenses, and secret sanitization
+- [x] 30-01-PLAN.md — Git hygiene, licenses, and secret sanitization
 - [ ] 30-02-PLAN.md — Code formatting and clippy lint fixes
 - [ ] 30-03-PLAN.md — Public API visibility reduction
 
@@ -85,7 +85,7 @@ Plans:
 
 | Phase | Milestone | Plans Complete | Status | Completed |
 |-------|-----------|----------------|--------|-----------|
-| 30. Repo Hygiene and Code Cleanup | v3.0 | 0/3 | Planning complete | - |
+| 30. Repo Hygiene and Code Cleanup | v3.0 | 1/3 | Executing | 2026-03-28 (plan 01) |
 | 31. CI Pipeline | v3.0 | 0/TBD | Not started | - |
 | 32. Documentation and Metadata | v3.0 | 0/TBD | Not started | - |
 | 33. Release Packaging and Demo | v3.0 | 0/TBD | Not started | - |
