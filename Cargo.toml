@@ -1,8 +1,14 @@
 [package]
 name = "openrouter"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
+description = "A BGP router daemon in Rust — RFC-compliant, peers with FRR/BIRD, runs in Containerlab ISP topologies"
+repository = "https://github.com/anhtran81/openrouter"
+homepage = "https://github.com/anhtran81/openrouter"
+readme = "README.md"
+keywords = ["bgp", "networking", "router", "isp", "routing"]
+categories = ["network-programming", "command-line-utilities"]
 
 [lib]
 name = "openrouter"
