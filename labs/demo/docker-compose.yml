@@ -1,0 +1,31 @@
+services:
+  frr:
+    image: frrouting/frr:latest
+    privileged: true
+    volumes:
+      - ./frr/frr.conf:/etc/frr/frr.conf:ro
+      - ./frr/daemons:/etc/frr/daemons:ro
+    networks:
+      bgp-link:
+        ipv4_address: 10.0.0.1
+
+  openrouter:
+    image: ubuntu:22.04
+    privileged: true
+    volumes:
+      - ./openrouter-binary:/usr/local/bin/openrouter:ro
+      - ./openrouter.toml:/etc/openrouter/openrouter.toml:ro
+      - ./start-openrouter.sh:/start.sh:ro
+    command: bash /start.sh
+    environment:
+      RUST_LOG: openrouter=info
+    networks:
+      bgp-link:
+        ipv4_address: 10.0.0.2
+
+networks:
+  bgp-link:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.0.0.0/24

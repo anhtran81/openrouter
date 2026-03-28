@@ -1,0 +1,22 @@
+# OpenRouter demo configuration — single eBGP peer with FRR
+router_id = "10.0.0.2"
+local_as = 65000
+hold_time = 90
+management_addr = "[::]:50051"
+
+connected_prefixes = ["10.0.0.0/24"]
+
+[[peers]]
+address = "10.0.0.1"
+remote_as = 65001
+hold_time = 90
+local_address = "10.0.0.2"
+inbound_route_map = "PERMIT-ALL"
+outbound_route_map = "PERMIT-ALL"
+
+[[route_maps]]
+name = "PERMIT-ALL"
+
+[[route_maps.entries]]
+seq = 10
+action = "permit"
